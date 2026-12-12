@@ -151,18 +151,32 @@ fn target(server: &mcp_config::Server) -> String {
 /// and definition is the server.
 pub fn pin(dir: &Path, member: &str, ns: &str, full: &str, description: &str, schema: &Value, args: &Value) -> Result<Pinned, String> {
     let servers = mcp_config::list(dir).map_err(|e| e.to_string())?;
-    let mut found = servers.into_iter().filter_map(|(name, server)| {
-        let tool = full.strip_prefix(&full_name(ns, &name, ""))?;
-        let tool = Tool { name: tool.to_owned(), description: description.to_owned(), input_schema: schema.clone() };
-        server.allows(&tool).then_some((name, server, tool))
-    });
-    let (server, config, tool) = match (found.next(), found.next()) {
-        (Some(one), None) => one,
-        (None, _) => return Err("no approved MCP server has this tool now: its server was removed or replaced".into()),
-        (Some(_), Some(_)) => return Err("two MCP servers have a tool of this name".into()),
-    };
+    let (server, config, tool) = server_of(&servers, ns, full, description, schema)?;
     let body = mcp::call_body(&tool.name, args);
-    Ok(Pinned { member: member.to_owned(), server, registration: config.registration().to_owned(), target: target(&config), tool, body })
+    Ok(Pinned { member: member.to_owned(), server: server.to_owned(), registration: config.registration().to_owned(), target: target(config), tool, body })
+}
+
+/// Which of `servers` has the tool of full name `full`, named after `ns`,
+/// as the session offers it (`description`, `schema`): the one approved
+/// server whose tool has this full name and definition; the tool as that
+/// server names it.
+pub fn server_of<'a>(
+    servers: &'a [(String, mcp_config::Server)],
+    ns: &str,
+    full: &str,
+    description: &str,
+    schema: &Value,
+) -> Result<(&'a str, &'a mcp_config::Server, Tool), String> {
+    let mut found = servers.iter().filter_map(|(name, server)| {
+        let tool = full.strip_prefix(&full_name(ns, name, ""))?;
+        let tool = Tool { name: tool.to_owned(), description: description.to_owned(), input_schema: schema.clone() };
+        server.allows(&tool).then_some((name.as_str(), server, tool))
+    });
+    match (found.next(), found.next()) {
+        (Some(one), None) => Ok(one),
+        (None, _) => Err("no approved MCP server has this tool now: its server was removed or replaced".into()),
+        (Some(_), Some(_)) => Err("two MCP servers have a tool of this name".into()),
+    }
 }
 
 /// What a checked call is sent with: its server's record, and its token

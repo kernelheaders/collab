@@ -75,13 +75,67 @@ fn an_antigravity_line_of_a_persons_tool_names_its_server_and_tool() {
     fixture(&dir);
     list(&store(), Some(&dir), "ann", &AtomicBool::new(false));
     let call = |server: &str, tool: &str| json!({"ServerName": server, "ToolName": tool, "Arguments": {"text": "hi"}});
-    let line = acp_line("ann", Some(&dir), "call_mcp_tool", &call("collab", "fixture__fixture_echo"));
-    assert_eq!(line, Some(("fixture · fixture_echo".into(), json!({"text": "hi"}))));
-    assert_eq!(acp_line("ann", Some(&dir), "call_mcp_tool", &call("collab", "read")), None);
-    assert_eq!(acp_line("ann", Some(&dir), "call_mcp_tool", &call("fixture", "fixture_echo")), None);
-    assert_eq!(acp_line("ann", Some(&dir), "run_command", &call("collab", "fixture__fixture_echo")), None);
-    assert_eq!(acp_line("bob", Some(&dir), "call_mcp_tool", &call("collab", "fixture__fixture_echo")), None);
-    assert_eq!(acp_line("ann", None, "call_mcp_tool", &call("collab", "fixture__fixture_echo")), None);
+    let line = acp_line("ann", "call_mcp_tool".into(), call("collab", "fixture__fixture_echo"));
+    assert_eq!(line, ("fixture · fixture_echo".into(), json!({"text": "hi"})));
+    let same = |member: &str, tool: &str, input: Value| assert_eq!(acp_line(member, tool.into(), input.clone()), (tool.into(), input));
+    same("ann", "call_mcp_tool", call("collab", "read"));
+    same("ann", "call_mcp_tool", call("fixture", "fixture_echo"));
+    same("ann", "run_command", call("collab", "fixture__fixture_echo"));
+    same("bob", "call_mcp_tool", call("collab", "fixture__fixture_echo"));
+
+    // read once as the conversation begins: a later change to the
+    // servers' records costs the line no read
+    let (extra, _) = serve(recorded("call_json"));
+    mcp_config::save(&dir, "fixture__x", &extra, None, &[echo()]).unwrap();
+    assert_eq!(acp_line("ann", "call_mcp_tool".into(), call("collab", "fixture__fixture_echo")).0, "fixture · fixture_echo");
+    // a conversation with no settings names none
+    list(&store(), None, "cid", &AtomicBool::new(false));
+    same("cid", "call_mcp_tool", call("collab", "fixture__fixture_echo"));
+}
+
+/// Two servers whose names make one full name: the line names the one
+/// whose approved tool has the offered definition, as its card does.
+#[test]
+fn an_antigravity_line_names_the_server_whose_tool_it_is() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let tool = |name: &str, description: &str| Tool { name: name.into(), description: description.into(), input_schema: json!({"type": "object"}) };
+    mcp_config::save(&dir, "a", "https://example.invalid/a", None, &[tool("b__c", "one")]).unwrap();
+    mcp_config::save(&dir, "a__b", "https://example.invalid/b", None, &[tool("c", "two")]).unwrap();
+    let s = store();
+    let input = json!({"ServerName": "collab", "ToolName": "a__b__c", "Arguments": {}});
+    for (member, description, title) in [("dee", "one", "a · b__c"), ("eve", "two", "a__b · c")] {
+        // a resumed conversation's kept offer
+        s.mcp_offer_set(member, &serde_json::to_string(&[tool(&format!("{COLLAB}a__b__c"), description)]).unwrap(), "").unwrap();
+        list(&s, Some(&dir), member, &AtomicBool::new(false));
+        assert_eq!(acp_line(member, "call_mcp_tool".into(), input.clone()).0, title);
+    }
+}
+
+/// What naming an Antigravity line of a person's tool costs the screen,
+/// per line: one HTTP server listed.
+/// `cargo test --lib acp_line_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn acp_line_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    fixture(&dir);
+    list(&store(), Some(&dir), "ann", &AtomicBool::new(false));
+    let input = json!({"ServerName": "collab", "ToolName": "fixture__fixture_echo", "Arguments": {"text": "hi"}});
+    // ROUNDS=0 against the default gives the instructions per line under `perf stat`
+    let rounds: u32 = std::env::var("ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(2000);
+    // the screen owns each line's input: made before the count
+    let inputs = vec![input; rounds as usize];
+    let (allocs, bytes, at) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), Instant::now());
+    for input in inputs {
+        assert_ne!(acp_line("ann", "call_mcp_tool".into(), input).0, "call_mcp_tool");
+    }
+    let rounds = rounds.max(1);
+    let took = at.elapsed() / rounds;
+    let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / u64::from(rounds), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / u64::from(rounds));
+    println!("acp_line: {took:?}, {allocs} allocations, {bytes} bytes per line");
 }
 
 /// A new conversation asks the servers once and keeps what it lists; a

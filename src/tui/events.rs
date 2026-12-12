@@ -397,7 +397,7 @@ impl App {
                 // an Antigravity call of a person's MCP tool names its server
                 // and tool as the card does
                 let (tool, input) = match self.agents[i].harness {
-                    harness::Kind::Antigravity => crate::runtime::forward::acp_line(&name, self.hub.mcp(), &tool, &input).unwrap_or((tool, input)),
+                    harness::Kind::Antigravity => crate::runtime::forward::acp_line(&name, tool, input),
                     _ => (tool, input),
                 };
                 // a Codex member's way into plan mode: its next turn is one

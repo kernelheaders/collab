@@ -3574,11 +3574,11 @@ fn an_mcp_card_shows_its_pinned_target_and_arguments() {
 /// call takes the same names.
 #[test]
 fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
-    let ask = |request_id: &str, tool: &str, name: &str| AgentEvent::McpAsk {
+    let ask = |request_id: &str, tool: &str, server: &str, name: &str| AgentEvent::McpAsk {
         request_id: request_id.into(),
         tool: tool.into(),
         input: serde_json::json!({}),
-        server: "stoolap".into(),
+        server: server.into(),
         address: "https://mcp.example.invalid/v1".into(),
         name: name.into(),
     };
@@ -3590,7 +3590,7 @@ fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
     ] {
         let mut app = App::offline(&["alice"]);
         app.agents[0].harness = harness;
-        app.agent_event(0, ask("c1", full, "version"));
+        app.agent_event(0, ask("c1", full, "stoolap", "version"));
         let card = &app.entries[*app.asks.front().unwrap()];
         assert_eq!(card.text, "stoolap · version", "{harness:?}");
         assert!(card.detail.starts_with("stoolap · version\n\nSend to MCP server stoolap at https://mcp.example.invalid:443/v1, tool version\n"));
@@ -3600,7 +3600,7 @@ fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
 
     // a tool's name as the server lists it is escaped, as add shows it
     let mut app = App::offline(&["alice"]);
-    app.agent_event(0, ask("c1", "mcp__stoolap__ver\u{200b}sion", "ver\u{200b}sion"));
+    app.agent_event(0, ask("c1", "mcp__stoolap__ver\u{200b}sion", "stoolap", "ver\u{200b}sion"));
     assert_eq!(app.entries[*app.asks.front().unwrap()].text, "stoolap · ver\\u{200b}sion");
 
     // an Antigravity member's own line of the call, from ACP, under
@@ -3613,11 +3613,11 @@ fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
     crate::store::init_schema(&db).unwrap();
     crate::runtime::forward::list(&crate::store::Session::new(db).unwrap(), Some(&dir), "alice", &AtomicBool::new(false));
     let mut app = App::offline(&["alice"]);
-    app.hub.set_mcp(dir);
     app.agents[0].harness = harness::Kind::Antigravity;
     let input = serde_json::json!({"ServerName": "collab", "ToolName": "fixture__fixture_echo", "Arguments": {"text": "hi"}});
     app.agent_event(0, AgentEvent::ToolUse { id: "step-7".into(), name: "call_mcp_tool".into(), input });
-    app.agent_event(0, ask("acp-1", "mcp__collab__fixture__fixture_echo", "fixture_echo"));
+    app.agent_event(0, ask("acp-1", "mcp__collab__fixture__fixture_echo", "fixture", "fixture_echo"));
+    assert_eq!(app.entries[*app.asks.front().unwrap()].text, "fixture · fixture_echo");
     let lines: Vec<&str> = app.entries.iter().map(|e| e.text.as_str()).collect();
     assert!(lines.contains(&"fixture · fixture_echo {\"text\":\"hi\"}"), "{lines:?}");
     assert!(lines.iter().all(|l| !l.contains("__")), "{lines:?}");

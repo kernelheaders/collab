@@ -54,8 +54,15 @@ type Ask = Result<Arc<Asked>, String>;
 
 static GRANTS: Mutex<Grants<Ask, Arc<Asked>>> = Mutex::new(Grants::new());
 
-/// Each member's offer as its server listed it: the tools by full name.
-static OFFERS: Mutex<Vec<(String, Arc<Vec<Tool>>)>> = Mutex::new(Vec::new());
+/// A member's offer as its server listed it: the tools by full name, and
+/// how the screens name each whose server is known, by full name.
+struct Listed {
+    tools: Vec<Tool>,
+    titles: Vec<(String, String)>,
+}
+
+/// Each member's offer.
+static OFFERS: Mutex<Vec<(String, Arc<Listed>)>> = Mutex::new(Vec::new());
 
 fn grants() -> MutexGuard<'static, Grants<Ask, Arc<Asked>>> {
     GRANTS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -65,7 +72,7 @@ fn grants() -> MutexGuard<'static, Grants<Ask, Arc<Asked>>> {
 /// revoke or collab's close sets them.
 static LISTING: Mutex<Vec<(String, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 
-fn offers() -> MutexGuard<'static, Vec<(String, Arc<Vec<Tool>>)>> {
+fn offers() -> MutexGuard<'static, Vec<(String, Arc<Listed>)>> {
     OFFERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -124,10 +131,26 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &At
         .iter()
         .map(|t| serde_json::json!({"name": t.name.strip_prefix(COLLAB).unwrap_or(&t.name), "description": t.description, "inputSchema": t.input_schema}))
         .collect();
+    let titles = match dir {
+        Some(dir) if !tools.is_empty() => titles(dir, &tools),
+        _ => Vec::new(),
+    };
     let mut o = offers();
     o.retain(|(n, _)| n != name);
-    o.push((name.to_owned(), Arc::new(tools)));
+    o.push((name.to_owned(), Arc::new(Listed { tools, titles })));
     listed
+}
+
+/// How the screens name each of `tools` whose server in `dir` is known,
+/// as its card would: read once as the conversation begins, not at each
+/// line.
+fn titles(dir: &Path, tools: &[Tool]) -> Vec<(String, String)> {
+    let Ok(servers) = crate::mcp_config::list(dir) else { return Vec::new() };
+    let title = |t: &Tool| {
+        let (server, _, tool) = mcp_tools::server_of(&servers, COLLAB, &t.name, &t.description, &t.input_schema).ok()?;
+        Some((t.name.clone(), mcp_tools::title(server, &tool.name)))
+    };
+    tools.iter().filter_map(title).collect()
 }
 
 /// The member's program asks collab about call `call` of `full` with
@@ -147,25 +170,27 @@ pub(crate) fn asked(name: &str, dir: Option<&Path>, request_id: &str, call: &str
 
 /// Antigravity member `name`'s call `tool` with `input` as its line shows
 /// it, when it calls a person's MCP tool through collab's server: the
-/// server and the tool as its card names them, and the arguments.
-pub(crate) fn acp_line(name: &str, dir: Option<&Path>, tool: &str, input: &Value) -> Option<(String, Value)> {
+/// server and the tool as its card names them, from the conversation's
+/// offer, and the arguments. Any other call comes back as it is.
+pub(crate) fn acp_line(name: &str, tool: String, mut input: Value) -> (String, Value) {
     if tool != "call_mcp_tool" || input["ServerName"] != "collab" {
-        return None;
+        return (tool, input);
     }
-    let full = format!("{COLLAB}{}", input["ToolName"].as_str()?);
-    if !is_forwarded(&full) {
-        return None;
+    let title = input["ToolName"].as_str().and_then(|called| {
+        let o = offers();
+        let listed = &o.iter().find(|(n, _)| n == name)?.1;
+        listed.titles.iter().find(|(full, _)| full.strip_prefix(COLLAB) == Some(called)).map(|(_, title)| title.clone())
+    });
+    match title {
+        Some(title) => (title, input["Arguments"].take()),
+        None => (tool, input),
     }
-    let args = input["Arguments"].clone();
-    let pinned = pin(name, dir, &full, &args).ok()?;
-    let (server, _, tool) = pinned.target();
-    Some((mcp_tools::title(server, tool), args))
 }
 
 fn pin(name: &str, dir: Option<&Path>, full: &str, args: &Value) -> Result<Pinned, String> {
     let dir = dir.ok_or("this member has no MCP server settings")?;
     let offer = offers().iter().find(|(n, _)| n == name).map(|(_, o)| o.clone());
-    let tool = offer.as_ref().and_then(|o| o.iter().find(|t| t.name == full)).ok_or("this conversation does not offer it")?;
+    let tool = offer.as_ref().and_then(|o| o.tools.iter().find(|t| t.name == full)).ok_or("this conversation does not offer it")?;
     mcp_tools::pin(dir, name, COLLAB, full, &tool.description, &tool.input_schema, args)
 }
 
