@@ -29,6 +29,8 @@ use std::fmt::Write;
 use serde_json::value::RawValue;
 use stoolap::{Database, Result, Row, Rows, Statement, Value};
 
+mod mcp_offers;
+pub use mcp_offers::{Offered, mcp_calls};
 mod openai;
 pub(crate) mod openai_migration;
 #[cfg(test)]
@@ -988,6 +990,7 @@ impl Session {
         let moved = [
             "UPDATE agents SET name = $2 WHERE name = $1",
             "UPDATE sessions SET name = $2 WHERE name = $1",
+            "UPDATE mcp_offers SET name = $2 WHERE name = $1",
             "UPDATE tasks SET owner = $2 WHERE owner = $1",
             "UPDATE tasks SET author = $2 WHERE author = $1",
             "UPDATE tasks SET reviewer = $2 WHERE reviewer = $1",
@@ -1018,9 +1021,11 @@ impl Session {
         Ok(rows.advance())
     }
 
+    /// Member `name` begins a new conversation: the old one is not resumed,
+    /// and its MCP offer is due again.
     pub fn forget_session(&self, name: &str) -> Result<()> {
         self.session_drop.execute((name,))?;
-        Ok(())
+        self.mcp_offer_due(name)
     }
 
     /// Gives `each` the messages after `since` (id, author, kind, body), at

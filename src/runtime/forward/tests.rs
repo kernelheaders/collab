@@ -1,0 +1,225 @@
+// Copyright 2026 Stoolap Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::mcp::fake::{Log, echo, recorded, serve};
+use crate::mcp_config;
+use serde_json::json;
+
+const TOKEN: &str = "fake-forward-token-1401";
+const FULL: &str = "mcp__collab__fixture__fixture_echo";
+
+fn store() -> Session {
+    let db = stoolap::Database::open("memory://").unwrap();
+    crate::store::init_schema(&db).unwrap();
+    Session::new(db).unwrap()
+}
+
+fn requests(log: &Log, method: &str) -> usize {
+    log.lock().unwrap().iter().filter(|r| r.json()["method"] == method).count()
+}
+
+/// The fake server `fixture` with the echo tool approved, its token fake.
+fn fixture(dir: &Path) -> Log {
+    let (url, log) = serve(recorded("call_json"));
+    mcp_config::save(dir, "fixture", &url, Some(TOKEN), &[echo()]).unwrap();
+    log
+}
+
+/// Member `name`'s card for call `call` with `args`, answered: allowed
+/// as shown, or refused.
+fn card(name: &str, dir: &Path, request: &str, call: &str, args: &Value, allow: bool) {
+    asked(name, Some(dir), request, call, FULL, args).unwrap();
+    answered(name, request, allow.then_some(args));
+}
+
+/// The server's `tools/list` names a person's tool `<server>__<tool>`:
+/// none of collab's own tools has `__`, so the hook tells them apart.
+#[test]
+fn no_collab_tool_name_has_two_underscores() {
+    let list: Value = serde_json::from_str(crate::runtime::mcp::TOOLS).unwrap();
+    for t in list["tools"].as_array().unwrap() {
+        let name = t["name"].as_str().unwrap();
+        assert!(!name.contains("__"), "{name}");
+        assert!(!is_forwarded(&format!("{COLLAB}{name}")), "{name}");
+    }
+    assert!(is_forwarded(FULL));
+    assert!(!is_forwarded("mcp__fixture__fixture_echo"));
+}
+
+/// A new conversation asks the servers once and keeps what it lists; a
+/// second list (a reconnect) and a resume get the same bytes, asking
+/// nothing. A conversation from before collab kept offers lists none,
+/// and a new one (/clear) asks again.
+#[test]
+fn a_conversation_s_tools_are_asked_once_and_kept() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let log = fixture(&dir);
+    let s = store();
+    let stop = AtomicBool::new(false);
+
+    let first = list(&s, Some(&dir), "ann", &stop);
+    assert_eq!(first, [json!({"name": "fixture__fixture_echo", "description": echo().description, "inputSchema": echo().input_schema})]);
+    assert_eq!(requests(&log, "tools/list"), 1);
+    assert_eq!(list(&s, Some(&dir), "ann", &stop), first);
+    s.save_session("ann", "session-1", None).unwrap();
+    assert_eq!(list(&s, Some(&dir), "ann", &stop), first);
+    assert_eq!(requests(&log, "tools/list"), 1, "a kept offer asks no server");
+
+    // a conversation begun before collab kept offers
+    s.save_session("bob", "old-session", None).unwrap();
+    assert_eq!(list(&s, Some(&dir), "bob", &stop), Vec::<Value>::new());
+    assert_eq!(requests(&log, "tools/list"), 1);
+
+    s.forget_session("bob").unwrap();
+    assert_eq!(list(&s, Some(&dir), "bob", &stop), first);
+    assert_eq!(requests(&log, "tools/list"), 2);
+}
+
+/// With no MCP server the list is empty and nothing is asked.
+#[test]
+fn no_server_lists_nothing() {
+    let disk = tempfile::tempdir().unwrap();
+    let s = store();
+    let stop = AtomicBool::new(false);
+    assert!(list(&s, Some(&disk.path().join("mcp")), "ann", &stop).is_empty());
+    assert!(list(&s, None, "cid", &stop).is_empty());
+}
+
+/// Two calls with the same arguments each want a card: one allowed sends
+/// one request, the other none. The allowed call again gets its kept
+/// result, sending nothing. The token is in no output.
+#[test]
+fn one_allowance_sends_at_most_one_request() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let log = fixture(&dir);
+    let s = store();
+    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    let args = json!({"text": "hello"});
+    card("ann", &dir, "r1", "toolu_1", &args, true);
+    asked("ann", Some(&dir), "r2", "toolu_2", FULL, &args).unwrap();
+
+    let (text, is_error) = call(&s, Some(&dir), "ann", "toolu_1", FULL, &args);
+    assert_eq!((text.as_str(), is_error), (format!("{}hello", mcp_tools::OUTPUT_HEAD).as_str(), false));
+    let (text, is_error) = call(&s, Some(&dir), "ann", "toolu_2", FULL, &args);
+    assert_eq!((text.as_str(), is_error), (format!("{FULL} not run: the person did not allow this call.").as_str(), true));
+    assert_eq!(requests(&log, "tools/call"), 1);
+    assert_eq!(call(&s, Some(&dir), "ann", "toolu_1", FULL, &args).0, format!("{}hello", mcp_tools::OUTPUT_HEAD));
+    assert_eq!(requests(&log, "tools/call"), 1);
+    let sent = log.lock().unwrap().iter().find(|r| r.json()["method"] == "tools/call").unwrap().clone();
+    assert_eq!(sent.header("authorization"), Some(format!("Bearer {TOKEN}").as_str()));
+    assert!(!text.contains(TOKEN));
+}
+
+/// A refused card, other arguments than the card showed, a server
+/// removed after the card, a /stop before the answer or before the call:
+/// no request goes, and the member reads why.
+#[test]
+fn a_call_the_person_did_not_allow_as_it_comes_sends_nothing() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let log = fixture(&dir);
+    let s = store();
+    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    let args = json!({"text": "hello"});
+    let not = |call_id: &str, args: &Value| call(&s, Some(&dir), "ann", call_id, FULL, args);
+
+    card("ann", &dir, "r1", "toolu_1", &args, false);
+    assert_eq!(not("toolu_1", &args).0, format!("{FULL} not run: the person did not allow this call."));
+
+    card("ann", &dir, "r2", "toolu_2", &args, true);
+    assert_eq!(not("toolu_2", &json!({"text": "other"})).0, format!("{FULL} not run: the person allowed another call."));
+
+    // the answer of an ask from before a /stop allows nothing
+    asked("ann", Some(&dir), "r3", "toolu_3", FULL, &args).unwrap();
+    revoke("ann");
+    assert_eq!(answered("ann", "r3", Some(&args)), None);
+    assert_eq!(not("toolu_3", &args).0, format!("{FULL} not run: the person did not allow this call."));
+
+    // a /stop after the answer, before the call
+    card("ann", &dir, "r4", "toolu_4", &args, true);
+    revoke("ann");
+    assert_eq!(not("toolu_4", &args).0, format!("{FULL} not run: the person did not allow this call."));
+
+    card("ann", &dir, "r5", "toolu_5", &args, true);
+    mcp_config::remove(&dir, "fixture").unwrap();
+    assert_eq!(not("toolu_5", &args).0, format!("{FULL} not run: MCP server fixture was removed."));
+    assert_eq!(requests(&log, "tools/call"), 0);
+}
+
+/// A call the conversation does not offer, or whose server is gone, is
+/// not pinned: its ask is refused with why, and no card shows.
+#[test]
+fn a_call_that_cannot_be_pinned_is_refused_with_why() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    fixture(&dir);
+    let s = store();
+    let args = json!({});
+    assert_eq!(asked("ann", Some(&dir), "r1", "toolu_1", FULL, &args).unwrap_err(), "this conversation does not offer it");
+    assert_eq!(refusal("r1").as_deref(), Some("this conversation does not offer it."));
+    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    mcp_config::remove(&dir, "fixture").unwrap();
+    let why = asked("ann", Some(&dir), "r2", "toolu_2", FULL, &args).unwrap_err();
+    assert_eq!(why, "no approved MCP server has this tool now: its server was removed or replaced");
+    assert_eq!(answered("ann", "r2", Some(&args)), None);
+    assert_eq!(asked("ann", None, "r3", "toolu_3", FULL, &args).unwrap_err(), "this member has no MCP server settings");
+}
+
+/// A /stop while the server works on the call ends the wait; its result
+/// is then not known, which the same call again says.
+#[test]
+fn a_stop_while_the_call_runs_ends_it() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (url, log) = serve(|req| if req.json()["method"] == "tools/call" { None } else { recorded("call_json")(req) });
+    mcp_config::save(&dir, "fixture", &url, Some(TOKEN), &[echo()]).unwrap();
+    let s = store();
+    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    let args = json!({"text": "hello"});
+    card("ann", &dir, "r1", "toolu_1", &args, true);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| call(&s, Some(&dir), "ann", "toolu_1", FULL, &args));
+        while requests(&log, "tools/call") == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        revoke("ann");
+        let (text, is_error) = running.join().unwrap();
+        assert!(is_error && text.starts_with(&format!("{FULL} failed: ")), "{text}");
+    });
+    assert_eq!(requests(&log, "tools/call"), 1);
+}
+
+/// collab stops after the server got the call and before its result was
+/// kept: after the restart the call is not sent again. The member is told
+/// once that its result is not known, and the same call again says so.
+#[test]
+fn a_call_cut_by_a_restart_is_not_sent_again() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let log = fixture(&dir);
+    let s = store();
+    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    // as the server got the call: kept started, never done
+    s.call_started(&mcp_calls("ann"), "toolu_1", FULL).unwrap();
+
+    assert_eq!(unknown_take(&s, "ann").unwrap(), [FULL]);
+    assert!(unknown_take(&s, "ann").unwrap().is_empty(), "told once");
+    let args = json!({"text": "hello"});
+    card("ann", &dir, "r1", "toolu_1", &args, true);
+    assert_eq!(call(&s, Some(&dir), "ann", "toolu_1", FULL, &args), (unknown(FULL), true));
+    assert_eq!(requests(&log, "tools/call"), 0);
+}

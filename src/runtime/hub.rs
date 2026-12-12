@@ -41,6 +41,9 @@ pub struct Hub {
     wake: Condvar,
     /// Gets every message posted (the TUI and the agent manager).
     listener: Mutex<Option<Sender<Posted>>>,
+    /// The person's MCP server settings, whose tools members are offered:
+    /// set by collab's own start only, so a test never reads the person's.
+    mcp: std::sync::OnceLock<std::path::PathBuf>,
     /// collab is shutting down: members that leave keep what they hold.
     stopping: AtomicBool,
     /// A lifecycle event made the advisor report worth checking.
@@ -301,6 +304,7 @@ impl Hub {
             }),
             wake: Condvar::new(),
             listener: Mutex::new(None),
+            mcp: std::sync::OnceLock::new(),
             stopping: AtomicBool::new(false),
             report_due: AtomicBool::new(true),
             work: Mutex::new(WorkState::default()),
@@ -312,6 +316,17 @@ impl Hub {
 
     pub fn set_listener(&self, tx: Sender<Posted>) {
         *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    }
+
+    /// Members are offered the tools of the person's MCP servers in `dir`;
+    /// collab's own start sets it once.
+    pub fn set_mcp(&self, dir: std::path::PathBuf) {
+        let _ = self.mcp.set(dir);
+    }
+
+    /// The person's MCP server settings, if collab's start set them.
+    pub fn mcp(&self) -> Option<&std::path::Path> {
+        self.mcp.get().map(std::path::PathBuf::as_path)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

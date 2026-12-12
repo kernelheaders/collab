@@ -1389,11 +1389,33 @@ fn move_refusal(event: &serde_json::Value) -> Option<&'static str> {
     }
 }
 
+/// Why Claude Code's PreToolUse event for a person's MCP tool that
+/// collab's server lists is refused before any rule: as `move_refusal`,
+/// it runs only in a verified main turn out of plan mode.
+fn forward_refusal(event: &serde_json::Value) -> Option<&'static str> {
+    let present = |key: &str| event[key].as_str().is_some_and(|v| !v.is_empty());
+    if event["hook_event_name"] != "PreToolUse" || !present("session_id") || !present("tool_use_id") {
+        return Some("MCP tools require a verified main turn.");
+    }
+    if !event["agent_id"].is_null() || !event["agent_type"].is_null() {
+        return Some("Use MCP tools in the main turn, not in a subagent.");
+    }
+    match event["permission_mode"].as_str() {
+        Some("default" | "acceptEdits" | "auto") => None,
+        Some("plan") => Some("MCP tools do not run in plan mode."),
+        _ => Some("MCP tools cannot verify the permission mode."),
+    }
+}
+
 /// The hook's reason when it asks collab about a Move Lines call, the
 /// mode it saw after it: Claude Code passes it on in the request's
 /// `decision_reason`, and collab answers as the stricter of that mode and
 /// its own.
 pub(crate) const MOVE_ASK: &str = "collab answers each Move Lines call; mode ";
+
+/// The hook's reason when it asks collab about a call of a person's MCP
+/// tool: the person answers each on a card, in every mode.
+pub(crate) const MCP_ASK: &str = "collab asks the person of each MCP call; mode ";
 
 /// The hook's reason when it asks the person about an edit of a file of
 /// theirs (`asked`), the rule's refusal after it: Claude Code passes it on
@@ -1407,7 +1429,9 @@ pub(crate) const RULE_ASK: &str = "collab asks the person: ";
 /// read: a rule never stops the work by failing. A Move Lines call that
 /// passes is asked of collab, which answers it as the member's mode says
 /// and keeps the answer for that one call (`move_lines::grant`); with no
-/// answer kept, the server refuses the call. An edit of a file of the
+/// answer kept, the server refuses the call. So is a call of a person's
+/// MCP tool that collab's server lists, which the person answers on a
+/// card in every mode (`forward`). An edit of a file of the
 /// person's is asked of the person in a main turn out of plan mode, and
 /// refused as before in a subagent or in plan mode.
 pub fn hook(data: &Path, name: Option<&str>, event: &str) -> Option<String> {
@@ -1415,12 +1439,20 @@ pub fn hook(data: &Path, name: Option<&str>, event: &str) -> Option<String> {
     let tool = e["tool_name"].as_str()?;
     let cwd = Path::new(e["cwd"].as_str().unwrap_or(""));
     let moving = tool == "mcp__collab__move_lines";
-    let refused = moving.then(|| move_refusal(&e)).flatten().map(|m| Verdict::Deny(m.to_owned()));
+    let forwarded = crate::runtime::forward::is_forwarded(tool);
+    let refused = match (moving, forwarded) {
+        (true, _) => move_refusal(&e),
+        (_, true) => forward_refusal(&e),
+        _ => None,
+    };
+    let refused = refused.map(|m| Verdict::Deny(m.to_owned()));
     let main_turn = e["permission_mode"] != "plan" && e["agent_id"].is_null() && e["agent_type"].is_null();
+    let mode = e["permission_mode"].as_str().unwrap_or_default();
     let (decision, reason) = match refused.or_else(|| verdict(data, name, tool, &e["tool_input"], cwd, false, false)) {
         Some(Verdict::Ask(why)) if main_turn => ("ask", format!("{RULE_ASK}collab's rule: {why}")),
         Some(Verdict::Deny(message) | Verdict::Ask(message)) => ("deny", format!("collab's rule: {message}")),
-        None if moving => ("ask", format!("{MOVE_ASK}{}", e["permission_mode"].as_str().unwrap_or_default())),
+        None if moving => ("ask", format!("{MOVE_ASK}{mode}")),
+        None if forwarded => ("ask", format!("{MCP_ASK}{mode}")),
         None => return None,
     };
     Some(

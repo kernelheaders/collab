@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -332,6 +332,9 @@ struct Conn {
     /// An ACP member (Antigravity): its hook refuses `move_lines`, so it is
     /// not listed.
     acp: bool,
+    /// The person's MCP server settings, whose tools a Claude Code
+    /// member's conversation is offered (`forward`).
+    mcp: Option<PathBuf>,
     slot: usize,
     /// None for a member in collab's own process (`Local`): its answers
     /// are returned, not written.
@@ -408,6 +411,7 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
         managed,
         codex: false,
         acp,
+        mcp: hub.mcp().map(Path::to_owned),
         slot,
         writer: Some(Mutex::new(stream)),
         seen: AtomicI64::new(seen),
@@ -494,6 +498,7 @@ impl Local {
             managed: true,
             codex: true,
             acp: false,
+            mcp: None,
             slot,
             writer: None,
             seen: AtomicI64::new(seen),

@@ -37,7 +37,6 @@ pub fn directory() -> io::Result<PathBuf> {
     }
     Ok(home.join("mcp"))
 }
-
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() < mcp::NAME_MAX - "mcp____".len()

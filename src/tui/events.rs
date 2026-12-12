@@ -528,8 +528,8 @@ impl App {
                     // only a plan posted waits for an approval
                     Some(Ok(a)) => {
                         self.agents[i].planning = true;
-                        // in plan mode no move allowed before runs
-                        crate::runtime::move_lines::revoke(&name);
+                        // in plan mode no move or MCP call allowed before runs
+                        crate::runtime::grant::revoke(&name);
                         a
                     }
                     Some(Err(e)) => {
@@ -555,6 +555,14 @@ impl App {
                     _ => a.refuse(&request_id, "Move Lines cannot verify the edit permission mode."),
                 };
                 if let Err(e) = answered {
+                    self.error(format!("could not answer @{name}: {e}"));
+                }
+            }
+            // a person's MCP tool that collab's server lists, whose call
+            // could not be pinned for its card: refused with why
+            AgentEvent::Ask { request_id, tool, .. } if crate::runtime::forward::is_forwarded(&tool) && self.agents[i].harness == harness::Kind::Claude => {
+                let why = crate::runtime::forward::refusal(&request_id).unwrap_or_else(|| "collab could not pin this call.".into());
+                if let Err(e) = self.agents[i].refuse(&request_id, &format!("{tool} refused: {why}")) {
                     self.error(format!("could not answer @{name}: {e}"));
                 }
             }
@@ -662,8 +670,8 @@ impl App {
                 // how it paid, before its end sends what waits and so
                 // starts its next turn
                 let api = self.turn_paid_api(i);
-                // a Move Lines allowance is its turn's only
-                crate::runtime::move_lines::revoke(&name);
+                // a Move Lines or MCP call allowance is its turn's only
+                crate::runtime::grant::revoke(&name);
                 // what it was told meanwhile goes now: after this turn's
                 // last reply, and what it read in it
                 let a = &mut self.agents[i];
@@ -971,6 +979,9 @@ impl App {
                 self.agents[i].paid_changed();
                 self.tell_pays();
                 self.its_model(i);
+                if self.agents[i].harness == harness::Kind::Claude {
+                    self.forwarded_news(i);
+                }
             }
             AgentEvent::Login(paid, ended) => {
                 // queued before its process was stopped or replaced: the

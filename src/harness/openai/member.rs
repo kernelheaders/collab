@@ -165,12 +165,6 @@ fn tools_with(images: bool, web: bool, mcp: &[Value]) -> Box<RawValue> {
     super::turn::specs(&collab, images, web)
 }
 
-/// The person's MCP server settings; none in a unit test, which never
-/// reads the person's own.
-fn mcp_dir() -> Option<PathBuf> {
-    if cfg!(test) { None } else { crate::mcp_config::directory().ok() }
-}
-
 /// An OpenAI member running: its thread, and what reaches it.
 pub struct OpenAi {
     cmds: Option<Sender<Cmd>>,
@@ -466,7 +460,7 @@ pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Res
         instructions,
         specs,
         no_images: None,
-        mcp: mcp_dir(),
+        mcp: l.hub.and_then(|h| h.mcp()).map(Path::to_owned),
         mcp_due,
         web_ok: false,
         place: l.place.to_owned(),
@@ -857,7 +851,7 @@ fn offer_mcp(own: &mut Own, items: &[Box<RawValue>], stop: &AtomicBool, emit: &m
         own.mcp_due = false;
         return true;
     };
-    let offer = crate::mcp_tools::offer(dir, stop);
+    let offer = crate::mcp_tools::offer(dir, crate::mcp_tools::OPENAI, stop);
     if stop.load(Ordering::Acquire) {
         emit(AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
         return false;

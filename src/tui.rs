@@ -1137,6 +1137,12 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool) -> 
 
     let (post_tx, post_rx) = mpsc::channel::<Posted>();
     hub.set_listener(post_tx);
+    // a unit test never reads the person's own MCP settings
+    if !cfg!(test)
+        && let Ok(dir) = crate::mcp_config::directory()
+    {
+        hub.set_mcp(dir);
+    }
     forward(post_rx, tx.clone(), Ev::Post);
     let (agent_tx, agent_rx) = mpsc::channel::<(usize, AgentEvent)>();
     forward(agent_rx, tx.clone(), |(i, e)| Ev::Agent(i, e));

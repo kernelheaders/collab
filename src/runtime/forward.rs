@@ -1,0 +1,212 @@
+// Copyright 2026 Stoolap Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The person's MCP tools that collab's own server lists to a member of
+//! another program (Claude Code): its conversation's offer, fixed as it
+//! begins; a card for each call, pinned before it; the call sent by
+//! collab's MCP client once, as the card showed it. The server's address
+//! and token never reach the member's program.
+
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde_json::Value;
+
+use crate::mcp::Tool;
+use crate::mcp_tools::{self, COLLAB, Pinned};
+use crate::runtime::grant::Grants;
+use crate::store::{Call, Offered, Session, mcp_calls};
+
+/// Whether `tool`, as the member's program names it, is a person's MCP
+/// tool that collab's server lists: `mcp__collab__<server>__<tool>`.
+/// None of collab's own tool names has `__` (a test checks it).
+pub(crate) fn is_forwarded(tool: &str) -> bool {
+    tool.strip_prefix(COLLAB).is_some_and(|rest| rest.contains("__"))
+}
+
+/// A call as its card showed it: its full name, its arguments, and where
+/// it goes.
+#[derive(Debug)]
+pub(crate) struct Asked {
+    full: String,
+    args: Value,
+    pinned: Pinned,
+}
+
+/// An ask, pinned, or why its call cannot be pinned; an allowance.
+type Ask = Result<Arc<Asked>, String>;
+
+static GRANTS: Mutex<Grants<Ask, Arc<Asked>>> = Mutex::new(Grants::new());
+
+/// Each member's offer as its server listed it: the tools by full name.
+static OFFERS: Mutex<Vec<(String, Arc<Vec<Tool>>)>> = Mutex::new(Vec::new());
+
+fn grants() -> MutexGuard<'static, Grants<Ask, Arc<Asked>>> {
+    GRANTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn offers() -> MutexGuard<'static, Vec<(String, Arc<Vec<Tool>>)>> {
+    OFFERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The tools member `name`'s server lists, each as `tools/list` gives
+/// it: named `<server>__<tool>`. A new conversation's are asked of the
+/// servers in `dir` once and kept; a conversation that goes on gets
+/// those kept; one from before collab kept offers gets none. With no
+/// `dir` nothing is asked. `stop` ends the servers' answers.
+pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, stop: &AtomicBool) -> Vec<Value> {
+    let tools: Vec<Tool> = match store.mcp_offered(name) {
+        Ok(Offered::Kept { tools, .. }) => serde_json::from_str(&tools).unwrap_or_else(|e| {
+            crate::log!("collab: @{name}'s kept MCP tools do not read: {e}");
+            Vec::new()
+        }),
+        Ok(Offered::Due) => match dir {
+            Some(dir) => {
+                let offer = mcp_tools::offer(dir, COLLAB, stop);
+                let tools: Vec<Tool> = offer.tools.into_iter().map(|(full, tool)| Tool { name: full, ..tool }).collect();
+                // a Vec of Tool always writes as JSON
+                let json = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
+                if let Err(e) = store.mcp_offer_set(name, &json, &offer.notes.join("\n")) {
+                    crate::log!("collab: keeping @{name}'s MCP tools: {e}");
+                }
+                tools
+            }
+            None => Vec::new(),
+        },
+        Ok(Offered::None) => Vec::new(),
+        Err(e) => {
+            crate::log!("collab: reading @{name}'s MCP tools: {e}");
+            Vec::new()
+        }
+    };
+    let listed = tools
+        .iter()
+        .map(|t| serde_json::json!({"name": t.name.strip_prefix(COLLAB).unwrap_or(&t.name), "description": t.description, "inputSchema": t.input_schema}))
+        .collect();
+    let mut o = offers();
+    o.retain(|(n, _)| n != name);
+    o.push((name.to_owned(), Arc::new(tools)));
+    listed
+}
+
+/// The member's program asks collab about call `call` of `full` with
+/// `args`, as permission request `request_id`: pinned for the card, its
+/// server, address and tool name; or why it cannot be (the card then
+/// refuses it, `refusal`).
+pub(crate) fn asked(name: &str, dir: Option<&Path>, request_id: &str, call: &str, full: &str, args: &Value) -> Result<(String, String, String), String> {
+    let pinned = (|| {
+        let dir = dir.ok_or("this member has no MCP server settings")?;
+        let offer = offers().iter().find(|(n, _)| n == name).map(|(_, o)| o.clone());
+        let tool = offer.as_ref().and_then(|o| o.iter().find(|t| t.name == full)).ok_or("this conversation does not offer it")?;
+        mcp_tools::pin(dir, COLLAB, full, &tool.description, &tool.input_schema, args)
+    })();
+    let ask = pinned.map(|pinned| Arc::new(Asked { full: full.to_owned(), args: args.clone(), pinned }));
+    let target = ask.as_ref().map_err(Clone::clone).map(|a| {
+        let (server, address, tool) = a.pinned.target();
+        (server.to_owned(), address.to_owned(), tool.to_owned())
+    });
+    grants().ask(request_id, call, ask);
+    target
+}
+
+/// Why request `request_id` is refused without a card: its call could not
+/// be pinned.
+pub(crate) fn refusal(request_id: &str) -> Option<String> {
+    match grants().asked(request_id)? {
+        Err(why) => Some(format!("{why}.")),
+        Ok(_) => None,
+    }
+}
+
+/// Member `name`'s answer to request `request_id`: allowed with `input`,
+/// the call may run once if `input` is the one pinned. The call's id when
+/// it may.
+pub(crate) fn answered(name: &str, request_id: &str, input: Option<&Value>) -> Option<String> {
+    grants().answer(name, request_id, |ask| ask.ok().filter(|a| input.is_some_and(|i| *i == a.args)))
+}
+
+/// Member `name`'s allowance for `call` ends unused.
+pub(crate) fn withdraw(name: &str, call: &str) {
+    grants().withdraw(name, call);
+}
+
+/// Member `name`'s allowances end; a call running stops.
+pub(crate) fn revoke(name: &str) {
+    grants().revoke(name);
+}
+
+/// The output of call `full` that was running when collab stopped.
+pub(crate) fn unknown(full: &str) -> String {
+    format!(
+        "{full} not run again: collab stopped while it ran, and its result is unknown. \
+         The MCP server may have received the call. Check its effect before you call it again."
+    )
+}
+
+/// Member `name`'s call `call` of `full` with `args`, as the member's
+/// program sends it to collab's server: sent once if the person allowed
+/// that call with those arguments. The same call again, also after a
+/// restart, gets the result it got, or the word that its result is not
+/// known. Its output, and whether it is an error.
+pub(crate) fn call(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, args: &Value) -> (String, bool) {
+    let Some((given, stop)) = grants().begin(name, call) else {
+        return (format!("{full} not run: this call is running already."), true);
+    };
+    let out = run(store, dir, name, call, full, args, given, &stop);
+    grants().end(name, call);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, args: &Value, given: Option<Arc<Asked>>, stop: &AtomicBool) -> (String, bool) {
+    let session = mcp_calls(name);
+    match store.call_of(&session, call) {
+        Ok(Some(Call::Done { text, is_error })) => return (text, is_error),
+        Ok(Some(Call::Started(_))) => return (unknown(full), true),
+        Ok(None) => {}
+        Err(e) => return (format!("{full} not run: collab cannot read its calls: {e}"), true),
+    }
+    let (Some(dir), Some(given)) = (dir, given) else {
+        return (format!("{full} not run: the person did not allow this call."), true);
+    };
+    if given.full != full || given.args != *args {
+        return (format!("{full} not run: the person allowed another call."), true);
+    }
+    let mut kept = false;
+    let (text, is_error) = mcp_tools::run(dir, full, &given.pinned, stop, || {
+        let started = store.call_started(&session, call, full).map_err(|e| e.to_string());
+        kept = started.is_ok();
+        started
+    });
+    if kept && let Err(e) = store.call_done(&session, call, &text, is_error) {
+        return (format!("{text}\n[collab cannot keep the result: {e}]"), true);
+    }
+    (text, is_error)
+}
+
+/// The calls of member `name` that were running when collab stopped, each
+/// by its full name, now kept as done with `unknown`'s output: the member
+/// is told once.
+pub(crate) fn unknown_take(store: &Session, name: &str) -> stoolap::Result<Vec<String>> {
+    let session = mcp_calls(name);
+    let open = store.calls_started_in(&session)?;
+    for (call, full) in &open {
+        store.call_done(&session, call, &unknown(full), true)?;
+    }
+    Ok(open.into_iter().map(|(_, full)| full).collect())
+}
+
+#[cfg(test)]
+mod tests;

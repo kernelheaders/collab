@@ -61,7 +61,21 @@ impl Conn {
         match method {
             "initialize" => initialize(&self.session, &self.name, self.managed, id, msg.params, b),
             "ping" => mcp::result(&mut b.out, id, "{}"),
-            "tools/list" => mcp::result(&mut b.out, id, &mcp::tools(self.managed, self.codex || self.acp, self.managed && !self.acp)),
+            "tools/list" => {
+                let mut list = mcp::tools(self.managed, self.codex || self.acp, self.managed && !self.acp);
+                // a Claude Code member's conversation also gets the person's MCP tools it was offered
+                if self.managed && !self.acp && !self.codex {
+                    let mut forwarded = crate::runtime::forward::list(&self.session, self.mcp.as_deref(), &self.name, self.hub.stop_flag());
+                    if !forwarded.is_empty()
+                        && let Ok(serde_json::Value::Object(mut all)) = serde_json::from_str(&list)
+                        && let Some(serde_json::Value::Array(tools)) = all.get_mut("tools")
+                    {
+                        tools.append(&mut forwarded);
+                        list = serde_json::Value::Object(all).to_string();
+                    }
+                }
+                mcp::result(&mut b.out, id, &list)
+            }
             "tools/call" => self.call(id, msg.params, jobs, b),
             "notifications/cancelled" => {
                 if let Ok(c) = args::<Cancelled>(msg.params) {
@@ -873,6 +887,17 @@ impl Conn {
                     }
                 }
                 Ok(Some(true))
+            }
+            // a person's MCP tool, as collab's server lists it to a Claude
+            // Code member: sent by collab once, as the person allowed it
+            // (rules::hook asks collab of each)
+            forwarded if self.managed && !self.codex && forwarded.contains("__") => {
+                let input: serde_json::Value = args(call.arguments).map_err(bad)?;
+                let full = format!("{}{forwarded}", crate::mcp_tools::COLLAB);
+                let id = call.meta.and_then(|m| m.tool_use_id).unwrap_or_default();
+                let (text, is_error) = crate::runtime::forward::call(&self.session, self.mcp.as_deref(), &self.name, id, &full, &input);
+                b.text.push_str(&text);
+                Ok(Some(!is_error))
             }
             "query" => {
                 let a: QueryArgs = args(call.arguments).map_err(bad)?;

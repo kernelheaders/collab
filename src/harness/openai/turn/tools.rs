@@ -344,10 +344,11 @@ impl Member<'_> {
         if let Decision::Deny(why) = permit::decide(self.data, self.name, self.dir, mode, &p.name, args) {
             return refused(&why);
         }
-        let pinned = match crate::mcp_tools::pin(dir, &p.name, spec["description"].as_str().unwrap_or_default(), &spec["parameters"], args) {
-            Ok(pinned) => pinned,
-            Err(why) => return refused(&format!("{why}.")),
-        };
+        let pinned =
+            match crate::mcp_tools::pin(dir, crate::mcp_tools::OPENAI, &p.name, spec["description"].as_str().unwrap_or_default(), &spec["parameters"], args) {
+                Ok(pinned) => pinned,
+                Err(why) => return refused(&format!("{why}.")),
+            };
         let (server, address, name) = pinned.target();
         let card = AgentEvent::McpAsk {
             request_id: p.id.clone(),
@@ -360,24 +361,16 @@ impl Member<'_> {
         if let Some(why) = self.card(p, card, emit) {
             return refused(&why);
         }
-        let token = match crate::mcp_tools::check(dir, &pinned) {
-            Ok(token) => token,
-            Err(why) => return error(format!("{} not run: {why}.", p.name)),
-        };
-        if self.stop.load(Ordering::SeqCst) {
-            return error(format!("{} not run: the person stopped the turn.", p.name));
+        let mut kept = false;
+        let (text, is_error) = crate::mcp_tools::run(dir, &p.name, &pinned, self.stop, || {
+            let started = self.store.call_started(&self.session, &p.id, &p.name).map_err(|e| e.to_string());
+            kept = started.is_ok();
+            started
+        });
+        let out = Output { text, is_error };
+        if !kept {
+            return out;
         }
-        if let Err(e) = self.store.call_started(&self.session, &p.id, &p.name) {
-            return error(format!("{} not run: collab cannot keep the call: {e}", p.name));
-        }
-        let head = crate::mcp_tools::OUTPUT_HEAD;
-        let out = match crate::mcp_tools::send(dir, &pinned, token.as_deref(), self.stop) {
-            Ok(r) => Output { text: format!("{head}{}", r.text), is_error: r.is_error },
-            Err(crate::mcp::Error { why: crate::mcp::Why::Refused(why), .. }) => error(format!("{} not run: {why}.", p.name)),
-            // the message is the server's text
-            Err(e @ crate::mcp::Error { why: crate::mcp::Why::Rpc { .. }, .. }) => error(format!("{head}{} failed: {e}", p.name)),
-            Err(e) => error(format!("{} failed: {e}", p.name)),
-        };
         if let Err(e) = self.store.call_done(&self.session, &p.id, &out.text, out.is_error) {
             return error(format!("{}\n[collab cannot keep the result: {e}]", out.text));
         }

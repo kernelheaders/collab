@@ -16,6 +16,8 @@
 //! local socket and the MCP that members speak over it.
 
 pub mod agents;
+pub(crate) mod forward;
+pub(crate) mod grant;
 pub mod hub;
 pub mod ipc;
 pub mod mcp;

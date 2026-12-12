@@ -256,7 +256,8 @@ pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Res
     // without its answer the member's route is Unknown, as before it came
     let _ = ask_login(status, l.name, ix, tx, proc.ended.clone());
     let tx = tx.clone();
-    thread::Builder::new().name(format!("read-{}", l.name)).spawn(move || read(stdout, ix, tx, events))?;
+    let (name, mcp) = (l.name.to_owned(), l.hub.and_then(|h| h.mcp()).map(std::path::Path::to_owned));
+    thread::Builder::new().name(format!("read-{}", l.name)).spawn(move || read(stdout, ix, tx, |m| member_events(&name, mcp.as_deref(), m)))?;
     Ok(Started { proc: Box::new(proc), prompt: Some(prompt), resuming: l.session.is_some() })
 }
 
@@ -407,6 +408,28 @@ fn answer(request_id: &str, answer: &Answer) -> Value {
         Answer::Deny(message) => json!({"behavior": "deny", "message": message}),
     };
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}})
+}
+
+/// A line of member `name`'s stream-json, read: a permission request for
+/// a person's MCP tool that collab's server lists is pinned for its card
+/// (runtime::forward), with the MCP servers' settings in `mcp`; it
+/// shows as an ask the card refuses if it cannot be pinned.
+pub(crate) fn member_events(name: &str, mcp: Option<&std::path::Path>, m: Value) -> Vec<AgentEvent> {
+    let r = &m["request"];
+    let (Some("control_request"), Some("can_use_tool"), Some(tool), Some(call)) =
+        (m["type"].as_str(), r["subtype"].as_str(), r["tool_name"].as_str(), r["tool_use_id"].as_str())
+    else {
+        return events(m);
+    };
+    if !crate::runtime::forward::is_forwarded(tool) {
+        return events(m);
+    }
+    let request_id = m["request_id"].as_str().unwrap_or_default().to_owned();
+    let (tool, input) = (tool.to_owned(), r["input"].clone());
+    vec![match crate::runtime::forward::asked(name, mcp, &request_id, call, &tool, &input) {
+        Ok((server, address, name)) => AgentEvent::McpAsk { request_id, tool, input, server, address, name },
+        Err(_) => AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null },
+    }]
 }
 
 /// A line of Claude Code's stream-json, read.
@@ -608,7 +631,7 @@ impl Harness for Claude {
     /// /stop ends its login check too: its route stays Unknown.
     fn interrupt(&mut self) -> io::Result<()> {
         self.ended.store(true, Ordering::Relaxed);
-        crate::runtime::move_lines::revoke(&self.name);
+        crate::runtime::grant::revoke(&self.name);
         self.write(&interrupt())
     }
 
@@ -621,7 +644,7 @@ impl Harness for Claude {
     }
 
     fn set_mode(&mut self, mode: &str) -> io::Result<()> {
-        crate::runtime::move_lines::revoke(&self.name);
+        crate::runtime::grant::revoke(&self.name);
         self.write(&set_mode(mode))
     }
 
@@ -631,12 +654,16 @@ impl Harness for Claude {
             Answer::Deny(_) => None,
         };
         // kept before the answer goes: Claude Code calls as soon as it reads it
-        let allowed = crate::runtime::move_lines::answered(&self.name, request_id, input);
+        let moved = crate::runtime::move_lines::answered(&self.name, request_id, input);
+        let forwarded = crate::runtime::forward::answered(&self.name, request_id, input);
         let wrote = self.write(&answer(request_id, &a));
-        if wrote.is_err()
-            && let Some(call) = allowed
-        {
-            crate::runtime::move_lines::withdraw(&self.name, &call);
+        if wrote.is_err() {
+            if let Some(call) = moved {
+                crate::runtime::move_lines::withdraw(&self.name, &call);
+            }
+            if let Some(call) = forwarded {
+                crate::runtime::forward::withdraw(&self.name, &call);
+            }
         }
         wrote
     }
@@ -652,7 +679,7 @@ impl Harness for Claude {
 
     fn kill(&mut self) {
         self.ended.store(true, Ordering::Relaxed);
-        crate::runtime::move_lines::revoke(&self.name);
+        crate::runtime::grant::revoke(&self.name);
         self.stdin = None;
         crate::platform::proc::kill_tree(&mut self.child);
     }

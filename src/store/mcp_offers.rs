@@ -1,0 +1,102 @@
+// Copyright 2026 Stoolap Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The person's MCP tools that collab's own server lists to a member's
+//! conversation: fixed as it begins, the same when it goes on.
+
+use super::*;
+
+/// What a member's conversation is offered.
+#[derive(Debug, PartialEq)]
+pub enum Offered {
+    /// A new conversation: the servers are asked once, at its first list.
+    Due,
+    /// The tools as listed (a JSON array), and the notes on those not
+    /// offered that the screen has not shown yet.
+    Kept { tools: String, notes: String },
+    /// A conversation that began before collab kept offers: no tool, so
+    /// its tool list stays as it began.
+    None,
+}
+
+/// The `calls` session of member `name`'s forwarded MCP calls.
+pub fn mcp_calls(name: &str) -> String {
+    format!("mcp:{name}")
+}
+
+impl Session {
+    /// What member `name`'s conversation is offered: as kept; due when
+    /// none is kept and the member has no conversation to go on with.
+    pub fn mcp_offered(&self, name: &str) -> Result<Offered> {
+        let mut rows = self.db.query("SELECT due, tools, notes FROM mcp_offers WHERE name = $1", (name,))?;
+        if rows.advance() {
+            let r = rows.current_row();
+            if r.get(0).and_then(Value::as_boolean).unwrap_or(true) {
+                return Ok(Offered::Due);
+            }
+            return Ok(Offered::Kept { tools: text(r, 1).to_owned(), notes: text(r, 2).to_owned() });
+        }
+        rows.error().map_or(Ok(()), Err)?;
+        Ok(if self.saved_session(name)?.is_some() { Offered::None } else { Offered::Due })
+    }
+
+    /// Keeps member `name`'s offer: `tools` from now on, `notes` until
+    /// the screen shows them.
+    pub fn mcp_offer_set(&self, name: &str, tools: &str, notes: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO mcp_offers (name, due, tools, notes) VALUES ($1, false, $2, $3) \
+             ON CONFLICT (name) DO UPDATE SET due = false, tools = $2, notes = $3",
+            (name, tools, notes),
+        )?;
+        Ok(())
+    }
+
+    /// The notes of member `name`'s offer the screen has not shown, now
+    /// marked shown.
+    pub fn mcp_notes_take(&self, name: &str) -> Result<String> {
+        let mut rows = self.db.query("SELECT notes FROM mcp_offers WHERE name = $1 AND due = false", (name,))?;
+        if !rows.advance() {
+            return rows.error().map_or(Ok(String::new()), Err);
+        }
+        let notes = text(rows.current_row(), 0).to_owned();
+        drop(rows);
+        if !notes.is_empty() {
+            self.db.execute("UPDATE mcp_offers SET notes = '' WHERE name = $1", (name,))?;
+        }
+        Ok(notes)
+    }
+
+    /// The calls of `session` kept as started and never done: (call, tool).
+    pub fn calls_started_in(&self, session: &str) -> Result<Vec<(String, String)>> {
+        let mut rows = self.db.query("SELECT call, tool FROM calls WHERE session = $1 AND status = 'started'", (session,))?;
+        let mut out = Vec::new();
+        while rows.advance() {
+            let r = rows.current_row();
+            out.push((text(r, 0).to_owned(), text(r, 1).to_owned()));
+        }
+        rows.error().map_or(Ok(out), Err)
+    }
+
+    /// Member `name` begins a new conversation: its offer is due again,
+    /// and its forwarded calls' records go.
+    pub(super) fn mcp_offer_due(&self, name: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO mcp_offers (name, due, tools, notes) VALUES ($1, true, '[]', '') \
+             ON CONFLICT (name) DO UPDATE SET due = true, tools = '[]', notes = ''",
+            (name,),
+        )?;
+        self.db.execute("DELETE FROM calls WHERE session = $1", (mcp_calls(name),))?;
+        Ok(())
+    }
+}

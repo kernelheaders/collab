@@ -51,6 +51,12 @@ pub(super) const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY AUTO_INCREMENT, session TEXT NOT NULL, call TEXT NOT NULL, tool TEXT NOT NULL, \
      status TEXT NOT NULL, result TEXT, is_error BOOLEAN, pgid INTEGER, started INTEGER)",
     "CREATE UNIQUE INDEX IF NOT EXISTS calls_key ON calls (session, call)",
+    // the person's MCP tools collab's own server lists to a member's
+    // conversation (a JSON array), fixed at its first list; due: a new
+    // conversation, not listed yet; notes: on tools not offered, until the
+    // screen shows them
+    "CREATE TABLE IF NOT EXISTS mcp_offers (id INTEGER PRIMARY KEY AUTO_INCREMENT, name TEXT NOT NULL UNIQUE, due BOOLEAN NOT NULL, \
+     tools TEXT NOT NULL, notes TEXT NOT NULL)",
     // an OpenAI member's conversation, an item a row in its order, as the
     // model's service gave it or collab sent it: resumed from
     // here, as the request's input

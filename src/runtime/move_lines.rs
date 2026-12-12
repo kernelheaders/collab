@@ -21,13 +21,14 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
+use crate::runtime::grant::Grants;
 use crate::store::{Call, Session};
 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
@@ -363,34 +364,13 @@ fn wait(held: &'static Mutex<()>, stop: &AtomicBool) -> io::Result<MutexGuard<'s
     }
 }
 
-/// What collab keeps of a Claude member's Move Lines calls, a few of each
-/// at most: a call Claude Code dropped leaves its entry until it falls out.
-/// A call that falls out of `asked` or `allowed` is refused, never run;
-/// one running stays in `running` until it ends, and its start and reply
-/// are kept in the `calls` table (`recorded`).
-struct Calls {
-    /// The last number given: each request and each revoke takes the next.
-    seq: u64,
-    /// Asked: the request id, the call's `tool_use_id`, the mode the hook
-    /// saw (rules::hook) and its number.
-    asked: Vec<(String, String, Option<String>, u64)>,
-    /// Revoked: the member and the number of its last revoke. A request
-    /// from before it is not allowed when its answer comes.
-    revoked: Vec<(String, u64)>,
-    /// Allowed: the member, the call's `tool_use_id`, its input, and its
-    /// stop, which a /stop, a mode change, a turn's end or the process's
-    /// end sets.
-    allowed: Vec<(String, String, serde_json::Value, Arc<AtomicBool>)>,
-    /// Running: the member, the call's `tool_use_id` and its stop.
-    running: Vec<(String, String, Arc<AtomicBool>)>,
-}
-
 /// A Move Lines call's reply: what moved, or why nothing did.
 type Reply = Result<String, String>;
 
-const KEPT_CALLS: usize = 16;
-
-static CALLS: Mutex<Calls> = Mutex::new(Calls { seq: 0, asked: Vec::new(), revoked: Vec::new(), allowed: Vec::new(), running: Vec::new() });
+/// A Claude member's Move Lines permissions: an ask keeps the mode the
+/// hook saw (rules::hook), an allowance the input allowed. A call's start
+/// and reply are kept in the `calls` table (`recorded`).
+static CALLS: Mutex<Grants<Option<String>, serde_json::Value>> = Mutex::new(Grants::new());
 
 /// Member `name`'s Claude calls are rows of the `calls` table under this
 /// session: every call's id stays, read by its unique index.
@@ -457,72 +437,39 @@ fn import_old_calls(store: &Session, data: &Path, name: &str, stop: &AtomicBool)
     sync_parent(&path)
 }
 
-fn calls() -> MutexGuard<'static, Calls> {
+fn calls() -> MutexGuard<'static, Grants<Option<String>, serde_json::Value>> {
     CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn keep<T>(list: &mut Vec<T>, item: T) {
-    if list.len() == KEPT_CALLS {
-        list.remove(0);
-    }
-    list.push(item);
 }
 
 /// Claude Code asks collab about Move Lines call `call` (its
 /// `tool_use_id`) with permission request `request_id`; `mode` is the
 /// one its hook saw.
 pub(crate) fn asked(request_id: &str, call: &str, mode: Option<&str>) {
-    let mut c = calls();
-    c.seq += 1;
-    let seq = c.seq;
-    keep(&mut c.asked, (request_id.to_owned(), call.to_owned(), mode.map(str::to_owned), seq));
+    calls().ask(request_id, call, mode.map(str::to_owned));
 }
 
 /// The mode the hook saw for permission request `request_id`.
 pub(crate) fn hook_mode(request_id: &str) -> Option<String> {
-    calls().asked.iter().find(|(r, ..)| r == request_id).and_then(|(_, _, m, _)| m.clone())
+    calls().asked(request_id).cloned().flatten()
 }
 
 /// Member `name`'s answer to permission request `request_id`: allowed
 /// with `input`, the call may run once with that input; the call's id
-/// when it may. A request asked before the member's last revoke is not
-/// allowed: its turn was stopped or its mode changed.
+/// when it may (`Grants::answer`).
 pub(crate) fn answered(name: &str, request_id: &str, input: Option<&serde_json::Value>) -> Option<String> {
-    let mut c = calls();
-    let at = c.asked.iter().position(|(r, ..)| r == request_id)?;
-    let (_, call, _, seq) = c.asked.remove(at);
-    let revoked = c.revoked.iter().find(|(n, _)| n == name).map_or(0, |(_, s)| *s);
-    let input = input.filter(|_| seq > revoked)?;
-    keep(&mut c.allowed, (name.to_owned(), call.clone(), input.clone(), Arc::new(AtomicBool::new(false))));
-    Some(call)
+    calls().answer(name, request_id, |_| input.cloned())
 }
 
 /// Member `name`'s allowance for `call` ends unused: its answer did not
 /// reach Claude Code.
 pub(crate) fn withdraw(name: &str, call: &str) {
-    calls().allowed.retain(|(n, id, ..)| !(n == name && id == call));
+    calls().withdraw(name, call);
 }
 
-/// Member `name`'s allowed calls end: a /stop, a mode change, a turn's
-/// end, its process's end. One running stops if it waits on the lock; one
-/// not begun never runs; a request not answered yet is not allowed.
+/// Member `name`'s allowed calls end (`Grants::revoke`); one running
+/// stops if it waits on the lock.
 pub(crate) fn revoke(name: &str) {
-    let mut c = calls();
-    c.seq += 1;
-    let seq = c.seq;
-    match c.revoked.iter_mut().find(|(n, _)| n == name) {
-        Some((_, s)) => *s = seq,
-        None => c.revoked.push((name.to_owned(), seq)),
-    }
-    c.allowed.retain(|(n, .., stop)| {
-        if n == name {
-            stop.store(true, Ordering::SeqCst);
-        }
-        n != name
-    });
-    for (.., stop) in c.running.iter().filter(|(n, ..)| n == name) {
-        stop.store(true, Ordering::SeqCst);
-    }
+    calls().revoke(name);
 }
 
 /// Claude member `name`'s call `call` with `input` (its `args`): run once
@@ -532,19 +479,12 @@ pub(crate) fn revoke(name: &str) {
 pub(crate) fn call_allowed(store: &Session, data: &Path, name: &str, call: &str, input: &serde_json::Value, args: &str) -> Result<String, String> {
     // In memory only, under `calls()`: the call is running from here on, so a
     // `revoke` sets its stop while it waits for the edit lock below.
-    let (allowed, stop) = {
-        let mut c = calls();
-        if c.running.iter().any(|(n, id, _)| n == name && id == call) {
-            return Err("This call is running already. Read both files before you move again.".into());
-        }
-        let allowed = c.allowed.iter().position(|(n, id, ..)| n == name && id == call).map(|at| c.allowed.remove(at));
-        let allowed = allowed.filter(|(.., given, _)| given == input).map(|(.., stop)| stop);
-        let stop = allowed.clone().unwrap_or_default();
-        c.running.push((name.to_owned(), call.to_owned(), stop.clone()));
-        (allowed.is_some(), stop)
+    let Some((given, stop)) = calls().begin(name, call) else {
+        return Err("This call is running already. Read both files before you move again.".into());
     };
+    let allowed = given.is_some_and(|given| given == *input);
     let said = run_allowed(store, data, name, call, allowed, args, &stop);
-    calls().running.retain(|(n, id, _)| !(n == name && id == call));
+    calls().end(name, call);
     said
 }
 

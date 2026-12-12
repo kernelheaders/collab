@@ -187,6 +187,35 @@ fn move_lines_reads_the_mode_and_caller_from_each_hook_event() {
     assert!(decide(&event).1.contains("verified main turn"));
 }
 
+/// A person's MCP tool that collab's server lists is asked of collab in
+/// each mode a main turn runs in, the mode said after MCP_ASK (Claude
+/// Code 2.1.345 passed it on in `can_use_tool`, task 1401); in plan mode
+/// and in a subagent it is refused. collab's own tools stay as they were.
+#[test]
+fn a_forwarded_mcp_call_is_asked_in_a_main_turn_and_refused_elsewhere() {
+    let data = tempfile::tempdir().unwrap();
+    let mut event = serde_json::json!({
+        "session_id": "e9006f37", "permission_mode": "default", "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__collab__ext__echo", "tool_use_id": "toolu_1", "cwd": data.path().to_str().unwrap(), "tool_input": {"text": "hi"},
+    });
+    let decide = |e: &serde_json::Value| {
+        let out: serde_json::Value = serde_json::from_str(&hook(data.path(), Some("alice"), &e.to_string()).unwrap()).unwrap();
+        let o = &out["hookSpecificOutput"];
+        (o["permissionDecision"].as_str().unwrap().to_owned(), o["permissionDecisionReason"].as_str().unwrap().to_owned())
+    };
+    for mode in ["default", "acceptEdits", "auto"] {
+        event["permission_mode"] = mode.into();
+        assert_eq!(decide(&event), ("ask".into(), format!("{MCP_ASK}{mode}")), "{mode}");
+    }
+    event["permission_mode"] = "plan".into();
+    assert_eq!(decide(&event), ("deny".into(), "collab's rule: MCP tools do not run in plan mode.".into()));
+    event["permission_mode"] = "auto".into();
+    event["agent_id"] = "a64d6358".into();
+    assert_eq!(decide(&event), ("deny".into(), "collab's rule: Use MCP tools in the main turn, not in a subagent.".into()));
+    event["tool_name"] = "mcp__collab__post".into();
+    assert_eq!(hook(data.path(), Some("alice"), &event.to_string()), None);
+}
+
 #[test]
 fn codex_shell_workdir_and_terminal_input_follow_group_rules() {
     let data = tempfile::tempdir().unwrap();

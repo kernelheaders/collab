@@ -54,6 +54,30 @@ impl App {
         self.info(format!("@{name} starts a new conversation; its tasks, branch and worktree stay"));
     }
 
+    /// Claude member `i` started, its server's tools listed: the person
+    /// reads why a tool of theirs is not offered, once; the member reads
+    /// with its next message which MCP calls were running when collab
+    /// stopped, once.
+    pub(super) fn forwarded_news(&mut self, i: usize) {
+        let name = self.agents[i].name.clone();
+        match self.hub.write(|s| s.mcp_notes_take(&name)) {
+            Ok(notes) => {
+                for note in notes.lines() {
+                    self.info(format!("@{name}: {note}"));
+                }
+            }
+            Err(e) => self.error(format!("could not read @{name}'s MCP notes: {e}")),
+        }
+        match self.hub.write(|s| crate::runtime::forward::unknown_take(s, &name)) {
+            Ok(open) => {
+                for full in open {
+                    self.agents[i].queue.push((0, format!("[collab] {}", crate::runtime::forward::unknown(&full))));
+                }
+            }
+            Err(e) => self.error(format!("could not read @{name}'s MCP calls: {e}")),
+        }
+    }
+
     pub(super) fn flush_member(&mut self, i: usize) {
         if self.agents[i].clear_due && self.agents[i].status == Status::Idle {
             return self.clear_member(i);
