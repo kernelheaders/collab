@@ -145,6 +145,23 @@ pub(crate) fn asked(name: &str, dir: Option<&Path>, request_id: &str, call: &str
     target
 }
 
+/// Antigravity member `name`'s call `tool` with `input` as its line shows
+/// it, when it calls a person's MCP tool through collab's server: the
+/// server and the tool as its card names them, and the arguments.
+pub(crate) fn acp_line(name: &str, dir: Option<&Path>, tool: &str, input: &Value) -> Option<(String, Value)> {
+    if tool != "call_mcp_tool" || input["ServerName"] != "collab" {
+        return None;
+    }
+    let full = format!("{COLLAB}{}", input["ToolName"].as_str()?);
+    if !is_forwarded(&full) {
+        return None;
+    }
+    let args = input["Arguments"].clone();
+    let pinned = pin(name, dir, &full, &args).ok()?;
+    let (server, _, tool) = pinned.target();
+    Some((mcp_tools::title(server, tool), args))
+}
+
 fn pin(name: &str, dir: Option<&Path>, full: &str, args: &Value) -> Result<Pinned, String> {
     let dir = dir.ok_or("this member has no MCP server settings")?;
     let offer = offers().iter().find(|(n, _)| n == name).map(|(_, o)| o.clone());

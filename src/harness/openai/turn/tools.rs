@@ -16,6 +16,7 @@
 //! function call run.
 
 use super::*;
+use crate::mcp_tools::Pinned;
 
 /// The tools the model calls that are not collab's: a command and a patch.
 const OWN_TOOLS: &str = r#"{"type":"function","name":"shell","description":"Run a command in your worktree. Use the command to read files, search, build and test. You get the output and the exit code.","strict":false,"parameters":{"type":"object","properties":{"command":{"type":"string","description":"The command line for the shell."},"timeout_ms":{"type":"integer","description":"The maximum time for the command in milliseconds. The default is 120000. The limit is 600000."}},"required":["command"],"additionalProperties":false}},{"type":"function","name":"apply_patch","description":"Change files in your worktree with a patch. Use apply_patch for each file edit. Write the patch in this format:\n*** Begin Patch\n*** Add File: <path>\n+<line>\n*** Delete File: <path>\n*** Update File: <path>\n*** Move to: <new path>\n@@ <a line before the change>\n <context line>\n-<removed line>\n+<added line>\n*** End Patch\nWrite each path relative to the worktree. Give 3 context lines before and after each change.","strict":false,"parameters":{"type":"object","properties":{"patch":{"type":"string","description":"The patch, from *** Begin Patch to *** End Patch."}},"required":["patch"],"additionalProperties":false}}"#;
@@ -248,7 +249,16 @@ impl Member<'_> {
             Ok(v) => v,
             Err(e) => return (error(format!("{} refused: the arguments are not JSON: {e}", p.name)), None),
         };
-        let (name, input) = shown(&p.name, &args, self.dir);
+        // an MCP call is pinned before its line: the line names the
+        // server and the tool as the card does
+        let pinned = p.name.starts_with("mcp__").then(|| self.pin(p, &args));
+        let (name, input) = match &pinned {
+            Some(Ok(pinned)) => {
+                let (server, _, tool) = pinned.target();
+                (crate::mcp_tools::title(server, tool), args.clone())
+            }
+            _ => shown(&p.name, &args, self.dir),
+        };
         emit(AgentEvent::ToolUse { id: p.id.clone(), name, input });
         let (out, image) = match &*p.name {
             "view_image" => match self.no_images.as_deref() {
@@ -274,21 +284,22 @@ impl Member<'_> {
                     Err(why) => (error(format!("view_image refused: {why}")), None),
                 },
             },
-            _ => (self.call(p, &args, mode, emit), None),
+            _ => (self.call(p, &args, mode, pinned, emit), None),
         };
         emit(AgentEvent::ToolResult { id: p.id.clone(), is_error: out.is_error, text: out.text.clone() });
         (out, image)
     }
 
-    fn call(&mut self, p: &Pending, args: &Value, mode: &str, emit: &mut dyn FnMut(AgentEvent)) -> Output {
+    /// `pinned`: an MCP call's pin, or why it has none; none for any other.
+    fn call(&mut self, p: &Pending, args: &Value, mode: &str, pinned: Option<Result<Pinned, String>>, emit: &mut dyn FnMut(AgentEvent)) -> Output {
         match self.store.call_of(&self.session, &p.id) {
             Ok(Some(store::Call::Done { text, is_error })) => return Output { text, is_error },
             Ok(Some(store::Call::Started(_))) => return error(unknown(&p.name)),
             Ok(None) => {}
             Err(e) => return error(format!("{} not run: collab cannot read its calls: {e}", p.name)),
         }
-        if p.name.starts_with("mcp__") {
-            return self.mcp(p, args, mode, emit);
+        if let Some(pinned) = pinned {
+            return self.mcp(p, args, mode, pinned, emit);
         }
         let collab = p.name != "shell" && p.name != "apply_patch";
         // they change nothing: run again, not kept
@@ -335,26 +346,15 @@ impl Member<'_> {
     /// MCP tool `p`: refused in plan mode, else asked on a card each
     /// time. Its server and body are pinned before the card and checked
     /// after it; the body goes as the card showed it.
-    fn mcp(&mut self, p: &Pending, args: &Value, mode: &str, emit: &mut dyn FnMut(AgentEvent)) -> Output {
+    fn mcp(&mut self, p: &Pending, args: &Value, mode: &str, pinned: Result<Pinned, String>, emit: &mut dyn FnMut(AgentEvent)) -> Output {
         let refused = |why: &str| error(format!("{} refused: {why}", p.name));
         let Some(dir) = self.mcp else { return refused("this member has no MCP server settings.") };
-        let Some(spec) = mcp_specs(self.specs).into_iter().find(|t| t["name"] == *p.name) else {
-            return refused("this session does not offer it.");
-        };
         if let Decision::Deny(why) = permit::decide(self.data, self.name, self.dir, mode, &p.name, args) {
             return refused(&why);
         }
-        let pinned = match crate::mcp_tools::pin(
-            dir,
-            self.name,
-            crate::mcp_tools::OPENAI,
-            &p.name,
-            spec["description"].as_str().unwrap_or_default(),
-            &spec["parameters"],
-            args,
-        ) {
+        let pinned = match pinned {
             Ok(pinned) => pinned,
-            Err(why) => return refused(&format!("{why}.")),
+            Err(why) => return refused(&why),
         };
         let (server, address, name) = pinned.target();
         let card = AgentEvent::McpAsk {
@@ -390,6 +390,15 @@ impl Member<'_> {
             return error(format!("{}\n[collab cannot keep the result: {e}]", out.text));
         }
         out
+    }
+
+    /// MCP tool `p` with `args` pinned, the tool as the session offers it;
+    /// else why not.
+    fn pin(&self, p: &Pending, args: &Value) -> Result<Pinned, String> {
+        let dir = self.mcp.ok_or("this member has no MCP server settings.")?;
+        let spec = mcp_specs(self.specs).into_iter().find(|t| t["name"] == *p.name).ok_or("this session does not offer it.")?;
+        let description = spec["description"].as_str().unwrap_or_default();
+        crate::mcp_tools::pin(dir, self.name, crate::mcp_tools::OPENAI, &p.name, description, &spec["parameters"], args).map_err(|why| format!("{why}."))
     }
 
     /// The person asked on the card; why not if refused or stopped.

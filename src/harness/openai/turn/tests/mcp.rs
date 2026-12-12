@@ -191,6 +191,46 @@ fn an_mcp_call_left_started_is_not_sent_again() {
     assert!(log.lock().unwrap().is_empty());
 }
 
+/// The names of the call's line, `c1`'s, and whether it came before a card.
+fn line(events: &[AgentEvent]) -> (&str, bool) {
+    let at = |f: &dyn Fn(&AgentEvent) -> bool| events.iter().position(f);
+    let used = at(&|e| matches!(e, AgentEvent::ToolUse { id, .. } if id == "c1")).expect("a line for the call");
+    let AgentEvent::ToolUse { name, .. } = &events[used] else { unreachable!() };
+    (name, at(&|e| matches!(e, AgentEvent::McpAsk { .. })).is_none_or(|card| used < card))
+}
+
+/// The call's line names the server and the tool as the card does, from
+/// its first draw: before the card, with no card (a started call's
+/// result), and when /stop takes the card back. The model and the kept
+/// call keep the full name. A call collab cannot pin keeps it too.
+#[test]
+fn an_mcp_calls_line_names_the_server_and_the_tool() {
+    let (_disk, dir, _, _) = approved();
+    let (url, got) = server(vec![Some(calls("c1", FULL, serde_json::json!({}))), Some(answer("ok"))]);
+    let events = mcp_turn(&url, &db(), "auto", &dir, &mut offered(), &AtomicBool::new(false), |_| Some(None));
+    assert_eq!(line(&events), ("fixture · fixture_echo", true));
+    assert!(output(&got.lock().unwrap()[1], "c1").starts_with(mcp_tools::OUTPUT_HEAD));
+
+    let store = db();
+    store.call_started("s1", "c1", FULL).unwrap();
+    let (url, got) = server(vec![Some(calls("c1", FULL, serde_json::json!({}))), Some(answer("ok"))]);
+    let events = mcp_turn(&url, &store, "auto", &dir, &mut offered(), &AtomicBool::new(false), |_| panic!("a card for a started call"));
+    assert_eq!(line(&events), ("fixture · fixture_echo", true));
+    assert!(output(&got.lock().unwrap()[1], "c1").starts_with(&format!("{FULL} not run again")));
+
+    let (url, _) = server(vec![Some(calls("c1", FULL, serde_json::json!({})))]);
+    let stop = AtomicBool::new(false);
+    let events = mcp_turn(&url, &db(), "auto", &dir, &mut offered(), &stop, |_| {
+        stop.store(true, Ordering::SeqCst);
+        None
+    });
+    assert_eq!(line(&events), ("fixture · fixture_echo", true));
+
+    let (url, _) = server(vec![Some(calls("c1", FULL, serde_json::json!({}))), Some(answer("ok"))]);
+    let events = mcp_turn(&url, &db(), "auto", &dir, &mut specs(&[], true, false), &AtomicBool::new(false), |_| panic!("a card"));
+    assert_eq!(line(&events), (FULL, true));
+}
+
 /// A tool the session was not offered is refused, whatever the settings.
 #[test]
 fn a_tool_the_session_was_not_offered_is_refused() {

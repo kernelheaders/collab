@@ -64,6 +64,26 @@ fn no_collab_tool_name_has_two_underscores() {
     assert!(!is_forwarded("mcp__fixture__fixture_echo"));
 }
 
+/// An Antigravity call of a person's tool through collab's server shows
+/// the server and the tool as its card names them, and its arguments; a
+/// call of collab's own tool, of another server, or one that does not
+/// pin keeps its line.
+#[test]
+fn an_antigravity_line_of_a_persons_tool_names_its_server_and_tool() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    fixture(&dir);
+    list(&store(), Some(&dir), "ann", &AtomicBool::new(false));
+    let call = |server: &str, tool: &str| json!({"ServerName": server, "ToolName": tool, "Arguments": {"text": "hi"}});
+    let line = acp_line("ann", Some(&dir), "call_mcp_tool", &call("collab", "fixture__fixture_echo"));
+    assert_eq!(line, Some(("fixture · fixture_echo".into(), json!({"text": "hi"}))));
+    assert_eq!(acp_line("ann", Some(&dir), "call_mcp_tool", &call("collab", "read")), None);
+    assert_eq!(acp_line("ann", Some(&dir), "call_mcp_tool", &call("fixture", "fixture_echo")), None);
+    assert_eq!(acp_line("ann", Some(&dir), "run_command", &call("collab", "fixture__fixture_echo")), None);
+    assert_eq!(acp_line("bob", Some(&dir), "call_mcp_tool", &call("collab", "fixture__fixture_echo")), None);
+    assert_eq!(acp_line("ann", None, "call_mcp_tool", &call("collab", "fixture__fixture_echo")), None);
+}
+
 /// A new conversation asks the servers once and keeps what it lists; a
 /// second list (a reconnect) and a resume get the same bytes, asking
 /// nothing. A conversation from before collab kept offers lists none,

@@ -3570,8 +3570,8 @@ fn an_mcp_card_shows_its_pinned_target_and_arguments() {
 
 /// An MCP card names the server as the person added it and the tool as
 /// the server lists it, escaped as at add, on every platform: never the
-/// full name the model calls. An OpenAI member's line of the call takes
-/// the same names.
+/// full name the model calls. An Antigravity member's own line of the
+/// call takes the same names.
 #[test]
 fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
     let ask = |request_id: &str, tool: &str, name: &str| AgentEvent::McpAsk {
@@ -3603,16 +3603,24 @@ fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
     app.agent_event(0, ask("c1", "mcp__stoolap__ver\u{200b}sion", "ver\u{200b}sion"));
     assert_eq!(app.entries[*app.asks.front().unwrap()].text, "stoolap · ver\\u{200b}sion");
 
-    // an OpenAI member's line of the call, named as the model called it
+    // an Antigravity member's own line of the call, from ACP, under
+    // another id than its card's
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (url, _log) = crate::mcp::fake::serve(crate::mcp::fake::recorded("call_json"));
+    crate::mcp_config::save(&dir, "fixture", &url, None, &[crate::mcp::fake::echo()]).unwrap();
+    let db = stoolap::Database::open("memory://").unwrap();
+    crate::store::init_schema(&db).unwrap();
+    crate::runtime::forward::list(&crate::store::Session::new(db).unwrap(), Some(&dir), "alice", &AtomicBool::new(false));
     let mut app = App::offline(&["alice"]);
-    app.agents[0].harness = harness::Kind::OpenAi;
-    app.agent_event(0, AgentEvent::ToolUse { id: "c1".into(), name: "mcp__stoolap__version".into(), input: serde_json::json!({"x": 1}) });
-    app.agent_event(0, ask("c1", "mcp__stoolap__version", "version"));
-    app.answer(true, false);
-    app.agent_event(0, AgentEvent::ToolResult { id: "c1".into(), is_error: false, text: "1.0".into() });
+    app.hub.set_mcp(dir);
+    app.agents[0].harness = harness::Kind::Antigravity;
+    let input = serde_json::json!({"ServerName": "collab", "ToolName": "fixture__fixture_echo", "Arguments": {"text": "hi"}});
+    app.agent_event(0, AgentEvent::ToolUse { id: "step-7".into(), name: "call_mcp_tool".into(), input });
+    app.agent_event(0, ask("acp-1", "mcp__collab__fixture__fixture_echo", "fixture_echo"));
     let lines: Vec<&str> = app.entries.iter().map(|e| e.text.as_str()).collect();
-    assert!(lines.contains(&"stoolap · version {\"x\":1}") && lines.contains(&"stoolap · version"), "{lines:?}");
-    assert!(lines.iter().all(|l| !l.contains("mcp__")), "{lines:?}");
+    assert!(lines.contains(&"fixture · fixture_echo {\"text\":\"hi\"}"), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("__")), "{lines:?}");
 }
 
 #[test]

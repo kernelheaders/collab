@@ -394,6 +394,12 @@ impl App {
             }
             AgentEvent::ToolResult { .. } if self.agents[i].api_attempt.is_some() => {}
             AgentEvent::ToolUse { id, name: tool, input } => {
+                // an Antigravity call of a person's MCP tool names its server
+                // and tool as the card does
+                let (tool, input) = match self.agents[i].harness {
+                    harness::Kind::Antigravity => crate::runtime::forward::acp_line(&name, self.hub.mcp(), &tool, &input).unwrap_or((tool, input)),
+                    _ => (tool, input),
+                };
                 // a Codex member's way into plan mode: its next turn is one
                 // once the call succeeds (an OpenAI member's too: its calls
                 // come named as Claude Code's)
@@ -589,14 +595,6 @@ impl App {
                             Err(_) => format!("Send to MCP server {server} at {}, tool {name}", address.escape_debug()),
                         };
                         let title = crate::mcp_tools::title(&server, &name);
-                        // an OpenAI member's line of this call, named as it was
-                        // called, takes the card's names
-                        if let Some(&ix) = self.tools.get(&request_id)
-                            && self.entries[ix].agent == Some(i)
-                            && let Some(rest) = self.entries[ix].text.strip_prefix(&tool)
-                        {
-                            self.entries[ix].text = format!("{title}{rest}");
-                        }
                         (request_id, tool, input, Value::Null, false, Some(secrets::mask(&target)), Some(title))
                     }
                     _ => unreachable!(),
