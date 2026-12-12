@@ -746,7 +746,7 @@ struct Seen<'a> {
 /// kept before its calls run (turn.rs), so collab may have ended while one
 /// ran. A call done has its kept result; else it may have run, unknown.
 /// The API refuses a list with a call and no output.
-fn answer_open(store: &Session, session: &str, items: &mut Vec<Box<RawValue>>) -> io::Result<()> {
+pub(super) fn answer_open(store: &Session, session: &str, items: &mut Vec<Box<RawValue>>) -> io::Result<()> {
     let mut open: Vec<(String, String)> = Vec::new();
     for raw in items.iter() {
         let Ok(seen) = serde_json::from_str::<Seen>(raw.get()) else { continue };
@@ -761,7 +761,7 @@ fn answer_open(store: &Session, session: &str, items: &mut Vec<Box<RawValue>>) -
     for (id, name) in open {
         let text = match store.call_of(session, &id).map_err(io::Error::other)? {
             Some(store::Call::Done { text, .. }) => text,
-            Some(store::Call::Started(_)) if name.starts_with(crate::mcp_tools::OPENAI) && !name.starts_with(crate::mcp_tools::COLLAB) => {
+            Some(store::Call::Started(_)) if name.starts_with(crate::mcp_tools::OPENAI) => {
                 let text = super::turn::unknown(&name);
                 store.mcp_unknown(session, &id, &name, &text, true).map_err(io::Error::other)?;
                 text

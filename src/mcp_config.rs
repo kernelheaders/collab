@@ -128,7 +128,11 @@ impl Server {
     }
 
     pub(crate) fn always_allows(&self, tool: &str, hash: &str) -> bool {
-        self.always_allow.get(tool).is_some_and(|saved| saved == hash)
+        self.always_allowed_fingerprint(tool) == Some(hash)
+    }
+
+    pub(crate) fn always_allowed_fingerprint(&self, tool: &str) -> Option<&str> {
+        self.always_allow.get(tool).map(String::as_str)
     }
 
     pub fn always_allowed_tools(&self) -> impl Iterator<Item = &str> {

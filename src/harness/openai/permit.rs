@@ -60,7 +60,7 @@ pub fn decide(data: &Path, name: &str, cwd: &Path, mode: &str, tool: &str, input
     // its effect is outside the worktree, and no mode approves it ahead
     if tool.starts_with("mcp__") {
         return match mode {
-            "plan" => Decision::Deny("you are planning: an MCP tool runs only after your plan is approved".into()),
+            "plan" => Decision::Deny(MCP_PLAN_REFUSAL.into()),
             _ => Decision::Ask,
         };
     }
@@ -86,6 +86,8 @@ pub fn decide(data: &Path, name: &str, cwd: &Path, mode: &str, tool: &str, input
         _ => Decision::Allow,
     }
 }
+
+pub(super) const MCP_PLAN_REFUSAL: &str = "you are planning: an MCP tool runs only after your plan is approved";
 
 #[cfg(test)]
 mod tests {

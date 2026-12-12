@@ -135,6 +135,39 @@ fn a_changed_definition_revokes_only_its_pinned_approval() {
     assert!(pinned.save_approval(&dir).is_err());
 }
 
+#[test]
+fn offering_a_changed_definition_revokes_the_approval_even_if_the_old_definition_returns() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let changed = Arc::new(AtomicBool::new(false));
+    let is_changed = Arc::clone(&changed);
+    let old = echo();
+    let changed_list = json!([{"name": old.name, "description": "Changed", "inputSchema": old.input_schema}]);
+    let (url, log) = serve(move |req| {
+        let request = req.json();
+        if request["method"] != "tools/list" || !is_changed.load(SeqCst) {
+            return recorded("call_json")(req);
+        }
+        let body = json!({"jsonrpc": "2.0", "id": request["id"], "result": {"tools": changed_list}}).to_string();
+        Some(format!("HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes())
+    });
+    let full = full_name(OPENAI, "fixture", &old.name);
+    let pin_old = || pin(&dir, "ann", OPENAI, &full, &old.description, &old.input_schema, &json!({})).unwrap();
+    mcp_config::save(&dir, "fixture", &url, None, std::slice::from_ref(&old)).unwrap();
+    pin_old().save_approval(&dir).unwrap();
+    assert!(pin_old().always_allowed());
+
+    changed.store(true, SeqCst);
+    assert!(offer(&dir, OPENAI, &no_stop()).tools.is_empty());
+    changed.store(false, SeqCst);
+    assert_eq!(offer(&dir, OPENAI, &no_stop()).tools[0].0, full);
+    assert!(!pin_old().always_allowed());
+    assert_eq!(calls(&log), 0);
+}
+
 /// A new session gets the approved tools as the servers offer them now;
 /// not one the server changed, nor one whose schema is not of type
 /// object, nor either of two with one full name. Each one left out says

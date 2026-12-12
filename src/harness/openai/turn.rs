@@ -425,11 +425,15 @@ fn unplanned(text: &str) -> String {
 impl Member<'_> {
     /// Its permission mode now, as [`Live`] says.
     fn mode(&self, fallback: &str) -> String {
+        self.with_mode(fallback, str::to_owned)
+    }
+
+    fn with_mode<T>(&self, fallback: &str, f: impl FnOnce(&str) -> T) -> T {
         if self.live.planning.load(Ordering::SeqCst) {
-            return "plan".into();
+            return f("plan");
         }
-        let set_now = self.live.mode.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        set_now.unwrap_or_else(|| fallback.to_owned())
+        let set_now = self.live.mode.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(set_now.as_deref().unwrap_or(fallback))
     }
 
     /// Sends `body`, a request of `kind` (turn or compact), as `send`, and

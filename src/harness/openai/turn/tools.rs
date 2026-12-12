@@ -16,7 +16,7 @@
 //! function call run.
 
 use super::*;
-use crate::mcp_tools::Pinned;
+use crate::mcp_tools::{OPENAI, Pinned};
 
 /// The tools the model calls that are not collab's: a command and a patch.
 const OWN_TOOLS: &str = r#"{"type":"function","name":"shell","description":"Run a command in your worktree. Use the command to read files, search, build and test. You get the output and the exit code.","strict":false,"parameters":{"type":"object","properties":{"command":{"type":"string","description":"The command line for the shell."},"timeout_ms":{"type":"integer","description":"The maximum time for the command in milliseconds. The default is 120000. The limit is 600000."}},"required":["command"],"additionalProperties":false}},{"type":"function","name":"apply_patch","description":"Change files in your worktree with a patch. Use apply_patch for each file edit. Write the patch in this format:\n*** Begin Patch\n*** Add File: <path>\n+<line>\n*** Delete File: <path>\n*** Update File: <path>\n*** Move to: <new path>\n@@ <a line before the change>\n <context line>\n-<removed line>\n+<added line>\n*** End Patch\nWrite each path relative to the worktree. Give 3 context lines before and after each change.","strict":false,"parameters":{"type":"object","properties":{"patch":{"type":"string","description":"The patch, from *** Begin Patch to *** End Patch."}},"required":["patch"],"additionalProperties":false}}"#;
@@ -251,7 +251,7 @@ impl Member<'_> {
         };
         // an MCP call is pinned before its line: the line names the
         // server and the tool as the card does
-        let pinned = p.name.starts_with("mcp__").then(|| self.pin(p, &args));
+        let pinned = p.name.starts_with(OPENAI).then(|| self.pin(p, &args));
         let (name, input) = match &pinned {
             Some(Ok(pinned)) => {
                 let (server, _, tool) = pinned.target();
@@ -404,6 +404,9 @@ impl Member<'_> {
             std::time::Instant::now() + crate::mcp::TOTAL,
             saved_approval,
             || {
+                if self.with_mode(mode, |mode| mode == "plan") {
+                    return Err(permit::MCP_PLAN_REFUSAL.into());
+                }
                 let started = self.store.call_started(&self.session, &p.id, &p.name).map_err(|e| e.to_string());
                 kept = started.is_ok();
                 if kept && saved_approval {

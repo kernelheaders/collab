@@ -117,6 +117,9 @@ pub fn offer(dir: &Path, ns: &str, stop: &AtomicBool) -> Offer {
         for tool in tools {
             let full = full_name(ns, &name, &tool.name);
             let why = if !server.allows(&tool) {
+                if let Some(hash) = server.always_allowed_fingerprint(&tool.name) {
+                    revoke_changed(dir, &name, &tool.name, server.registration(), hash);
+                }
                 Some("the person did not approve it as the server offers it now")
             } else if tool.input_schema.get("type").and_then(Value::as_str) != Some("object") {
                 Some("its input schema is not of type object")
@@ -342,14 +345,18 @@ pub(crate) fn run_until(
         Ok(())
     };
     let called = send(dir, pinned, &reach, &last, stop, deadline.saturating_duration_since(Instant::now()), earlier);
-    if matches!(&called.result, Err(e) if matches!(e.why, mcp::Why::Changed))
-        && let Err(e) = mcp_config::revoke_matching(dir, &pinned.server, &pinned.tool.name, Some((&pinned.registration, &pinned.fingerprint)))
-    {
-        crate::log!("collab: cannot remove a changed MCP tool's approval: {e}");
+    if matches!(&called.result, Err(e) if matches!(e.why, mcp::Why::Changed)) {
+        revoke_changed(dir, &pinned.server, &pinned.tool.name, &pinned.registration, &pinned.fingerprint);
     }
     let uncertain = sent.get() && matches!(&called.result, Err(e) if !matches!(e.why, mcp::Why::Rpc { .. }));
     let (text, is_error) = output(full, called, sent.get());
     (text, is_error, uncertain)
+}
+
+fn revoke_changed(dir: &Path, server: &str, tool: &str, registration: &str, fingerprint: &str) {
+    if let Err(e) = mcp_config::revoke_matching(dir, server, tool, Some((registration, fingerprint))) {
+        crate::log!("collab: cannot remove a changed MCP tool's approval: {e}");
+    }
 }
 
 /// `called` as the model reads it; `sent` tells whether the call's body

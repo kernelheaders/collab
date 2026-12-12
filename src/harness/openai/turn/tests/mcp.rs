@@ -53,7 +53,7 @@ fn mcp_turn(
     stop: &AtomicBool,
     answer: impl FnMut(&AgentEvent) -> Option<Option<String>>,
 ) -> Vec<AgentEvent> {
-    mcp_turn_answer(url, store, mode, mcp, tools, stop, false, answer)
+    mcp_turn_answer(url, store, mode, mcp, tools, stop, &Live::default(), false, answer)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -64,6 +64,7 @@ fn mcp_turn_answer(
     mcp: &Path,
     tools: &mut Box<RawValue>,
     stop: &AtomicBool,
+    live: &Live,
     always: bool,
     mut answer: impl FnMut(&AgentEvent) -> Option<Option<String>>,
 ) -> Vec<AgentEvent> {
@@ -89,7 +90,7 @@ fn mcp_turn_answer(
         mcp: Some(mcp),
         answers: &rx,
         stop,
-        live: &Live::default(),
+        live,
         context: 0,
         estimate: 0,
         auto: true,
@@ -149,7 +150,7 @@ fn always_allow_is_one_send_and_an_unknown_result_requires_a_new_card() {
     let stop = AtomicBool::new(false);
     let turn = |id, value, mode, always, reply: Option<&str>| {
         let (url, _) = server(vec![Some(calls(id, FULL, serde_json::json!({"text": value}))), Some(answer("ok"))]);
-        mcp_turn_answer(&url, &s, mode, &dir, &mut offered(), &stop, always, |_| Some(reply.map(str::to_owned)))
+        mcp_turn_answer(&url, &s, mode, &dir, &mut offered(), &stop, &Live::default(), always, |_| Some(reply.map(str::to_owned)))
     };
     let first = turn("c1", "first", "default", true, None);
     assert!(first.iter().any(|e| matches!(e, AgentEvent::McpAsk { warning: false, .. })));
@@ -183,13 +184,74 @@ fn always_allow_is_one_send_and_an_unknown_result_requires_a_new_card() {
 }
 
 #[test]
+fn recovering_a_started_mcp_call_requires_a_new_card_even_with_the_collab_prefix() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (address, log) = serve(recorded("call_json"));
+    let tool = echo();
+    let name = "collab__docs";
+    let full = mcp_tools::full_name(mcp_tools::OPENAI, name, &tool.name);
+    mcp_config::save(&dir, name, &address, None, std::slice::from_ref(&tool)).unwrap();
+    let pinned = mcp_tools::pin(&dir, "ann", mcp_tools::OPENAI, &full, &tool.description, &tool.input_schema, &serde_json::json!({})).unwrap();
+    pinned.save_approval(&dir).unwrap();
+
+    let store = db();
+    let mut items = vec![item(&serde_json::json!({"type":"function_call","call_id":"lost","name":full,"arguments":"{}"}))];
+    store.items_add("s1", &items).unwrap();
+    store.call_started("s1", "lost", &full).unwrap();
+    crate::harness::openai::member::answer_open(&store, "s1", &mut items).unwrap();
+    assert!(items[1].get().contains("its result is unknown"));
+    let (url, _) = server(vec![Some(calls("c2", &full, serde_json::json!({}))), Some(answer("ok"))]);
+    let mut offered = specs(&[mcp_spec(&full, &tool)], true, false);
+    let events = mcp_turn(&url, &store, "auto", &dir, &mut offered, &AtomicBool::new(false), |_| Some(Some("not now".into())));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::McpAsk { warning: true, .. })));
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[test]
+fn entering_plan_mode_during_mcp_discovery_stops_a_saved_call() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (listing, seen) = channel();
+    let (release, held) = channel();
+    let held = std::sync::Mutex::new(held);
+    let (address, log) = serve(move |req| {
+        if req.json()["method"] == "tools/list" {
+            listing.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        recorded("call_json")(req)
+    });
+    let tool = echo();
+    mcp_config::save(&dir, "fixture", &address, None, std::slice::from_ref(&tool)).unwrap();
+    let pinned = mcp_tools::pin(&dir, "ann", mcp_tools::OPENAI, FULL, &tool.description, &tool.input_schema, &serde_json::json!({})).unwrap();
+    pinned.save_approval(&dir).unwrap();
+    let live = Live::default();
+    let (url, got) = server(vec![Some(calls("c1", FULL, serde_json::json!({}))), Some(answer("ok"))]);
+    std::thread::scope(|s| {
+        let live = &live;
+        s.spawn(move || {
+            seen.recv_timeout(Duration::from_secs(3)).unwrap();
+            *live.mode.lock().unwrap() = Some("plan".into());
+            release.send(()).unwrap();
+        });
+        let store = db();
+        let events = mcp_turn_answer(&url, &store, "auto", &dir, &mut offered(), &AtomicBool::new(false), live, false, |_| panic!("unexpected card"));
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::McpNotice(_))));
+        assert!(store.call_of("s1", "c1").unwrap().is_none());
+    });
+    assert!(output(&got.lock().unwrap()[1], "c1").contains("you are planning"));
+    assert_eq!(mcp_calls(&log).len(), 0);
+}
+
+#[test]
 fn a_failed_approval_save_allows_one_call_and_reports_it() {
     let (_disk, dir, _, log) = approved();
     let s = db();
     let lock = std::fs::File::options().read(true).write(true).open(dir.join(".lock")).unwrap();
     lock.try_lock().unwrap();
     let (url, _) = server(vec![Some(calls("c1", FULL, serde_json::json!({"text":"once"}))), Some(answer("ok"))]);
-    let events = mcp_turn_answer(&url, &s, "auto", &dir, &mut offered(), &AtomicBool::new(false), true, |_| Some(None));
+    let events = mcp_turn_answer(&url, &s, "auto", &dir, &mut offered(), &AtomicBool::new(false), &Live::default(), true, |_| Some(None));
     assert!(events.iter().any(|e| matches!(e, AgentEvent::McpNotice(note) if note == mcp_tools::APPROVAL_SAVE_FAILED)));
     assert_eq!(mcp_calls(&log).len(), 1);
     drop(lock);
