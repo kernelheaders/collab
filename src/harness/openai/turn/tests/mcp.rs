@@ -124,9 +124,10 @@ fn an_mcp_call_asks_in_each_mode_but_plan_and_sends_what_the_card_showed() {
         let events = mcp_turn(&url, &db(), mode, &dir, &mut offered(), &AtomicBool::new(false), |e| {
             shown = Some(());
             // the card names where the call goes, as pinned, and the arguments as sent
-            let AgentEvent::McpAsk { tool, input, server, address, name, .. } = e else { unreachable!() };
+            let AgentEvent::McpAsk { tool, input, server, target, name, .. } = e else { unreachable!() };
             assert_eq!((tool.as_str(), input), (FULL, &args), "{mode}");
-            assert_eq!((server.as_str(), address.as_str(), name.as_str()), ("fixture", mcp_url.as_str(), "fixture_echo"), "{mode}");
+            let line = crate::mcp_tools::sent_at("fixture", &mcp_url, "fixture_echo");
+            assert_eq!((server.as_str(), target.as_str(), name.as_str()), ("fixture", line.as_str(), "fixture_echo"), "{mode}");
             Some(None)
         });
         assert_eq!(end(&events), (false, ""), "{mode}");
@@ -418,11 +419,11 @@ fn an_openai_members_calls_to_a_local_server_keep_one_process() {
         let (url, got) = server(vec![Some(calls(call, LOCAL, serde_json::json!({}))), Some(answer("ok"))]);
         let mut target = String::new();
         mcp_turn(&url, &store, "auto", &f.dir, &mut offered(), &AtomicBool::new(false), |e| {
-            let AgentEvent::McpAsk { address, .. } = e else { unreachable!() };
-            target.clone_from(address);
+            let AgentEvent::McpAsk { target: line, .. } = e else { unreachable!() };
+            target.clone_from(line);
             Some(None)
         });
-        assert!(target.starts_with(r#""/bin/sh" "-c" "echo $$"#), "{target}");
+        assert!(target.contains(r#", command "/bin/sh" "-c" "echo $$"#), "{target}");
         assert_eq!(output(&got.lock().unwrap()[1], call), format!("{}call {n} of {}", mcp_tools::OUTPUT_HEAD, f.pids()[0]));
     }
     assert_eq!(f.pids().len(), 1);

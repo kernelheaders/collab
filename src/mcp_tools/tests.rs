@@ -46,6 +46,29 @@ fn calls(log: &Log) -> usize {
     log.lock().unwrap().iter().filter(|r| r.json()["method"] == "tools/call").count()
 }
 
+/// What pinning a call costs, per call: one HTTP server, then one local.
+/// `cargo nextest run --run-ignored only pin_cost --no-capture`.
+#[test]
+#[ignore]
+fn pin_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let home = tempfile::tempdir().unwrap();
+    let (http, local) = (home.path().join("http"), home.path().join("local"));
+    mcp_config::save(&http, "docs", "https://[::1]:8443/v1", None, &[echo()]).unwrap();
+    mcp_config::save_stdio(&local, "local", "/bin/true", &["a b".into()], &[], &[echo()]).unwrap();
+    let e = echo();
+    for (label, dir, full) in [("http", &http, "mcp__docs__fixture_echo"), ("local", &local, "mcp__local__fixture_echo")] {
+        let rounds = 2000;
+        let (allocs, bytes, at) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), Instant::now());
+        for _ in 0..rounds {
+            pin(dir, "ann", OPENAI, full, &e.description, &e.input_schema, &json!({"text": "hi"})).unwrap();
+        }
+        let took = at.elapsed() / rounds;
+        let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / u64::from(rounds), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / u64::from(rounds));
+        println!("pin {label}: {took:?}, {allocs} allocations, {bytes} bytes per call");
+    }
+}
+
 /// The HTTP call path, including the journal. Run on one pinned core.
 #[test]
 #[ignore]
@@ -270,6 +293,46 @@ fn a_server_removed_or_replaced_while_the_card_is_open_gets_no_call() {
     mcp_config::remove(&dir, "fixture").unwrap();
     let why = pin(&dir, "ann", OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap_err();
     assert_eq!(why, "no approved MCP server has this tool now: its server was removed or replaced");
+}
+
+/// The card's line of where a call goes: an address with its scheme,
+/// host and port written out, an IPv6 host in brackets; one that does not
+/// read as is; a local server by its quoted command; the tool's name and
+/// the address escaped.
+#[test]
+fn the_card_line_writes_out_where_the_call_goes() {
+    let at = |address: &str| sent_at("docs", address, "search");
+    assert_eq!(at("https://mcp.example.invalid/v1"), "Send to MCP server docs at https://mcp.example.invalid:443/v1, tool search");
+    assert_eq!(at("http://127.0.0.1:8000/mcp"), "Send to MCP server docs at http://127.0.0.1:8000/mcp, tool search");
+    assert_eq!(at("https://[::1]:8443"), "Send to MCP server docs at https://[::1]:8443/, tool search");
+    assert_eq!(at("http://[fe80::1]/x"), "Send to MCP server docs at http://[fe80::1]:80/x, tool search");
+    assert_eq!(at("ftp://h\u{200b}/"), "Send to MCP server docs at ftp://h\\u{200b}/, tool search");
+    assert_eq!(sent_at("docs", "https://h/", "se\u{200b}arch"), "Send to MCP server docs at https://h:443/, tool se\\u{200b}arch");
+    let command = mcp::stdio::shown("/opt/bin/server", &["a b".into(), "x\u{200b}".into()]);
+    assert_eq!(sent_by("local", &command, "peek"), r#"Send to MCP server local, command "/opt/bin/server" "a b" "x\u{200b}", tool peek"#);
+}
+
+/// The card's line comes from the record the call is pinned to, with the
+/// target `check` compares: the record replaced after the pin, the card
+/// still shows where the pinned call would go, and the call is refused.
+#[test]
+fn a_pinned_card_line_is_of_the_record_the_call_is_checked_against() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let e = echo();
+    mcp_config::save(&dir, "docs", "https://[::1]:8443/v1", None, &[echo()]).unwrap();
+    let pinned = pin(&dir, "ann", OPENAI, "mcp__docs__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
+    let line = "Send to MCP server docs at https://[::1]:8443/v1, tool fixture_echo";
+    assert_eq!(pinned.target(), ("docs", line, "fixture_echo"));
+    mcp_config::remove(&dir, "docs").unwrap();
+    mcp_config::save(&dir, "docs", "https://[::1]:9443/v1", None, &[echo()]).unwrap();
+    assert_eq!(pinned.target().1, line);
+    assert_eq!(check(&dir, &pinned).err().unwrap(), "MCP server docs was replaced");
+
+    let local = disk.path().join("local");
+    mcp_config::save_stdio(&local, "local", "/bin/true", &["a b".into()], &[], &[echo()]).unwrap();
+    let pinned = pin(&local, "ann", OPENAI, "mcp__local__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
+    assert_eq!(pinned.target().1, r#"Send to MCP server local, command "/bin/true" "a b", tool fixture_echo"#);
 }
 
 /// The person removes the server while it lists its tools after the

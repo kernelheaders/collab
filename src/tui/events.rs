@@ -594,7 +594,7 @@ impl App {
                         (request_id, tool, input, Value::Null, self.agents[i].harness == harness::Kind::Antigravity, None, None)
                     }
                     // where the call goes, as pinned for it: not read again from the settings
-                    AgentEvent::McpAsk { request_id, tool, input, server, address, name: mcp_name, warning } => {
+                    AgentEvent::McpAsk { request_id, tool, input, server, target, name: mcp_name, warning } => {
                         warning_shown = warning;
                         if self.agents[i].harness == harness::Kind::Claude {
                             use crate::runtime::forward;
@@ -625,18 +625,6 @@ impl App {
                                 return;
                             }
                         }
-                        let target = match harness::http::split(&address) {
-                            Ok((tls, authority, host, port, path)) => {
-                                let scheme = if tls { "https" } else { "http" };
-                                let host = if authority.starts_with('[') { format!("[{host}]") } else { host.to_owned() };
-                                let endpoint = format!("{scheme}://{host}:{port}{path}");
-                                format!("Send to MCP server {server} at {}, tool {}", endpoint.escape_debug(), mcp_name.escape_debug())
-                            }
-                            // a local server's program and arguments, each
-                            // quoted with every character visible already
-                            Err(_) if address.starts_with('"') => format!("Send to MCP server {server}, command {address}, tool {}", mcp_name.escape_debug()),
-                            Err(_) => format!("Send to MCP server {server} at {}, tool {}", address.escape_debug(), mcp_name.escape_debug()),
-                        };
                         let title = crate::mcp_tools::title(&server, &mcp_name);
                         (request_id, tool, input, Value::Null, false, Some(secrets::mask(&target)), Some(title))
                     }

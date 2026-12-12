@@ -296,8 +296,8 @@ fn acp_cards_stop_expire_and_send_once_per_answer() {
     };
     let card = || loop {
         match rx.recv_timeout(Duration::from_secs(5)).unwrap().1 {
-            Card::Ask { event: AgentEvent::McpAsk { request_id, input, address, .. }, answer, warning, .. } => {
-                assert!(!warning && input == target && !address.contains(TOKEN));
+            Card::Ask { event: AgentEvent::McpAsk { request_id, input, target: line, .. }, answer, warning, .. } => {
+                assert!(!warning && input == target && line.starts_with("Send to MCP server fixture at http") && !line.contains(TOKEN));
                 break (request_id, answer);
             }
             Card::Closed { .. } => {}
@@ -743,7 +743,7 @@ fn a_claude_members_calls_to_a_local_server_keep_one_process() {
     assert!(f.pids().is_empty());
     for (n, call_id) in [(1, "toolu_1"), (2, "toolu_2")] {
         let (_, target, _) = asked("ann", Some(&f.dir), call_id, call_id, LOCAL, &json!({})).unwrap();
-        assert!(target.starts_with(r#""/bin/sh" "-c" "echo $$"#), "{target}");
+        assert!(target.starts_with(r#"Send to MCP server local, command "/bin/sh" "-c" "echo $$"#), "{target}");
         answered("ann", call_id, Some(&json!({})));
         let (text, _) = call(&s, Some(&f.dir), "ann", call_id, LOCAL, &json!({}), Arc::default(), &AtomicBool::new(false));
         assert_eq!(text, format!("{}call {n} of {}", mcp_tools::OUTPUT_HEAD, f.pids()[0]));

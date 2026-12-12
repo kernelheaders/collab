@@ -448,7 +448,7 @@ pub(crate) fn member_events(name: &str, mcp: Option<&std::path::Path>, m: Value)
     }
     let (tool, input) = (tool.to_owned(), r["input"].clone());
     vec![match crate::runtime::forward::asked(name, mcp, &request_id, call, &tool, &input) {
-        Ok((server, address, name)) => AgentEvent::McpAsk { request_id, tool, input, server, address, name, warning: false },
+        Ok((server, target, name)) => AgentEvent::McpAsk { request_id, tool, input, server, target, name, warning: false },
         Err(_) => AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null },
     }]
 }

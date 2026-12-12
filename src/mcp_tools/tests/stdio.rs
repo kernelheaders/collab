@@ -67,7 +67,7 @@ fn a_members_calls_share_one_process_with_one_handshake_and_new_ids() {
     let f = fake("", ANSWER);
     let pinned = f.pin("ann", &json!({"q": "a b\u{200b}"}));
     let (program, args) = mcp_config::read(&f.dir, "local").unwrap().unwrap().command().map(|(p, a)| (p.to_owned(), a.to_vec())).unwrap();
-    assert_eq!(pinned.target(), ("local", crate::mcp::stdio::shown(&program, &args).as_str(), "peek"));
+    assert_eq!(pinned.target(), ("local", sent_by("local", &crate::mcp::stdio::shown(&program, &args), "peek").as_str(), "peek"));
 
     let first = run(&f.dir, FULL, &pinned, &no_stop(), || Ok(()), &|| false);
     let second = run(&f.dir, FULL, &pinned, &no_stop(), || Ok(()), &|| true);

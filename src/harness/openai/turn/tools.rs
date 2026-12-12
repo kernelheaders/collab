@@ -362,13 +362,13 @@ impl Member<'_> {
         };
         let saved_approval = pinned.always_allowed() && warning.is_none();
         if !saved_approval {
-            let (server, address, name) = pinned.target();
+            let (server, target, name) = pinned.target();
             let card = AgentEvent::McpAsk {
                 request_id: p.id.clone(),
                 tool: p.name.to_string(),
                 input: args.clone(),
                 server: server.to_owned(),
-                address: address.to_owned(),
+                target: target.to_owned(),
                 name: name.to_owned(),
                 warning: warning.is_some(),
             };

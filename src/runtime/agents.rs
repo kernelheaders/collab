@@ -210,13 +210,14 @@ pub enum AgentEvent {
     },
     /// A call of an MCP tool, pinned before the card: `tool` as the model
     /// calls it, `input` the arguments sent, and where they go, as fixed
-    /// for this call: `server` at `address`, its tool `name`.
+    /// for this call: `server`, the card's line `target` of where the
+    /// call goes (`mcp_tools::sent_at`, `sent_by`), its tool `name`.
     McpAsk {
         request_id: String,
         tool: String,
         input: Value,
         server: String,
-        address: String,
+        target: String,
         name: String,
         warning: bool,
     },

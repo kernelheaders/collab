@@ -156,6 +156,7 @@ pub struct Pinned {
     server: String,
     registration: String,
     target: String,
+    shown: String,
     tool: Tool,
     fingerprint: String,
     always_allowed: bool,
@@ -171,6 +172,36 @@ fn target(server: &mcp_config::Server) -> String {
     }
 }
 
+/// The card's line of where a call of `tool` of server `name` goes, from
+/// the record it is pinned to: by its program and arguments, as `target`
+/// quoted them, or at its address.
+fn shown(name: &str, server: &mcp_config::Server, target: &str, tool: &str) -> String {
+    match server.command() {
+        Some(_) => sent_by(name, target, tool),
+        None => sent_at(name, target, tool),
+    }
+}
+
+/// The card's line of a call of `tool` of a local server `name` run as
+/// `command`, each part already quoted with every character visible.
+pub fn sent_by(name: &str, command: &str, tool: &str) -> String {
+    format!("Send to MCP server {name}, command {command}, tool {}", tool.escape_debug())
+}
+
+/// The card's line of a call of `tool` of server `name` at `address`:
+/// the endpoint with its scheme, host and port all written out.
+pub fn sent_at(name: &str, address: &str, tool: &str) -> String {
+    let at = match crate::harness::http::split(address) {
+        Ok((tls, authority, host, port, path)) => {
+            let scheme = if tls { "https" } else { "http" };
+            let host = if authority.starts_with('[') { format!("[{host}]") } else { host.to_owned() };
+            format!("{scheme}://{host}:{port}{path}")
+        }
+        Err(_) => address.to_owned(),
+    };
+    format!("Send to MCP server {name} at {}, tool {}", at.escape_debug(), tool.escape_debug())
+}
+
 /// Pins member `member`'s call of `full`, named after `ns`, with `args`,
 /// the tool as the session offers it (`description`, `schema`). The name
 /// is not split: the one approved server whose tool has this full name
@@ -180,11 +211,14 @@ pub fn pin(dir: &Path, member: &str, ns: &str, full: &str, description: &str, sc
     let (server, config, tool, fingerprint) = approved_tool(&servers, ns, full, description, schema)?;
     let body = mcp::call_body(&tool.name, args);
     let always_allowed = config.always_allows(&tool.name, &fingerprint);
+    // what the card shows and what `check` compares, of one record at once
+    let target = target(config);
     Ok(Pinned {
         member: member.to_owned(),
         server: server.to_owned(),
         registration: config.registration().to_owned(),
-        target: target(config),
+        shown: shown(server, config, &target, &tool.name),
+        target,
         tool,
         fingerprint,
         always_allowed,
@@ -394,10 +428,10 @@ impl Pinned {
         format!("{}: Allowed by an Always Allow approval. Arguments: {}", title(&self.server, &self.tool.name), args)
     }
 
-    /// The server's name, its target and the tool's name on it: where
-    /// the call goes, as the card shows it.
+    /// The server's name, the card's line of where the call goes, and the
+    /// tool's name on it.
     pub fn target(&self) -> (&str, &str, &str) {
-        (&self.server, &self.target, &self.tool.name)
+        (&self.server, &self.shown, &self.tool.name)
     }
 
     /// What the full names of the server's tools begin with, `full` this

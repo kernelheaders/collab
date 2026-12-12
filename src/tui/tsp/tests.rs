@@ -202,7 +202,7 @@ fn an_mcp_card_names_the_server_and_the_tool_in_tern() {
             tool: "mcp__collab__stoolap__version".into(),
             input: serde_json::json!({}),
             server: "stoolap".into(),
-            address: "https://mcp.example.invalid/v1".into(),
+            target: crate::mcp_tools::sent_at("stoolap", "https://mcp.example.invalid/v1", "version"),
             name: "version".into(),
             warning: false,
         },

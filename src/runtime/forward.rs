@@ -170,14 +170,14 @@ fn kept_titles(dir: &Path, tools: &[Tool]) -> Vec<(String, String)> {
 
 /// The member's program asks collab about call `call` of `full` with
 /// `args`, as permission request `request_id`: pinned for the card, its
-/// server, address and tool name; or why it cannot be (the card then
-/// refuses it, `refusal`).
+/// server, the line of where the call goes and the tool name; or why it
+/// cannot be (the card then refuses it, `refusal`).
 pub(crate) fn asked(name: &str, dir: Option<&Path>, request_id: &str, call: &str, full: &str, args: &Value) -> Result<(String, String, String), String> {
     let pinned = pin(name, dir, full, args);
     let ask = pinned.map(|pinned| Arc::new(Asked { full: full.to_owned(), args: args.clone(), pinned, saved: AtomicBool::new(false) }));
     let target = ask.as_ref().map_err(Clone::clone).map(|a| {
-        let (server, address, tool) = a.pinned.target();
-        (server.to_owned(), address.to_owned(), tool.to_owned())
+        let (server, target, tool) = a.pinned.target();
+        (server.to_owned(), target.to_owned(), tool.to_owned())
     });
     grants().ask(name, request_id, call, ask);
     target
@@ -516,7 +516,7 @@ impl AcpCall {
         };
         let saved_approval = pinned.always_allowed() && warning.is_none();
         if !saved_approval {
-            let (server, address, name) = pinned.target();
+            let (server, target, name) = pinned.target();
             let (answer, reply) = mpsc::channel();
             if Instant::now() >= answer_by {
                 return refuse(EXPIRED);
@@ -529,7 +529,7 @@ impl AcpCall {
                         tool: full.into(),
                         input: args.clone(),
                         server: server.into(),
-                        address: address.into(),
+                        target: target.into(),
                         name: name.into(),
                         warning: false,
                     },
