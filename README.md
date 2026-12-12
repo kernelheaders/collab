@@ -329,9 +329,10 @@ files in a repository cannot add servers to an OpenAI member. The supported
 transport is Streamable HTTP (MCP `2025-11-25`). Use HTTPS, or HTTP with a
 numeric loopback address for local tests. No stdio or OAuth is supported.
 
-New servers and newly approved tools appear in new sessions. Removing a
-server or losing approval for a tool blocks later calls from existing
-sessions too. `collab doctor` connects to check tool definitions without
+New servers and newly approved tools appear only in a new conversation. To
+start one for a member, type `/clear @name` in collab. `/restart` continues
+the old conversation without them. Removing a server or losing approval
+for a tool blocks later calls from existing conversations too. `collab doctor` connects to check tool definitions without
 calling tools. It reports each server by name and tells you when definitions
 have changed. To review and approve them again, remove the server and add it
 back.

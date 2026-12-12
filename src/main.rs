@@ -701,7 +701,7 @@ fn configure_mcp_server(args: &[String]) -> std::io::Result<()> {
                 |name, address, token| collab::mcp::discover(name, address, token, &stop).map_err(|error| bad(error.to_string())),
             )?;
             if added {
-                println!("Added {name}. Its tools are available in new sessions.");
+                println!("Added {name}. OpenAI members get its tools in a new conversation. To start one, type /clear @member in collab.");
             }
             Ok(())
         }
