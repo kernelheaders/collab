@@ -857,6 +857,9 @@ fn offer_mcp(own: &mut Own, items: &[Box<RawValue>], stop: &AtomicBool, emit: &m
         return true;
     };
     let offer = crate::mcp_tools::offer(dir, crate::mcp_tools::OPENAI, stop);
+    for notice in offer.notices {
+        emit(AgentEvent::McpNotice(notice));
+    }
     if stop.load(Ordering::Acquire) {
         emit(AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
         return false;

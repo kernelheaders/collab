@@ -218,10 +218,10 @@ fn changed_offer(locked: bool, by_call: bool) {
     } else {
         let seen = offer(&dir, OPENAI, &no_stop());
         assert!(seen.tools.is_empty());
-        seen.notes
+        seen.notices
     };
     assert_eq!(warnings.iter().filter(|line| line.contains("collab mcp-server revoke fixture fixture_echo")).count(), usize::from(locked));
-    assert!(!offer(&dir, OPENAI, &no_stop()).notes.iter().any(|line| line.contains("Could not remove the Always Allow")));
+    assert!(offer(&dir, OPENAI, &no_stop()).notices.is_empty());
     changed.store(false, SeqCst);
     assert_eq!(offer(&dir, OPENAI, &no_stop()).tools[0].0, full);
     assert!(!pinned.always_allowed());

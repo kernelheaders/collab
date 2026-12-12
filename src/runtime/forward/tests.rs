@@ -30,6 +30,10 @@ fn requests(log: &Log, method: &str) -> usize {
     log.lock().unwrap().iter().filter(|r| r.json()["method"] == method).count()
 }
 
+fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &AtomicBool) -> Vec<Value> {
+    super::list(store, dir, name, closing, drop)
+}
+
 /// The fake server `fixture` with the echo tool approved, its token fake.
 fn fixture(dir: &Path) -> Log {
     let (url, log) = serve(recorded("call_json"));
@@ -221,6 +225,43 @@ fn a_conversation_s_tools_are_asked_once_and_kept() {
     assert!(new.contains(&first[0]) && new.iter().any(|tool| tool["name"] == "extra__fixture_echo"));
     assert_eq!(requests(&log, "tools/list"), 2);
     assert_eq!(requests(&extra_log, "tools/list"), 1);
+}
+
+#[test]
+fn stopping_the_second_server_s_discovery_still_delivers_the_first_server_s_approval_notice() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (first, first_log) = serve(recorded("call_json"));
+    let old = Tool { description: "The approved definition.".into(), ..echo() };
+    mcp_config::save(&dir, "fixture", &first, None, std::slice::from_ref(&old)).unwrap();
+    let pinned = mcp_tools::pin(&dir, "ann", COLLAB, FULL, &old.description, &old.input_schema, &json!({})).unwrap();
+    pinned.save_approval(&dir).unwrap();
+    let first_list = AtomicBool::new(true);
+    let (second, second_log) = serve(move |req| {
+        if req.json()["method"] == "tools/list" && first_list.swap(false, Ordering::SeqCst) {
+            revoke("ann");
+        }
+        recorded("call_json")(req)
+    });
+    mcp_config::save(&dir, "later", &second, None, &[echo()]).unwrap();
+    let lock = std::fs::File::options().read(true).write(true).open(dir.join(".lock")).unwrap();
+    lock.try_lock().unwrap();
+    let s = store();
+    let stop = AtomicBool::new(false);
+    let mut notices = Vec::new();
+    let interrupted = super::list(&s, Some(&dir), "ann", &stop, |note| notices.push(note));
+    assert!(interrupted.is_empty());
+    assert!(matches!(s.mcp_offered("ann").unwrap(), Offered::Due));
+    assert_eq!(requests(&first_log, "tools/list"), 1);
+    assert_eq!(requests(&second_log, "tools/list"), 1);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("collab mcp-server revoke fixture fixture_echo"));
+
+    let next = super::list(&s, Some(&dir), "ann", &stop, |note| notices.push(note));
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0]["name"], "later__fixture_echo");
+    assert_eq!(notices.len(), 1, "the warning already reached the stream");
+    assert_eq!(requests(&second_log, "tools/list"), 2);
 }
 
 /// What `list` adds to a Claude Code member's start, per call: with no

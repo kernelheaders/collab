@@ -87,7 +87,7 @@ fn listing() -> MutexGuard<'static, Vec<(String, Arc<AtomicBool>)>> {
 /// those kept; one from before collab kept offers gets none. With no
 /// `dir` nothing is asked. The member's revoke, `closing` set or
 /// `stop_all` end the servers' answers.
-pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &AtomicBool) -> Vec<Value> {
+pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &AtomicBool, mut notice: impl FnMut(String)) -> Vec<Value> {
     // a new offer's titles come with it; a kept one's are read below
     let mut titles = None;
     let tools: Vec<Tool> = match store.mcp_offered(name) {
@@ -105,6 +105,9 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &At
                 }
                 let offer = mcp_tools::offer(dir, COLLAB, &stop);
                 listing().retain(|(_, s)| !Arc::ptr_eq(s, &stop));
+                for note in offer.notices {
+                    notice(note);
+                }
                 // a stopped list offers none and is not kept: what the
                 // servers answered before the stop is not all they have
                 let stopped = stop.load(Ordering::SeqCst);

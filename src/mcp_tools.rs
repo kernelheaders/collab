@@ -78,6 +78,9 @@ pub fn title(server: &str, tool: &str) -> String {
 pub struct Offer {
     pub tools: Vec<(String, Tool)>,
     pub notes: Vec<String>,
+    /// Approval changes are not part of the list. Deliver these even if
+    /// /stop discards the tools and the ordinary discovery notes.
+    pub notices: Vec<String>,
 }
 
 /// The tools of the servers in `dir` that the person approved as the
@@ -122,7 +125,7 @@ pub fn offer(dir: &Path, ns: &str, stop: &AtomicBool) -> Offer {
             let why = if !server.allows(&tool) {
                 if let Some(hash) = server.always_allowed_fingerprint(&tool.name) {
                     let key = Revocation::new(&name, server.registration(), &tool.name, hash);
-                    offer.notes.extend(key.withdraw(dir, true));
+                    offer.notices.extend(key.withdraw(dir, true));
                 }
                 Some("the person did not approve it as the server offers it now")
             } else if tool.input_schema.get("type").and_then(Value::as_str) != Some("object") {

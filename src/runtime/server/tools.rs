@@ -65,7 +65,10 @@ impl Conn {
                 let mut list = mcp::tools(self.managed, self.codex || self.acp, self.managed && !self.acp);
                 // A managed provider gets the personal MCP tools kept for this conversation.
                 if self.managed && !self.codex {
-                    let mut forwarded = crate::runtime::forward::list(&self.session, self.mcp.as_deref(), &self.name, self.hub.stop_flag());
+                    use crate::runtime::forward;
+                    let mut forwarded = forward::list(&self.session, self.mcp.as_deref(), &self.name, self.hub.stop_flag(), |note| {
+                        self.hub.forwarded(&self.name, forward::Card::Notice(note));
+                    });
                     if !forwarded.is_empty()
                         && let Ok(serde_json::Value::Object(mut all)) = serde_json::from_str(&list)
                         && let Some(serde_json::Value::Array(tools)) = all.get_mut("tools")
