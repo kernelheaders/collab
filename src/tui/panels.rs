@@ -174,7 +174,7 @@ impl App {
         let Some(e) = self.asks.front().map(|&ix| &self.entries[ix]) else { return &ANSWERS };
         let Some(ask) = &e.ask else { return &ANSWERS };
         if ask.group_commands {
-            &AGY_COMMAND_ANSWERS
+            AGY_COMMAND_ANSWERS.as_slice()
         } else if ask.mcp {
             &MCP_ANSWERS
         } else if ask.rule.is_some() || e.agent.is_some_and(|i| self.agents[i].harness == harness::Kind::Antigravity) {

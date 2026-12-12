@@ -585,11 +585,15 @@ impl App {
                     self.error(format!("could not answer @{name}: {e}"));
                 }
             }
-            event @ (AgentEvent::Ask { .. } | AgentEvent::GroupCommandAsk { .. } | AgentEvent::McpAsk { .. }) => {
+            event @ (AgentEvent::Ask { .. } | AgentEvent::FileChangeAsk { .. } | AgentEvent::GroupCommandAsk { .. } | AgentEvent::McpAsk { .. }) => {
                 let mut mcp_warning = None;
                 let mut warning_shown = false;
                 let (request_id, tool, input, suggestions, group_commands, target, title) = match event {
                     AgentEvent::Ask { request_id, tool, input, suggestions } => (request_id, tool, input, suggestions, false, None, None),
+                    AgentEvent::FileChangeAsk { request_id, tool, input, target } => {
+                        let text = approval_line("Change files", target.lines().next().unwrap_or_default());
+                        (request_id, tool, input, Value::Null, false, None, Some(text))
+                    }
                     AgentEvent::GroupCommandAsk { request_id, tool, input } => {
                         (request_id, tool, input, Value::Null, self.agents[i].harness == harness::Kind::Antigravity, None, None)
                     }

@@ -131,7 +131,7 @@ pub fn shown(patch: &str, root: &Path) -> (String, serde_json::Value) {
 /// The patch as its permission card asks it: `shown`'s first file, then
 /// each file it changes by what it does ("move a.rs to b.rs"), and the
 /// patch whole, as an approval runs all of it.
-pub fn asked(patch: &str, root: &Path) -> (String, serde_json::Value) {
+pub(crate) fn asked(request_id: String, patch: &str, root: &Path) -> crate::runtime::agents::AgentEvent {
     let (tool, mut input) = shown(patch, root);
     let changes: Vec<String> = parse(patch)
         .unwrap_or_default()
@@ -144,9 +144,10 @@ pub fn asked(patch: &str, root: &Path) -> (String, serde_json::Value) {
             Hunk::Update { path, to: None, .. } => format!("update {path}"),
         })
         .collect();
+    let target = changes.join(", ");
     input["changes"] = changes.into();
     input["patch"] = patch.into();
-    (tool, input)
+    crate::runtime::agents::AgentEvent::FileChangeAsk { request_id, tool, input, target }
 }
 
 /// `rel` in `root`, refused if it could leave it: absolute, `..`, or

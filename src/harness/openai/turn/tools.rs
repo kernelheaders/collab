@@ -443,11 +443,14 @@ impl Member<'_> {
     /// The person asked on the card; why not if refused or stopped.
     fn ask(&self, p: &Pending, args: &Value, emit: &mut dyn FnMut(AgentEvent)) -> Option<String> {
         // an approval runs the whole patch: its card shows all of it
-        let (tool, input) = match &*p.name {
-            "apply_patch" => patch::asked(args["patch"].as_str().unwrap_or_default(), self.dir),
-            _ => shown(&p.name, args, self.dir),
+        let request_id = p.id.clone();
+        let event = if p.name == "apply_patch" {
+            patch::asked(request_id, args["patch"].as_str().unwrap_or_default(), self.dir)
+        } else {
+            let (tool, input) = shown(&p.name, args, self.dir);
+            AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null }
         };
-        match self.card(p, AgentEvent::Ask { request_id: p.id.clone(), tool, input, suggestions: Value::Null }, emit) {
+        match self.card(p, event, emit) {
             Ok(a) => a.refused,
             Err(why) => Some(why),
         }

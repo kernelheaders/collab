@@ -81,8 +81,22 @@ fn approval_cases() -> Vec<ApprovalCase> {
         (A, "write_file", "Write a file", "notes.txt", json!({"Path":"notes.txt","Content":"A note"})),
         (C, "Edit", "Edit a file", "notes.txt", json!({"file_path":"notes.txt","old_string":"a","new_string":"b"})),
         (A, "edit_file", "Edit a file", "example.rs", json!({"Path":"example.rs"})),
-        (O, "Write", "Change files", "add notes.txt, delete old.txt", json!({"changes":["add notes.txt","delete old.txt"],"patch":"fixture"})),
-        (O, "Edit", "Change files", "move a.rs to b.rs", json!({"changes":["move a.rs to b.rs"],"patch":"fixture"})),
+        (
+            O,
+            "Write",
+            "Change files",
+            "add notes.txt, delete old.txt",
+            json!({"changes":["add notes.txt","delete old.txt"],
+            "patch":"*** Begin Patch\n*** Add File: notes.txt\n+note\n*** Delete File: old.txt\n*** End Patch"}),
+        ),
+        (
+            O,
+            "Edit",
+            "Change files",
+            "move a.rs to b.rs",
+            json!({"changes":["move a.rs to b.rs"],
+            "patch":"*** Begin Patch\n*** Update File: a.rs\n*** Move to: b.rs\n@@\n-old\n+new\n*** End Patch"}),
+        ),
         (C, "MultiEdit", "Edit a file in several places", "notes.txt", json!({"file_path":"notes.txt"})),
         (C, "NotebookEdit", "Edit a notebook", "", json!({"notebook_path":"notes.ipynb"})),
         (C, "Grep", "Search file contents", "needle", json!({"pattern":"needle"})),
@@ -104,6 +118,15 @@ fn approval_cases() -> Vec<ApprovalCase> {
         (A, "read_resource", "Read an MCP resource", "fixture doc://notes", json!({"ServerName":"fixture","Uri":"doc://notes"})),
         (A, "Unnamed tool: Read a file\nOther text", r#""Unnamed tool: Read a file\nOther text""#, "", json!({})),
         (C, "unlisted\u{202e}\u{1b}", r#""unlisted\u{202e}\u{1b}""#, "", json!({})),
+        (C, "Write", "Write a file", "notes.txt", json!({"file_path":"notes.txt","changes":["delete other"],"patch":"fixture"})),
+        (
+            O,
+            "MultiEdit",
+            "Change files",
+            "update a.rs, add b.rs",
+            json!({"changes":["update a.rs","add b.rs"],
+            "patch":"*** Begin Patch\n*** Update File: a.rs\n@@\n-old\n+new\n@@\n-before\n+after\n*** Add File: b.rs\n+note\n*** End Patch"}),
+        ),
     ]
 }
 
@@ -113,6 +136,10 @@ fn show_approval(app: &mut App, (harness, tool, _, _, input): &ApprovalCase) {
     let events = if *harness == crate::harness::Kind::Claude {
         crate::harness::claude::events(serde_json::json!({"type":"control_request","request_id":"r1",
             "request":{"subtype":"can_use_tool","tool_name":tool,"input":input}}))
+    } else if let Some(patch) = input["patch"].as_str() {
+        let event = crate::harness::openai::patch::asked("r1".into(), patch, &app.agents[0].dir);
+        assert!(matches!(&event, AgentEvent::FileChangeAsk { tool: actual, .. } if actual == tool));
+        vec![event]
     } else {
         vec![AgentEvent::Ask { request_id: "r1".into(), tool: (*tool).into(), input: input.clone(), suggestions: Value::Null }]
     };
@@ -128,7 +155,13 @@ fn approval_titles_and_targets_match_across_both_front_ends() {
         let (harness, tool, title, target, input) = &case;
         show_approval(&mut app, &case);
         let ix = *app.asks.front().unwrap();
-        assert_eq!(&app.entries[ix].ask.as_ref().unwrap().input, input);
+        let actual = &app.entries[ix].ask.as_ref().unwrap().input;
+        if *harness == crate::harness::Kind::OpenAi && input["patch"].is_string() {
+            assert_eq!(actual["changes"], input["changes"]);
+            assert_eq!(actual["patch"], input["patch"]);
+        } else {
+            assert_eq!(actual, input);
+        }
         let view = app.view();
         let card = view.regions()[1].unwrap().child_nodes().iter().find(|n| n.kind() == "tool").unwrap();
         assert_eq!(card.props()["title"], *title, "{harness:?}/{tool}");
@@ -140,6 +173,9 @@ fn approval_titles_and_targets_match_across_both_front_ends() {
     let old = approval_card("alice", "Bash git status", "cancelled");
     assert_eq!(old.props()["title"], "Bash");
     assert_eq!(old.props()["target"], "git status");
+    let kept = approval_card("alice", "Change files\nadd notes.txt, delete old.txt", "cancelled");
+    assert_eq!(kept.props()["title"], "Change files");
+    assert_eq!(kept.props()["target"], "add notes.txt, delete old.txt");
 }
 
 #[test]

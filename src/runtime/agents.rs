@@ -192,6 +192,13 @@ pub enum AgentEvent {
         input: Value,
         suggestions: Value,
     },
+    /// A patch approval. The tool names the first edit; the target lists all changes.
+    FileChangeAsk {
+        request_id: String,
+        tool: String,
+        input: Value,
+        target: String,
+    },
     /// A command that passed the group's rules. The person can allow later
     /// commands from this provider that also pass the rules.
     GroupCommandAsk {
@@ -1673,10 +1680,6 @@ pub fn summary(name: &str, input: &Value, dir: &Path) -> String {
     let what = match name {
         name if name.starts_with("mcp__collab__") => return collab_summary(&name[13..], input),
         "Bash" => heredoc_arg(field("command")).unwrap_or_else(|| field("command").to_owned()),
-        // an OpenAI member's patch asked: each file it changes
-        "Write" | "Edit" | "MultiEdit" if input["changes"].is_array() => {
-            input["changes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
-        }
         "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => path("file_path"),
         "Grep" | "Glob" => field("pattern").to_owned(),
         "WebFetch" => field("url").to_owned(),

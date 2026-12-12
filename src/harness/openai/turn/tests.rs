@@ -212,7 +212,7 @@ fn turn_with_login(
     };
     let mut events = Vec::new();
     m.turn("hi", &Settings { model: "gpt-test", effort: Some("low"), mode, window: None }, &mut items, &mut |e| {
-        if let AgentEvent::Ask { request_id, .. } = &e {
+        if let AgentEvent::Ask { request_id, .. } | AgentEvent::FileChangeAsk { request_id, .. } = &e {
             tx.send(Answered { id: request_id.clone(), refused: Some("not now".into()), always: false }).unwrap();
         }
         on(&e);
@@ -1851,15 +1851,19 @@ fn a_patch_asked_shows_each_file_it_changes() {
     let patch = "*** Begin Patch\n*** Update File: a.txt\n*** Move to: c.txt\n@@\n-one\n+ONE\n*** Add File: b.txt\n+two\n*** End Patch";
     let (url, _got) = server(vec![Some(calls("p1", "apply_patch", serde_json::json!({"patch": patch}))), Some(answer("ok"))]);
     let r = turn(&url, dir.path(), &db(), "default", &AtomicBool::new(false), |_| {});
-    let asked: Vec<(&str, &Value)> =
-        r.events.iter().filter_map(|e| if let AgentEvent::Ask { tool, input, .. } = e { Some((&**tool, input)) } else { None }).collect();
-    let [(tool, input)] = asked[..] else { panic!("{asked:?}") };
+    let asked: Vec<_> = r
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::FileChangeAsk { tool, input, target, .. } => Some((tool.as_str(), input, target.as_str())),
+            _ => None,
+        })
+        .collect();
+    let [(tool, input, target)] = asked[..] else { panic!("{asked:?}") };
     assert_eq!((tool, &input["file_path"]), ("Edit", &Value::from(dir.path().join("a.txt").display().to_string())));
     assert_eq!(input["changes"], serde_json::json!(["move a.txt to c.txt", "add b.txt"]));
     assert_eq!(input["patch"], patch);
-    // the card's line, the one both screens show, names them all
-    let line = crate::runtime::agents::summary(tool, input, dir.path());
-    assert_eq!(line, "Edit move a.txt to c.txt, add b.txt");
+    assert_eq!(target, "move a.txt to c.txt, add b.txt");
     // refused: nothing changed
     assert!(!dir.path().join("b.txt").exists() && !dir.path().join("c.txt").exists());
 }

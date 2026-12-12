@@ -831,8 +831,11 @@ pub(super) fn name_color(name: &str) -> Color {
 /// A permission ask's answers over the composer, in order: each its
 /// label, and whether it allows and allows always.
 pub(super) const ANSWERS: [(&str, bool, bool); 3] = [("Allow", true, false), ("Always allow, every member", true, true), ("Deny", false, false)];
-pub(super) const AGY_COMMAND_ANSWERS: [(&str, bool, bool); 3] =
-    [("Allow once", true, false), ("Always allow “Run a command” (rule-approved Antigravity, this group)", true, true), ("Deny", false, false)];
+const COMMAND_TITLE: &str = "Run a command";
+pub(super) static AGY_COMMAND_ANSWERS: std::sync::LazyLock<[(&str, bool, bool); 3]> = std::sync::LazyLock::new(|| {
+    static ALWAYS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("Always allow “{COMMAND_TITLE}” (rule-approved Antigravity, this group)"));
+    [("Allow once", true, false), (ALWAYS.as_str(), true, true), ("Deny", false, false)]
+});
 pub(super) const AGY_COMMAND_WARNING: &str = "Scripts can write to paths that collab cannot check.";
 pub(super) const MCP_ANSWERS: [(&str, bool, bool); 3] = [("Allow once", true, false), ("Always Allow", true, true), ("Deny", false, false)];
 
@@ -847,7 +850,7 @@ pub(super) fn approval_text(tool: &str, input: &Value, dir: &std::path::Path) ->
         return super::secrets::mask(&summary);
     }
     let title = match tool {
-        "Bash" | "run_command" => "Run a command",
+        "Bash" | "run_command" => COMMAND_TITLE,
         "Read" | "read_file" | "view_file" => "Read a file",
         "Write" | "write_file" => "Write a file",
         "Edit" | "edit_file" => "Edit a file",
@@ -865,19 +868,16 @@ pub(super) fn approval_text(tool: &str, input: &Value, dir: &std::path::Path) ->
         "read_resource" => "Read an MCP resource",
         _ => "",
     };
-    // A local OpenAI patch can create, update, move, or delete files.
-    let title = if matches!(tool, "Write" | "Edit") && input["changes"].is_array() && input["patch"].is_string() {
-        Cow::Borrowed("Change files")
-    } else if title.is_empty() {
-        Cow::Owned(format!("{tool:?}"))
-    } else {
-        Cow::Borrowed(title)
-    };
+    let title = if title.is_empty() { Cow::Owned(format!("{tool:?}")) } else { Cow::Borrowed(title) };
     let target = match summary.strip_prefix(tool) {
         Some(rest) => rest.strip_prefix(' ').unwrap_or(rest),
         None if summary == "Use collab tool" => "",
         None => &summary,
     };
+    approval_line(&title, target)
+}
+
+pub(super) fn approval_line(title: &str, target: &str) -> String {
     super::secrets::mask(&format!("{title}\n{}", target.replace('\r', "\\r").replace('\n', "\\n")))
 }
 
