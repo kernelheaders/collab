@@ -201,6 +201,7 @@ impl App {
                 }
             }
             Ev::Agent(i, e) => self.agent_event(i, e),
+            Ev::Forwarded(name, card) => self.forwarded_card(&name, card),
             Ev::Report(wake) => self.send_report(wake),
             // as Retry, unless the person pressed it or a turn ended since
             Ev::Retry(name, n) => {
@@ -609,7 +610,7 @@ impl App {
                     return;
                 }
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
-                self.entries[ix].ask = Some(AskReq { request_id, input, suggestions, group_commands, rule: None, mcp: target.is_some() });
+                self.entries[ix].ask = Some(AskReq { request_id, input, suggestions, group_commands, rule: None, mcp: target.is_some(), server_answer: None });
                 self.asks.push_back(ix);
                 self.agents[i].status = Status::Asking;
                 self.bell();
@@ -620,7 +621,8 @@ impl App {
                 let s = secrets::mask(&agents::summary(&tool, &input, &self.agents[i].dir));
                 let detail = format!("{s}\n\n{}\n\n{}", secrets::mask(&rule), rule_change(&tool, &input));
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
-                self.entries[ix].ask = Some(AskReq { request_id, input, suggestions: Value::Null, group_commands: false, rule: Some(rule), mcp: false });
+                self.entries[ix].ask =
+                    Some(AskReq { request_id, input, suggestions: Value::Null, group_commands: false, rule: Some(rule), mcp: false, server_answer: None });
                 self.asks.push_back(ix);
                 self.agents[i].status = Status::Asking;
                 self.bell();
@@ -631,6 +633,9 @@ impl App {
                     entry.agent == Some(i) && entry.ask.as_ref().is_some_and(|a| a.request_id == request_id)
                 }) {
                     let ix = self.asks.remove(pos).expect("found");
+                    if let Some(req) = &mut self.entries[ix].ask {
+                        req.server_answer.take();
+                    }
                     self.settle(ix, AskState::Withdrawn);
                 }
             }
@@ -962,6 +967,9 @@ impl App {
                     }
                     self.agents[i].session = Some(id);
                 }
+                if self.agents[i].harness == harness::Kind::Antigravity {
+                    self.forwarded_notes(i);
+                }
                 // a OpenAI start reads the plan's list first
                 self.fit_openai();
                 // a session begun (/clear) or gone on with (a restart)
@@ -1140,7 +1148,45 @@ impl App {
         let mine: Vec<usize> = self.asks.iter().copied().filter(|&ix| self.entries[ix].agent == Some(agent)).collect();
         self.asks.retain(|ix| !mine.contains(ix));
         for ix in mine {
+            if let Some(req) = &mut self.entries[ix].ask {
+                req.server_answer.take();
+            }
             self.settle(ix, AskState::Withdrawn);
+        }
+    }
+
+    fn forwarded_card(&mut self, name: &str, card: crate::runtime::forward::Card) {
+        use crate::runtime::forward::Card;
+        let Some(i) = agents::find(&self.agents, name) else { return };
+        match card {
+            Card::Ask { event, answer, warning, stop } => {
+                if stop.load(std::sync::atomic::Ordering::SeqCst)
+                    || self.agents[i].stopped
+                    || self.agents[i].mode(&self.opts) == "plan"
+                    || !matches!(self.agents[i].status, Status::Working | Status::Asking)
+                {
+                    return;
+                }
+                let next = self.entries.len();
+                self.agent_event(i, event);
+                if let Some(&ix) = self.asks.back()
+                    && ix >= next
+                    && let Some(req) = &mut self.entries[ix].ask
+                {
+                    req.server_answer = Some(answer);
+                    if warning {
+                        let detail = &mut self.entries[ix].detail;
+                        let at = detail.find("\nArguments:").unwrap_or(detail.len());
+                        detail.insert_str(at, "\nThe previous call's result is unknown. The server may have received it.");
+                    }
+                }
+            }
+            Card::Closed { request_id, expired } => {
+                self.agent_event(i, AgentEvent::AskWithdrawn { request_id });
+                if expired {
+                    self.info(format!("@{name}: {}", crate::runtime::forward::EXPIRED));
+                }
+            }
         }
     }
 
@@ -1164,7 +1210,15 @@ impl App {
             return;
         }
         let Some(ix) = self.asks.pop_front() else { return };
-        let (Some(a), Some(req)) = (self.entries[ix].agent, self.entries[ix].ask.as_ref()) else { return };
+        let (Some(a), Some(req)) = (self.entries[ix].agent, self.entries[ix].ask.as_mut()) else { return };
+        if let Some(answer) = req.server_answer.take() {
+            let state = match (answer.send(allow), allow) {
+                (Ok(()), true) => AskState::Allowed,
+                (Ok(()), false) => AskState::Denied,
+                (Err(_), _) => AskState::Withdrawn,
+            };
+            return self.settle(ix, state);
+        }
         // a rule's ask: a yes allows this one call, a no sends the rule's refusal
         if let Some(rule) = &req.rule {
             let answered = match allow {

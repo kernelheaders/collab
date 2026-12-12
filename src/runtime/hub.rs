@@ -41,6 +41,8 @@ pub struct Hub {
     wake: Condvar,
     /// Gets every message posted (the TUI and the agent manager).
     listener: Mutex<Option<Sender<Posted>>>,
+    /// Personal MCP calls from Antigravity wait for their card in the TUI.
+    forwarded: std::sync::OnceLock<(Sender<(String, super::forward::Card)>, bool)>,
     /// The person's MCP server settings, whose tools members are offered:
     /// set by collab's own start only, so a test never reads the person's.
     mcp: std::sync::OnceLock<std::path::PathBuf>,
@@ -304,6 +306,7 @@ impl Hub {
             }),
             wake: Condvar::new(),
             listener: Mutex::new(None),
+            forwarded: std::sync::OnceLock::new(),
             mcp: std::sync::OnceLock::new(),
             stopping: AtomicBool::new(false),
             report_due: AtomicBool::new(true),
@@ -316,6 +319,18 @@ impl Hub {
 
     pub fn set_listener(&self, tx: Sender<Posted>) {
         *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    }
+
+    pub(crate) fn set_forwarded(&self, tx: Sender<(String, super::forward::Card)>, fixed_plan: bool) {
+        let _ = self.forwarded.set((tx, fixed_plan));
+    }
+
+    pub(crate) fn forwarded(&self, member: &str, card: super::forward::Card) -> bool {
+        self.forwarded.get().is_some_and(|(tx, _)| tx.send((member.to_owned(), card)).is_ok())
+    }
+
+    pub(crate) fn fixed_acp_plan(&self) -> bool {
+        self.forwarded.get().is_some_and(|(_, fixed_plan)| *fixed_plan)
     }
 
     /// Members are offered the tools of the person's MCP servers in `dir`;

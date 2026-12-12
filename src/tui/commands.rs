@@ -585,6 +585,7 @@ impl App {
         }
         for i in 0..self.agents.len() {
             if all || named.contains(&self.agents[i].name) {
+                crate::runtime::grant::revoke(&self.agents[i].name);
                 if !all && self.agents[i].harness == harness::Kind::Antigravity {
                     self.stop_antigravity_quota();
                 }

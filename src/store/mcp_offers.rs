@@ -90,6 +90,38 @@ impl Session {
         rows.error().map_or(Ok(out), Err)
     }
 
+    /// Keep an uncertain MCP call separately from a server's actual error.
+    pub(crate) fn mcp_unknown(&self, session: &str, call: &str, result: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE calls SET status = 'mcp_unknown', result = $3, is_error = TRUE WHERE session = $1 AND call = $2 AND status = 'started'",
+            (session, call, result),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn mcp_unknown_notified(&self, session: &str, call: &str) -> Result<()> {
+        self.db.execute("UPDATE calls SET status = 'mcp_notified' WHERE session = $1 AND call = $2 AND status = 'mcp_unknown'", (session, call))?;
+        Ok(())
+    }
+
+    pub(crate) fn mcp_unknown_pending(&self, session: &str) -> Result<Vec<(String, String)>> {
+        let mut rows = self.db.query("SELECT call, tool FROM calls WHERE session = $1 AND status = 'mcp_unknown'", (session,))?;
+        let mut out = Vec::new();
+        while rows.advance() {
+            let row = rows.current_row();
+            out.push((text(row, 0).to_owned(), text(row, 1).to_owned()));
+        }
+        rows.error().map_or(Ok(out), Err)
+    }
+
+    pub(crate) fn mcp_has_unknown(&self, session: &str, prefix: &str) -> Result<bool> {
+        let mut rows = self.db.query(
+            "SELECT call FROM calls WHERE session = $1 AND status IN ('mcp_unknown', 'mcp_notified') AND call LIKE $2 LIMIT 1",
+            (session, format!("{prefix}%")),
+        )?;
+        if rows.advance() { Ok(true) } else { rows.error().map_or(Ok(false), Err) }
+    }
+
     /// Member `name` begins a new conversation: its offer and its
     /// forwarded calls' records go, so its next list asks the servers.
     pub(super) fn mcp_offer_drop(&self, name: &str) -> Result<()> {

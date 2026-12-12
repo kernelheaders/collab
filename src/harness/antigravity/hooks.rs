@@ -190,14 +190,14 @@ enum Decision<'a> {
     Unknown { name: &'a str, args: &'a Value },
 }
 
-fn decide<'a>(data: &Path, member: &str, cwd: &Path, call: &'a Value) -> Decision<'a> {
-    match checked(data, member, cwd, call) {
+fn decide<'a>(data: &Path, member: &str, cwd: &Path, call: &'a Value, fixed_plan: bool) -> Decision<'a> {
+    match checked(data, member, cwd, call, fixed_plan) {
         Ok(d) => d,
         Err(why) => Decision::Deny(why.into()),
     }
 }
 
-fn checked<'a>(data: &Path, member: &str, cwd: &Path, call: &'a Value) -> Result<Decision<'a>, &'static str> {
+fn checked<'a>(data: &Path, member: &str, cwd: &Path, call: &'a Value, fixed_plan: bool) -> Result<Decision<'a>, &'static str> {
     const MISSING: &str = "Antigravity did not send the tool name and arguments collab needs";
     let name = text(call, "name").ok_or(MISSING)?;
     let raw = call.get("rawInput");
@@ -245,6 +245,9 @@ fn checked<'a>(data: &Path, member: &str, cwd: &Path, call: &'a Value) -> Result
             let tool = text(args, "ToolName").ok_or(MISSING)?;
             let input = args.get("Arguments").filter(|a| a.is_object()).ok_or(MISSING)?;
             collab = server == "collab";
+            if collab && tool.contains("__") && (fixed_plan || crate::platform::paths::planning_file(data, member).is_file()) {
+                return Err("A personal MCP tool cannot run in plan mode.");
+            }
             if collab && tool == "move_lines" {
                 return Err("Antigravity cannot grant a single Move Lines call");
             }
@@ -311,8 +314,8 @@ fn checked<'a>(data: &Path, member: &str, cwd: &Path, call: &'a Value) -> Result
 
 /// `edits`: the member's mode lets it change its own tree without asking
 /// (auto or acceptEdits), as a Claude Code member in that mode does.
-pub(super) fn permission(data: &Path, member: &str, cwd: &Path, edits: bool, call: &Value) -> Permission {
-    match decide(data, member, cwd, call) {
+pub(super) fn permission(data: &Path, member: &str, cwd: &Path, edits: bool, fixed_plan: bool, call: &Value) -> Permission {
+    match decide(data, member, cwd, call, fixed_plan) {
         Decision::Allow { allow_once: true, .. } => Permission::AllowOnce,
         Decision::Allow { change: true, .. } if edits => Permission::AllowOnce,
         Decision::Allow { command: Some(command), at_root, .. } => {
@@ -376,7 +379,7 @@ pub(super) fn event(data: &Path, member: &str, cwd: &Path, probe: &Path, key: &s
         return json!({"injectSteps":[{"errorMessage":{"userMessage":message}}],"terminationBehavior":"terminate"});
     }
     let decision = if event["hookEventName"] == "PreToolUse" && same_cwd(&event, cwd) {
-        decide(data, member, cwd, &event["toolCall"])
+        decide(data, member, cwd, &event["toolCall"], false)
     } else {
         Decision::Deny("collab cannot verify the Antigravity hook input".into())
     };

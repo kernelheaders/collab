@@ -18,6 +18,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use serde_json::Value;
 
@@ -179,7 +180,50 @@ pub fn run(dir: &Path, full: &str, pinned: &Pinned, stop: &AtomicBool, started: 
     if let Err(e) = started() {
         return (format!("{full} not run: collab cannot keep the call: {e}"), true);
     }
-    match send(dir, pinned, token.as_deref(), stop) {
+    output(full, send(dir, pinned, token.as_deref(), stop))
+}
+
+/// Call within a provider's deadline. Keep a record immediately before the
+/// call body, not before discovery. Report whether its effect is unknown.
+pub(crate) fn run_until(
+    dir: &Path,
+    full: &str,
+    pinned: &Pinned,
+    stop: &AtomicBool,
+    deadline: Instant,
+    started: impl Fn() -> Result<(), String>,
+) -> (String, bool, bool) {
+    let token = match check(dir, pinned) {
+        Ok(token) => token,
+        Err(why) => return (format!("{full} not run: {why}."), true, false),
+    };
+    let sent = std::cell::Cell::new(false);
+    let last = || {
+        check(dir, pinned)?;
+        if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return Err("Collab stopped the call before sending it".into());
+        }
+        started()?;
+        sent.set(true);
+        Ok(())
+    };
+    let result = mcp::call_within(
+        &pinned.server,
+        &pinned.address,
+        token.as_deref(),
+        &pinned.tool,
+        &pinned.body,
+        &last,
+        stop,
+        deadline.saturating_duration_since(Instant::now()),
+    );
+    let uncertain = sent.get() && matches!(&result, Err(e) if !matches!(e.why, mcp::Why::Rpc { .. }));
+    let (text, is_error) = output(full, result);
+    (text, is_error, uncertain)
+}
+
+fn output(full: &str, result: Result<CallResult, mcp::Error>) -> (String, bool) {
+    match result {
         Ok(r) => (format!("{OUTPUT_HEAD}{}", r.text), r.is_error),
         Err(mcp::Error { why: mcp::Why::Refused(why), .. }) => (format!("{full} not run: {why}."), true),
         // the message is the server's text

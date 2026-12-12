@@ -464,6 +464,7 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
         }
     };
 
+    conn.cancel_forwarding();
     conn.hub.leave(slot);
     drop(jobs);
     let _ = waiter.join();

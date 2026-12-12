@@ -223,7 +223,7 @@ pub type Last<'a> = dyn Fn() -> Result<(), String> + 'a;
 
 /// `call`, ended as `Why::TooLong` once `total` has passed.
 #[allow(clippy::too_many_arguments)]
-fn call_within(
+pub(crate) fn call_within(
     server: &str,
     url: &str,
     token: Option<&str>,

@@ -20,13 +20,17 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::mcp::Tool;
 use crate::mcp_tools::{self, COLLAB, Pinned};
+use crate::runtime::agents::AgentEvent;
 use crate::runtime::grant::Grants;
+use crate::runtime::hub::Hub;
 use crate::store::{Call, Offered, Session, mcp_calls};
 
 /// Whether `tool`, as the member's program names it, is a person's MCP
@@ -131,12 +135,7 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &At
 /// server, address and tool name; or why it cannot be (the card then
 /// refuses it, `refusal`).
 pub(crate) fn asked(name: &str, dir: Option<&Path>, request_id: &str, call: &str, full: &str, args: &Value) -> Result<(String, String, String), String> {
-    let pinned = (|| {
-        let dir = dir.ok_or("this member has no MCP server settings")?;
-        let offer = offers().iter().find(|(n, _)| n == name).map(|(_, o)| o.clone());
-        let tool = offer.as_ref().and_then(|o| o.iter().find(|t| t.name == full)).ok_or("this conversation does not offer it")?;
-        mcp_tools::pin(dir, COLLAB, full, &tool.description, &tool.input_schema, args)
-    })();
+    let pinned = pin(name, dir, full, args);
     let ask = pinned.map(|pinned| Arc::new(Asked { full: full.to_owned(), args: args.clone(), pinned }));
     let target = ask.as_ref().map_err(Clone::clone).map(|a| {
         let (server, address, tool) = a.pinned.target();
@@ -144,6 +143,13 @@ pub(crate) fn asked(name: &str, dir: Option<&Path>, request_id: &str, call: &str
     });
     grants().ask(name, request_id, call, ask);
     target
+}
+
+fn pin(name: &str, dir: Option<&Path>, full: &str, args: &Value) -> Result<Pinned, String> {
+    let dir = dir.ok_or("this member has no MCP server settings")?;
+    let offer = offers().iter().find(|(n, _)| n == name).map(|(_, o)| o.clone());
+    let tool = offer.as_ref().and_then(|o| o.iter().find(|t| t.name == full)).ok_or("this conversation does not offer it")?;
+    mcp_tools::pin(dir, COLLAB, full, &tool.description, &tool.input_schema, args)
 }
 
 /// Why member `name`'s request `request_id` is refused without a card:
@@ -257,7 +263,9 @@ fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, 
 /// The calls of member `name` that were running when collab stopped, each
 /// (call, full name), read as it starts: kept as started until `told`.
 pub(crate) fn cut(store: &Session, name: &str) -> stoolap::Result<Vec<(String, String)>> {
-    store.calls_started_in(&mcp_calls(name))
+    let mut calls = store.calls_started_in(&mcp_calls(name))?;
+    calls.retain(|(id, _)| !AcpKey::is_acp(id) && !grants().is_running(name, id));
+    Ok(calls)
 }
 
 /// Member `name` was sent the word about its `cut` calls: each is kept as
@@ -269,6 +277,203 @@ pub(crate) fn told(store: &Session, name: &str, cut: &[(String, String)]) -> sto
         store.call_done(&session, call, &unknown(full), true)?;
     }
     Ok(())
+}
+
+pub(crate) fn unknown_take(store: &Session, name: &str) -> stoolap::Result<Vec<String>> {
+    let session = mcp_calls(name);
+    let mut open = store.calls_started_in(&session)?;
+    open.retain(|(id, _)| !grants().is_running(name, id));
+    for (call, full) in &open {
+        if AcpKey::is_acp(call) {
+            store.mcp_unknown(&session, call, UNCERTAIN)?;
+        } else {
+            store.call_done(&session, call, &unknown(full), true)?;
+        }
+    }
+    let mut notes: Vec<_> = open.into_iter().filter(|(id, _)| !AcpKey::is_acp(id)).map(|(_, full)| unknown(&full)).collect();
+    notes.extend(unknown_acp_take(store, name)?);
+    Ok(notes)
+}
+
+pub(crate) fn unknown_acp_take(store: &Session, name: &str) -> stoolap::Result<Vec<String>> {
+    let session = mcp_calls(name);
+    let mut notes = Vec::new();
+    for (id, full) in store.mcp_unknown_pending(&session)? {
+        if grants().is_running(name, &id) {
+            continue;
+        }
+        store.mcp_unknown_notified(&session, &id)?;
+        notes.push(format!("{full}: {UNCERTAIN}"));
+    }
+    Ok(notes)
+}
+
+pub(crate) const EXPIRED: &str = "The person did not answer in 170 seconds. No request was sent. Call the tool again only if you still need it.";
+const UNCERTAIN: &str = "The result is unknown. The server may have received the call.";
+pub(crate) const ACP_APPROVAL: Duration = Duration::from_secs(170);
+pub(crate) const ACP_TOTAL: Duration = Duration::from_secs(178);
+
+pub(crate) enum Card {
+    Ask { event: AgentEvent, answer: Sender<bool>, warning: bool, stop: Arc<AtomicBool> },
+    Closed { request_id: String, expired: bool },
+}
+
+struct AcpKey {
+    id: String,
+    fingerprint_end: usize,
+}
+
+impl AcpKey {
+    const PREFIX: &str = "agy:";
+
+    fn new(full: &str, args: &Value) -> Result<Self, &'static str> {
+        use ring::{digest, rand};
+        let mut nonce = [0u8; 16];
+        rand::SecureRandom::fill(&rand::SystemRandom::new(), &mut nonce).map_err(|_| "Collab cannot make a call ID.")?;
+        let mut context = digest::Context::new(&digest::SHA256);
+        context.update(full.as_bytes());
+        context.update(b"\0");
+        // A different JSON key order is the same call input.
+        let mut args = args.clone();
+        args.sort_all_objects();
+        context.update(args.to_string().as_bytes());
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let prefix = format!("{}{}:", Self::PREFIX, hex(context.finish().as_ref()));
+        Ok(Self { fingerprint_end: prefix.len(), id: prefix + &hex(&nonce) })
+    }
+
+    fn is_acp(id: &str) -> bool {
+        id.starts_with(Self::PREFIX)
+    }
+    fn prefix(&self) -> &str {
+        &self.id[..self.fingerprint_end]
+    }
+}
+
+/// A live approval and send belong to this worker, not to the ACP permission
+/// notification. A stop after admission also stops a queued approval.
+pub(crate) struct AcpCall {
+    name: String,
+    key: AcpKey,
+    stop: Arc<AtomicBool>,
+}
+
+impl AcpCall {
+    pub(crate) fn begin(name: &str, full: &str, args: &Value, stop: Arc<AtomicBool>) -> Result<Self, &'static str> {
+        let key = AcpKey::new(full, args)?;
+        grants().begin(name, &key.id, stop.clone()).ok_or("This call is already running.")?;
+        Ok(Self { name: name.to_owned(), key, stop })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run(
+        &self,
+        hub: &Hub,
+        store: &Session,
+        dir: Option<&Path>,
+        full: &str,
+        args: Value,
+        answer_by: Instant,
+        end_by: Instant,
+        plan: impl Fn() -> bool,
+    ) -> (String, bool, bool) {
+        let refuse = |why: &str| (why.to_owned(), true, false);
+        if self.stop.load(Ordering::SeqCst) || hub.stop_flag().load(Ordering::SeqCst) {
+            return refuse("Collab stopped the call.");
+        }
+        if plan() {
+            return refuse("A personal MCP tool cannot run in plan mode.");
+        }
+        let pinned = match pin(&self.name, dir, full, &args) {
+            Ok(pinned) => pinned,
+            Err(why) => return (format!("{full} not run: {why}."), true, false),
+        };
+        let session = mcp_calls(&self.name);
+        let warning = match store.mcp_has_unknown(&session, self.key.prefix()) {
+            Ok(warning) => warning,
+            Err(e) => return (format!("{full} not run: Collab cannot read its calls: {e}"), true, false),
+        };
+        let (server, address, name) = pinned.target();
+        let (answer, reply) = mpsc::channel();
+        if Instant::now() >= answer_by {
+            return refuse(EXPIRED);
+        }
+        if !hub.forwarded(
+            &self.name,
+            Card::Ask {
+                event: AgentEvent::McpAsk {
+                    request_id: self.key.id.clone(),
+                    tool: full.into(),
+                    input: args,
+                    server: server.into(),
+                    address: address.into(),
+                    name: name.into(),
+                },
+                answer,
+                warning,
+                stop: self.stop.clone(),
+            },
+        ) {
+            return refuse("Collab cannot show the approval card.");
+        }
+        let decision = loop {
+            if self.stop.load(Ordering::SeqCst) || hub.stop_flag().load(Ordering::SeqCst) {
+                break Err("Collab stopped the call.");
+            }
+            let left = answer_by.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break Err(EXPIRED);
+            }
+            match reply.recv_timeout(left.min(Duration::from_millis(20))) {
+                Ok(_) if Instant::now() >= answer_by => break Err(EXPIRED),
+                Ok(false) => break Err("The person denied the call in Collab."),
+                Ok(true) => break Ok(()),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break Err("Collab closed the approval card."),
+            }
+        };
+        drop(reply);
+        if let Err(why) = decision {
+            hub.forwarded(&self.name, Card::Closed { request_id: self.key.id.clone(), expired: why == EXPIRED });
+            return refuse(why);
+        }
+        let Some(dir) = dir else {
+            return refuse("This member has no MCP server settings.");
+        };
+        if plan() {
+            return refuse("A personal MCP tool cannot run in plan mode.");
+        }
+        let kept = std::cell::Cell::new(false);
+        let (text, is_error, uncertain) = mcp_tools::run_until(dir, full, &pinned, &self.stop, end_by, || {
+            if plan() {
+                return Err("A personal MCP tool cannot run in plan mode".into());
+            }
+            store.call_started(&session, &self.key.id, full).map_err(|e| e.to_string())?;
+            kept.set(true);
+            Ok(())
+        });
+        let text = if uncertain { UNCERTAIN.into() } else { text };
+        if kept.get() {
+            let done =
+                if uncertain { store.mcp_unknown(&session, &self.key.id, &text) } else { store.call_done(&session, &self.key.id, &text, is_error).map(drop) };
+            if let Err(e) = done {
+                return (format!("{text}\n[Collab cannot keep the result: {e}]"), true, false);
+            }
+        }
+        (text, is_error, uncertain)
+    }
+
+    pub(crate) fn delivered(&self, store: &Session) {
+        if let Err(e) = store.mcp_unknown_notified(&mcp_calls(&self.name), &self.key.id) {
+            crate::log!("collab: cannot mark @{}'s MCP result delivered: {e}", self.name);
+        }
+    }
+}
+
+impl Drop for AcpCall {
+    fn drop(&mut self) {
+        grants().end(&self.name, &self.key.id);
+    }
 }
 
 #[cfg(test)]

@@ -3577,6 +3577,38 @@ fn antigravity_command_approval_only_persists_on_its_scoped_card() {
 }
 
 #[test]
+fn an_expired_antigravity_card_withdraws_only_its_own_approval() {
+    use crate::runtime::forward::{Card, EXPIRED};
+    let mut app = app();
+    app.agents[0].harness = harness::Kind::Antigravity;
+    app.agents[0].status = Status::Working;
+    let (send1, recv1) = mpsc::channel();
+    let (send2, recv2) = mpsc::channel();
+    for (id, answer) in [("first", send1), ("second", send2)] {
+        let event = AgentEvent::McpAsk {
+            request_id: id.into(),
+            tool: "mcp__collab__fixture__echo".into(),
+            input: serde_json::json!({"text":"hi"}),
+            address: "http://127.0.0.1:8000/mcp".into(),
+            server: "fixture".into(),
+            name: "echo".into(),
+        };
+        app.handle(Ev::Forwarded("alice".into(), Card::Ask { event, answer, warning: id == "second", stop: Default::default() }));
+    }
+    assert_eq!(app.asks.len(), 2);
+    app.handle(Ev::Forwarded("alice".into(), Card::Closed { request_id: "first".into(), expired: true }));
+    assert_eq!(app.asks.len(), 1);
+    assert!(app.entries.iter().any(|e| e.text.contains(EXPIRED)));
+    assert!(app.entries[app.asks[0]].detail.contains("previous call's result is unknown"));
+    assert!(matches!(recv1.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    app.answer(true, true);
+    assert!(matches!(recv2.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    app.answer(true, false);
+    assert_eq!(recv2.try_recv(), Ok(true));
+    assert!(app.asks.is_empty());
+}
+
+#[test]
 #[cfg(unix)]
 fn a_rule_s_ask_shows_the_change_and_allows_only_that_call() {
     use std::process::{Command, Stdio};

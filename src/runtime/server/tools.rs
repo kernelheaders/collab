@@ -40,10 +40,10 @@ fn accept_lines<'a>(lines: &'a [Cow<'_, str>]) -> Result<Vec<&'a str>, String> {
 }
 
 impl Conn {
-    pub(super) fn write(&self, buf: &[u8]) {
-        let Some(w) = &self.writer else { return };
+    pub(super) fn write(&self, buf: &[u8]) -> bool {
+        let Some(w) = &self.writer else { return false };
         let mut w = w.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = w.write_all(buf);
+        w.write_all(buf).is_ok()
     }
 
     pub(super) fn handle(self: &Arc<Self>, line: &[u8], jobs: &mpsc::Sender<WaitJob>, b: &mut Bufs) {
@@ -63,8 +63,8 @@ impl Conn {
             "ping" => mcp::result(&mut b.out, id, "{}"),
             "tools/list" => {
                 let mut list = mcp::tools(self.managed, self.codex || self.acp, self.managed && !self.acp);
-                // a Claude Code member's conversation also gets the person's MCP tools it was offered
-                if self.managed && !self.acp && !self.codex {
+                // A managed provider gets the personal MCP tools kept for this conversation.
+                if self.managed && !self.codex {
                     let mut forwarded = crate::runtime::forward::list(&self.session, self.mcp.as_deref(), &self.name, self.hub.stop_flag());
                     if !forwarded.is_empty()
                         && let Ok(serde_json::Value::Object(mut all)) = serde_json::from_str(&list)
@@ -134,11 +134,19 @@ impl Conn {
         self.forwarding.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(super) fn cancel_forwarding(&self) {
+        for (_, stop) in self.forwarding().drain(..) {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Call `id` of a person's MCP tool: sent by collab once, as the
     /// person allowed it (rules::hook asks collab of each). It runs on its
     /// own thread, so this connection reads on: a `notifications/cancelled`
     /// of it stops it, and its answer is then not written.
     fn forward(self: &Arc<Self>, id: &str, call: Call, b: &mut Bufs) {
+        use crate::runtime::forward::{self, AcpCall};
+        let now = std::time::Instant::now();
         let input: serde_json::Value = match args(call.arguments) {
             Ok(input) => input,
             Err(e) => {
@@ -147,16 +155,37 @@ impl Conn {
             }
         };
         let full = format!("{}{}", crate::mcp_tools::COLLAB, call.name);
-        let tool_use = call.meta.and_then(|m| m.tool_use_id).unwrap_or_default().to_owned();
+        let tool_use = call.meta.as_ref().and_then(|m| m.tool_use_id).unwrap_or_default().to_owned();
         let stop = Arc::new(AtomicBool::new(false));
+        let acp = if self.acp {
+            let session = self.session.saved_session(&self.name).ok().flatten().map(|(id, _)| id);
+            if let Err(why) = acp_caller(call.meta.as_ref(), session.as_deref()) {
+                return mcp::tool_text(&mut b.out, id, why, true);
+            }
+            match AcpCall::begin(&self.name, &full, &input, stop.clone()) {
+                Ok(call) => Some(call),
+                Err(why) => return mcp::tool_text(&mut b.out, id, why, true),
+            }
+        } else {
+            None
+        };
         self.forwarding().push((id.to_owned(), stop.clone()));
         let (conn, key, own) = (self.clone(), id.to_owned(), stop.clone());
         let spawned = thread::Builder::new().name("mcp call".into()).spawn(move || {
-            let (mut text, is_error) = match conn.hub.admit() {
+            let work = conn.hub.admit();
+            let (mut text, is_error, uncertain) = match &work {
                 Some(_work) => {
-                    crate::runtime::forward::call(&conn.session, conn.mcp.as_deref(), &conn.name, &tool_use, &full, &input, own.clone(), conn.hub.stop_flag())
+                    if let Some(acp) = &acp {
+                        acp.run(&conn.hub, &conn.session, conn.mcp.as_deref(), &full, input, now + forward::ACP_APPROVAL, now + forward::ACP_TOTAL, || {
+                            conn.hub.fixed_acp_plan() || crate::platform::paths::planning_file(&conn.data, &conn.name).is_file()
+                        })
+                    } else {
+                        let (text, error) =
+                            forward::call(&conn.session, conn.mcp.as_deref(), &conn.name, &tool_use, &full, &input, own.clone(), conn.hub.stop_flag());
+                        (text, error, false)
+                    }
                 }
-                None => ("Collab is closing.".into(), true),
+                None => ("Collab is closing.".into(), true, false),
             };
             {
                 let mut running = conn.forwarding();
@@ -169,7 +198,12 @@ impl Conn {
             }
             let mut out = Vec::new();
             mcp::tool_text(&mut out, &key, &text, is_error);
-            conn.write(&out);
+            if conn.write(&out)
+                && uncertain
+                && let Some(acp) = &acp
+            {
+                acp.delivered(&conn.session);
+            }
         });
         if let Err(e) = spawned {
             self.forwarding().retain(|(_, s)| !Arc::ptr_eq(s, &stop));
@@ -1153,6 +1187,46 @@ pub(super) struct Call<'a> {
 pub(super) struct CallMeta<'a> {
     #[serde(borrow, default, rename = "claudecode/toolUseId")]
     tool_use_id: Option<&'a str>,
+    #[serde(borrow, default, rename = "antigravity.google/conversation_id")]
+    conversation: Option<&'a str>,
+    #[serde(borrow, default, rename = "antigravity.google/root_conversation_id")]
+    root: Option<&'a str>,
+    #[serde(borrow, default, rename = "antigravity.google/parent_conversation_id")]
+    parent: Option<&'a RawValue>,
+}
+
+fn acp_caller(meta: Option<&CallMeta<'_>>, session: Option<&str>) -> Result<(), &'static str> {
+    const UNKNOWN: &str = "Collab cannot verify the caller of this call with this Antigravity version. No request was sent.";
+    let (Some(meta), Some(session)) = (meta, session.filter(|id| !id.is_empty())) else { return Err(UNKNOWN) };
+    if meta.root != Some(session) {
+        return Err(UNKNOWN);
+    }
+    if let (Some(parent), Some(current)) = (meta.parent, meta.conversation)
+        && current != session
+        && serde_json::from_str::<&str>(parent.get()).is_ok_and(|id| !id.is_empty())
+    {
+        return Err("A subagent cannot call a personal MCP tool.");
+    }
+    if meta.conversation != Some(session) || meta.parent.is_some() {
+        return Err(UNKNOWN);
+    }
+    Ok(())
+}
+
+#[test]
+fn only_a_verified_main_acp_session_can_open_a_card() {
+    // The provider fields are from captured 1.5.30 new, loaded and child calls.
+    let main = r#"{"name":"test__echo","arguments":{"_meta":{"antigravity.google/conversation_id":"injected"}},"_meta":{"antigravity.google/conversation_id":"main","antigravity.google/root_conversation_id":"main","progressToken":"fixture:4"}}"#;
+    let child = r#"{"name":"test__echo","_meta":{"antigravity.google/conversation_id":"child","antigravity.google/parent_conversation_id":"main","antigravity.google/root_conversation_id":"main"}}"#;
+    let conflicting = r#"{"name":"test__echo","_meta":{"antigravity.google/conversation_id":"main","antigravity.google/root_conversation_id":"other"}}"#;
+    let only_arguments =
+        r#"{"name":"test__echo","arguments":{"_meta":{"antigravity.google/conversation_id":"main","antigravity.google/root_conversation_id":"main"}}}"#;
+    let verify = |json: &str, saved| acp_caller(serde_json::from_str::<Call<'_>>(json).unwrap().meta.as_ref(), saved);
+    assert_eq!(verify(main, Some("main")), Ok(()));
+    assert_eq!(verify(child, Some("main")), Err("A subagent cannot call a personal MCP tool."));
+    for case in [verify(main, None), verify(main, Some("old")), verify(conflicting, Some("main")), verify(only_arguments, Some("main"))] {
+        assert!(case.unwrap_err().contains("cannot verify"));
+    }
 }
 
 #[derive(Deserialize)]

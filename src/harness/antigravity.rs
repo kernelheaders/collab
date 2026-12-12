@@ -120,6 +120,7 @@ fn start_with(mut cmd: Command, l: &Launch, exe: &Path, old_dir: Option<PathBuf>
     let name = l.name.to_owned();
     // Plan mode is checked by its file, so this holds after a plan too.
     let edits = l.edits;
+    let fixed_plan = l.hub.is_some_and(|hub| hub.fixed_acp_plan());
     let usage = events.clone();
     cmd.current_dir(&cwd).env("COLLAB_MEMBER", l.name).stderr(Stdio::null());
     own_env(&mut cmd, l.paths, l.name);
@@ -129,7 +130,7 @@ fn start_with(mut cmd: Command, l: &Launch, exe: &Path, old_dir: Option<PathBuf>
         effort_config: Some("thought_level".into()),
         permission: Box::new(move |call| {
             let _keep_hooks = &files;
-            hooks::permission(&data, &name, &cwd, edits, call)
+            hooks::permission(&data, &name, &cwd, edits, fixed_plan, call)
         }),
         usage: Some(Box::new(move |v| {
             let _ = usage.send((ix, AgentEvent::Used(tokens(v))));

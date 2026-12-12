@@ -27,7 +27,9 @@ impl Session {
         let r = rows.current_row();
         let group = r.get(2).and_then(Value::as_int64).map(|pgid| (pgid, int(r, 3)));
         Ok(Some(match text(r, 0) {
-            "done" => Call::Done { text: text(r, 1).to_owned(), is_error: r.get(4).and_then(Value::as_boolean).unwrap_or(false) },
+            "done" | "mcp_unknown" | "mcp_notified" => {
+                Call::Done { text: text(r, 1).to_owned(), is_error: r.get(4).and_then(Value::as_boolean).unwrap_or(false) }
+            }
             _ => Call::Started(group),
         }))
     }

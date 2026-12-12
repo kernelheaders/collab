@@ -135,6 +135,7 @@ enum Ev {
     Redraw,
     Post(Posted),
     Agent(usize, AgentEvent),
+    Forwarded(String, crate::runtime::forward::Card),
     Report(hub::ReportWake),
     /// /restart's build ended: its error output if it failed.
     Built(Result<(), String>),
@@ -338,6 +339,8 @@ struct AskReq {
     /// An MCP call's ask (`AgentEvent::McpAsk`): a yes allows this one
     /// call, never always.
     mcp: bool,
+    /// An Antigravity card belongs to the pending server request.
+    server_answer: Option<mpsc::Sender<bool>>,
 }
 
 /// An entry as collab keeps it over a restart: its member by
@@ -1149,6 +1152,9 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool) -> 
     forward(post_rx, tx.clone(), Ev::Post);
     let (agent_tx, agent_rx) = mpsc::channel::<(usize, AgentEvent)>();
     forward(agent_rx, tx.clone(), |(i, e)| Ev::Agent(i, e));
+    let (mcp_tx, mcp_rx) = mpsc::channel();
+    hub.set_forwarded(mcp_tx, opts.permission_mode.as_deref() == Some("plan"));
+    forward(mcp_rx, tx.clone(), |(name, card)| Ev::Forwarded(name, card));
 
     // in tern the session reads the keys
     if tsp.is_none() {

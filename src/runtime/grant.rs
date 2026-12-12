@@ -127,12 +127,16 @@ impl<A, G> Grants<A, G> {
     /// from here until `end`: its allowance, taken (none if there is
     /// none). None if the same call runs already.
     pub(crate) fn begin(&mut self, name: &str, call: &str, stop: Arc<AtomicBool>) -> Option<Option<G>> {
-        if self.running.iter().any(|(n, id, _)| n == name && id == call) {
+        if self.is_running(name, call) {
             return None;
         }
         let given = self.allowed.iter().position(|(n, id, _)| n == name && id == call).map(|at| self.allowed.remove(at).2);
         self.running.push((name.to_owned(), call.to_owned(), stop));
         Some(given)
+    }
+
+    pub(crate) fn is_running(&self, name: &str, call: &str) -> bool {
+        self.running.iter().any(|(n, id, _)| n == name && id == call)
     }
 
     /// Member `name`'s call `call` ended.
