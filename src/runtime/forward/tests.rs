@@ -282,9 +282,13 @@ fn a_call_cut_by_a_restart_is_not_sent_again() {
     child.wait().unwrap();
 
     let s = store_in(disk.path());
-    assert!(unknown_take(&s, "bob").unwrap().is_empty(), "another member is told nothing");
-    assert_eq!(unknown_take(&s, "ann").unwrap(), [FULL]);
-    assert!(unknown_take(&s, "ann").unwrap().is_empty(), "told once");
+    assert!(cut(&s, "bob").unwrap().is_empty(), "another member is told nothing");
+    let open = cut(&s, "ann").unwrap();
+    assert_eq!(open, [("toolu_1".to_owned(), FULL.to_owned())]);
+    // not sent yet: a second restart tells it again
+    assert_eq!(cut(&s, "ann").unwrap(), open);
+    told(&s, "ann", &open).unwrap();
+    assert!(cut(&s, "ann").unwrap().is_empty(), "told once");
     // the conversation goes on with its kept offer
     list(&s, Some(&dir), "ann", &AtomicBool::new(false));
     card("ann", &dir, "r1", "toolu_1", &args, true);

@@ -3183,6 +3183,51 @@ fn review_answers_a_plan_waiting_for_the_person_and_its_notice_opens_it() {
     assert!(!app.agents[0].planning);
 }
 
+/// A restart cut a Claude member's MCP call: the word about it is kept as
+/// told only once it was written to the member. A turn that runs, or a
+/// write that fails, leaves it to tell; a second flush tells nothing.
+#[cfg(unix)]
+#[test]
+fn a_cut_mcp_call_is_told_once_written() {
+    use std::process::{Command, Stdio};
+    const FULL: &str = "fixture__fixture_echo";
+    let mut app = App::offline(&["alice"]);
+    let session = crate::store::mcp_calls("alice");
+    app.hub.write(|s| s.call_started(&session, "toolu_1", FULL)).unwrap();
+    let state = |app: &App| app.hub.read(|s| s.call_of(&session, "toolu_1")).unwrap();
+    app.forwarded_news(0);
+    // in a turn: it waits, and is no queued message
+    app.agents[0].status = Status::Working;
+    app.flush_member(0);
+    assert!(app.agents[0].queue.is_empty());
+    // no process: the write fails
+    app.agents[0].status = Status::Idle;
+    app.flush_member(0);
+    assert!(matches!(state(&app), Some(crate::store::Call::Started(_))), "not told yet");
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("stdin");
+    let mut child = Command::new("sh").args(["-c", "cat > \"$1\"", "sh"]).arg(&file).stdin(Stdio::piped()).spawn().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "alice")));
+    app.agents[0].status = Status::Idle;
+    app.flush_member(0);
+    let told = crate::runtime::forward::unknown(FULL);
+    assert_eq!(state(&app), Some(crate::store::Call::Done { text: told.clone(), is_error: true }));
+    app.agents[0].status = Status::Idle;
+    app.flush_member(0);
+    app.agents[0].kill();
+    let start = Instant::now();
+    let sent = loop {
+        let sent = std::fs::read_to_string(&file).unwrap_or_default();
+        if sent.lines().count() == 1 || start.elapsed() > Duration::from_secs(5) {
+            break sent;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    let words = serde_json::to_string(&format!("[collab] {told}")).unwrap();
+    assert_eq!(sent.matches(words.trim_matches('"')).count(), 1, "{sent}");
+}
+
 #[test]
 fn a_claude_member_s_move_lines_call_is_allowed_once_as_its_mode_says() {
     use std::process::{Command, Stdio};

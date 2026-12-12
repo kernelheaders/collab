@@ -91,6 +91,7 @@ impl App {
             copy_pick: String::new(),
             usages: HashMap::new(),
             context_pick: String::new(),
+            mcp_cut: HashMap::new(),
             events: Default::default(),
             limits: Vec::new(),
             days: Vec::new(),

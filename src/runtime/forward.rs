@@ -255,15 +255,20 @@ fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, 
 }
 
 /// The calls of member `name` that were running when collab stopped, each
-/// by its full name, now kept as done with `unknown`'s output: the member
-/// is told once.
-pub(crate) fn unknown_take(store: &Session, name: &str) -> stoolap::Result<Vec<String>> {
+/// (call, full name), read as it starts: kept as started until `told`.
+pub(crate) fn cut(store: &Session, name: &str) -> stoolap::Result<Vec<(String, String)>> {
+    store.calls_started_in(&mcp_calls(name))
+}
+
+/// Member `name` was sent the word about its `cut` calls: each is kept as
+/// done with `unknown`'s output, and told no more. Until then a restart
+/// tells it again; a word twice is better than none.
+pub(crate) fn told(store: &Session, name: &str, cut: &[(String, String)]) -> stoolap::Result<()> {
     let session = mcp_calls(name);
-    let open = store.calls_started_in(&session)?;
-    for (call, full) in &open {
+    for (call, full) in cut {
         store.call_done(&session, call, &unknown(full), true)?;
     }
-    Ok(open.into_iter().map(|(_, full)| full).collect())
+    Ok(())
 }
 
 #[cfg(test)]

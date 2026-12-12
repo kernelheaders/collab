@@ -15,6 +15,7 @@
 //! A member's life: its process and shells, its role, rewind and rename.
 
 use super::*;
+use crate::runtime::forward;
 
 impl App {
     /// Member `i`'s kept /context table against the model it runs now: of
@@ -50,6 +51,7 @@ impl App {
         }
         // the old conversation's table is not the new one's
         self.usages.remove(&name);
+        self.mcp_cut.remove(&name);
         let _ = std::fs::remove_file(context_file(&self.paths, &name));
         self.info(format!("@{name} starts a new conversation; its tasks, branch and worktree stay"));
     }
@@ -57,7 +59,7 @@ impl App {
     /// Claude member `i` started, its server's tools listed: the person
     /// reads why a tool of theirs is not offered, once; the member reads
     /// with its next message which MCP calls were running when collab
-    /// stopped, once.
+    /// stopped, until it is sent.
     pub(super) fn forwarded_news(&mut self, i: usize) {
         let name = self.agents[i].name.clone();
         match self.hub.write(|s| s.mcp_notes_take(&name)) {
@@ -68,16 +70,16 @@ impl App {
             }
             Err(e) => self.error(format!("could not read @{name}'s MCP notes: {e}")),
         }
-        match self.hub.write(|s| crate::runtime::forward::unknown_take(s, &name)) {
-            Ok(open) => {
-                for full in open {
-                    self.agents[i].queue.push((0, format!("[collab] {}", crate::runtime::forward::unknown(&full))));
-                }
-            }
+        match self.hub.write(|s| forward::cut(s, &name)) {
+            Ok(open) if open.is_empty() => {}
+            Ok(open) => drop(self.mcp_cut.insert(name, open)),
             Err(e) => self.error(format!("could not read @{name}'s MCP calls: {e}")),
         }
     }
 
+    /// Sends member `i` what was queued for it. The word about its MCP calls
+    /// a restart cut goes with it, and is kept as told only once it was
+    /// written to the member.
     pub(super) fn flush_member(&mut self, i: usize) {
         if self.agents[i].clear_due && self.agents[i].status == Status::Idle {
             return self.clear_member(i);
@@ -85,10 +87,26 @@ impl App {
         let a = &mut self.agents[i];
         let name = a.name.clone();
         let by_command = a.harness.features().diff_by_command;
+        let cut = self.mcp_cut.get(&name);
+        let words: Vec<String> = cut.iter().flat_map(|c| c.iter()).map(|(_, full)| format!("[collab] {}", forward::unknown(full))).collect();
+        a.queue.extend(words.iter().map(|w| (0, w.clone())));
         let seen = self.hub.seen(&name);
         let hub = &self.hub;
-        if let Err(e) = self.agents[i].flush(seen, || server::read_for(hub, &name, by_command)) {
-            self.error(format!("could not reach @{name}: {e}"));
+        let sent = self.agents[i].flush(seen, || server::read_for(hub, &name, by_command));
+        // not sent now: the word goes with a later message
+        let queue = &mut self.agents[i].queue;
+        let waits = queue.len();
+        queue.retain(|(id, t)| !(*id == 0 && words.contains(t)));
+        let unsent = queue.len() < waits;
+        match sent {
+            Ok(()) if !words.is_empty() && !unsent => {
+                let cut = self.mcp_cut.remove(&name).unwrap_or_default();
+                if let Err(e) = self.hub.write(|s| forward::told(s, &name, &cut)) {
+                    self.error(format!("could not keep that @{name} was told of its cut MCP calls: {e}"));
+                }
+            }
+            Ok(()) => {}
+            Err(e) => self.error(format!("could not reach @{name}: {e}")),
         }
     }
 
@@ -500,6 +518,9 @@ impl App {
         rename_context(&self.paths, old, new);
         if let Some(u) = self.usages.remove(old) {
             self.usages.insert(new.to_owned(), u);
+        }
+        if let Some(c) = self.mcp_cut.remove(old) {
+            self.mcp_cut.insert(new.to_owned(), c);
         }
         self.sync_roster();
         if let Err(e) = self.hub.post(SYSTEM, "join", &format!("@{old} is now @{new}: its branch is collab/{new}; its tasks and reviews went with it")) {

@@ -671,6 +671,9 @@ struct App {
     /// the member it shows.
     usages: HashMap<String, Usage>,
     context_pick: String,
+    /// Each Claude member's MCP calls a restart cut, (call, full name),
+    /// while the word about them is not yet sent to it.
+    mcp_cut: HashMap<String, Vec<(String, String)>>,
     events: events::State,
     /// The account's usage limits, as the last call of any member left
     /// them: the Spend sheet's.
@@ -1237,6 +1240,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool) -> 
         copy_pick: String::new(),
         usages,
         context_pick: String::new(),
+        mcp_cut: HashMap::new(),
         events: Default::default(),
         limits: Vec::new(),
         days: Vec::new(),
