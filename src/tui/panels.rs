@@ -177,7 +177,7 @@ impl App {
             AGY_COMMAND_ANSWERS.as_slice()
         } else if ask.mcp {
             &MCP_ANSWERS
-        } else if ask.rule.is_some() || e.agent.is_some_and(|i| self.agents[i].harness == harness::Kind::Antigravity) {
+        } else if ask.rule.is_some() || e.agent.is_some_and(|i| !self.agents[i].harness.features().always_allow) {
             &RULE_ANSWERS
         } else {
             &ANSWERS
@@ -744,7 +744,7 @@ impl App {
             head.push(Span::styled(format!("@{}", a.name), Style::default().add_modifier(Modifier::BOLD)));
             let mut meta = format!("  {}", meta.join(" · "));
             let warning = tsp::with_cache_state(a, |cache| match cache {
-                Some((text, true)) if a.harness == harness::Kind::OpenAi => Some(text.to_owned()),
+                Some((text, true)) if a.harness.features().records_requests => Some(text.to_owned()),
                 Some((text, _)) => {
                     meta.push_str(text);
                     None

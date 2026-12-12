@@ -349,7 +349,7 @@ pub(super) fn plan_words(a: &Agent, limits: &[agents::Limit]) -> Option<String> 
 /// Others' come with their turns. The window is its model's on
 /// `route`, the kept credential's.
 pub(super) fn openai_card(a: &mut Agent, hub: &Hub, default: Option<&str>, route: Route) {
-    let Some(session) = a.session.clone().filter(|_| a.harness == harness::Kind::OpenAi) else { return };
+    let Some(session) = a.session.clone().filter(|_| a.harness.features().records_requests) else { return };
     a.window = Provider::Codex.window(a.model.as_deref().or(default).unwrap_or_default(), route);
     let after = counted_to(a, &session);
     let (new, last) = hub.write(|s| stoolap::Result::Ok((s.request_usage(&session, after)?, s.last_in(&session)?))).unwrap_or_default();

@@ -351,7 +351,7 @@ pub(in crate::tui) fn with_cache_state<T>(a: &Agent, show: impl FnOnce(Option<(&
     if a.status != Status::Idle {
         return show(None);
     }
-    if a.harness == crate::harness::Kind::OpenAi {
+    if a.harness.features().records_requests {
         let [input, cached, ..] = a.last;
         let Some(at) = a.last_at.filter(|_| input > 0) else { return show(None) };
         // Prompt caching (OpenAI API docs, 2026-12-09): 1,024 is the GPT-5.6+

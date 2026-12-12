@@ -47,6 +47,18 @@ pub(super) const FEATURES: Features = Features {
     jobs: false,
     suggestions: false,
     side_chat: None,
+    records_requests: false,
+    idle_compaction: true,
+    plan_marker: Some(PLAN_NOTE),
+    mode: Some(mode),
+    bare_model: true,
+    prompt_attested: false,
+    stop_ends_start: true,
+    trust_blocks_start: true,
+    lost_session: None,
+    mcp_news: super::McpNews::OnSession,
+    move_lines_asks: false,
+    always_allow: false,
 };
 
 pub(crate) const PROGRAM: &str = "agy";

@@ -24,6 +24,8 @@ pub mod http;
 pub mod openai;
 pub mod provider;
 pub mod sign_in;
+#[cfg(test)]
+mod tests;
 
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
@@ -109,6 +111,18 @@ const WRAPPER: Features = Features {
     jobs: false,
     suggestions: false,
     side_chat: None,
+    records_requests: false,
+    idle_compaction: true,
+    plan_marker: None,
+    mode: None,
+    bare_model: false,
+    prompt_attested: true,
+    stop_ends_start: false,
+    trust_blocks_start: false,
+    lost_session: None,
+    mcp_news: McpNews::Own,
+    move_lines_asks: false,
+    always_allow: true,
 };
 
 /// What collab does with an ask of a person's MCP tool before a card.
@@ -247,6 +261,57 @@ pub struct Features {
     pub jobs: bool,
     pub suggestions: bool,
     pub side_chat: Option<&'static SideChat>,
+    /// Collab sends each model request itself and keeps its usage. The
+    /// Context panel's table comes from the last request. Its context is
+    /// unknown after a compaction until the next request, and stays with
+    /// its session while it is not running. A reply's cache time is its
+    /// own only. A compaction drops the cache. Its kept prompt's tokens,
+    /// its cache state and its Spend requests come from those records.
+    pub records_requests: bool,
+    /// Its prompt cache costs a whole write again after an idle hour: a
+    /// big context is compacted shortly before.
+    pub idle_compaction: bool,
+    /// Plan mode is held by its planning file, not by the plan_mode
+    /// call's reply: a start reads the file, a start in plan mode writes
+    /// it again, and a session it resumes reads this note.
+    pub plan_marker: Option<&'static str>,
+    /// Collab's permission mode as its program names it; the model picker
+    /// shows it.
+    pub mode: Option<fn(&str) -> &str>,
+    /// Its program takes a model without `prefix`.
+    pub bare_model: bool,
+    /// Its compaction takes the current prompt and tool list: a stale
+    /// prompt compacts, and a compaction marks the prompt taken.
+    pub prompt_attested: bool,
+    /// /stop while its first wake waits for its collab server ends its
+    /// process, and its exit after /stop does not start it again.
+    pub stop_ends_start: bool,
+    /// A project it may not trust stops its start, so a start clears the
+    /// block; else it starts without the project's settings.
+    pub trust_blocks_start: bool,
+    /// Its stderr says this when the session it resumes is gone: it starts
+    /// a new one.
+    pub lost_session: Option<&'static str>,
+    /// When the screen gives it news of the person's MCP tools.
+    pub mcp_news: McpNews,
+    /// Move Lines comes as a permission ask that its permission mode
+    /// answers.
+    pub move_lines_asks: bool,
+    /// An ordinary permission ask offers Always; else a yes allows that
+    /// one call only.
+    pub always_allow: bool,
+}
+
+/// When the screen gives a member news of the person's MCP tools, read
+/// from collab's server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpNews {
+    /// Its harness tells them, or it has none.
+    Own,
+    /// As its session begins: why a tool is not offered.
+    OnSession,
+    /// As it starts: why a tool is not offered, and the calls a stop cut.
+    OnInit,
 }
 
 pub struct SideChat {

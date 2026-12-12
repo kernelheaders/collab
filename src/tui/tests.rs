@@ -3622,6 +3622,39 @@ fn mcp_ask_cost() {
     println!("mcp ask: {took:?}, {allocs} allocations, {bytes} bytes per ask");
 }
 
+/// The cost of a turn's events on the screen, for each provider: a tool
+/// line, the context, the use, and the turn's end. `N` rounds (2000 by
+/// default; 0 measures the rest of the run for `perf stat`).
+/// `taskset -c 2 cargo nextest run --run-ignored only turn_events_cost --no-capture`.
+#[test]
+#[ignore]
+fn turn_events_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let rounds: u32 = std::env::var("N").ok().and_then(|n| n.parse().ok()).unwrap_or(2000);
+    for kind in [harness::Kind::Claude, harness::Kind::OpenAi, harness::Kind::Antigravity] {
+        let mut app = App::offline(&["alice"]);
+        app.agents[0].harness = kind;
+        let events: Vec<_> = (0..rounds)
+            .flat_map(|n| {
+                [
+                    AgentEvent::ToolUse { id: format!("t{n}"), name: "Read".into(), input: serde_json::json!({"file_path": "src/lib.rs"}) },
+                    AgentEvent::Context(40_000, Some(std::time::Duration::from_secs(300))),
+                    AgentEvent::Used([1, 30_000, 20_000, 500]),
+                    AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 200_000, error: String::new() },
+                ]
+            })
+            .collect();
+        let (allocs, bytes, at) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), std::time::Instant::now());
+        for e in events {
+            app.agent_event(0, e);
+        }
+        let per = rounds.max(1);
+        let took = at.elapsed() / per;
+        let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / u64::from(per), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / u64::from(per));
+        println!("turn events {kind:?}: {took:?}, {allocs} allocations, {bytes} bytes per turn");
+    }
+}
+
 /// An MCP card names the server as the person added it and the tool as
 /// the server lists it, escaped as at add, on every platform: never the
 /// full name the model calls. An Antigravity member's own line of the

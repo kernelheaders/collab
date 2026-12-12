@@ -1,0 +1,65 @@
+// Copyright 2026 Stoolap Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+
+/// Each `Features` field the screen, the runtime and the store read in
+/// place of a program's name decides for each program what the check of
+/// that name decided before.
+#[test]
+fn each_capability_decides_as_the_program_check_did() {
+    for k in Kind::ALL {
+        let f = k.features();
+        let (claude, openai, agy) = (k == Kind::Claude, k == Kind::OpenAi, k == Kind::Antigravity);
+        // tui.rs requested, context.rs, events.rs Context and Compacted,
+        // delivery.rs kept_prompt, tsp/cards.rs and panels.rs cache state,
+        // spend.rs openai_card
+        assert_eq!(f.records_requests, openai, "{k:?} records_requests");
+        // events.rs: the idle compaction before a long cache ends
+        assert_eq!(f.idle_compaction, !openai, "{k:?} idle_compaction");
+        // events.rs ToolUse: the plan_mode call's reply sets plan mode
+        assert_eq!(f.plan_mode_tool && f.plan_marker.is_none(), f.plan_mode_tool && !agy, "{k:?} plan_mode call");
+        // agents.rs: the planning file kept, restored and told on resume
+        assert_eq!(f.plan_marker.is_some(), agy, "{k:?} plan_marker");
+        if agy {
+            assert_eq!(f.plan_marker, Some(antigravity::PLAN_NOTE));
+        }
+        // agents.rs mode, model_picker.rs hint
+        assert_eq!(f.mode.is_some(), agy, "{k:?} mode");
+        for mode in ["default", "plan", "acceptEdits", "auto", "bypassPermissions"] {
+            let mapped = f.mode.map_or(mode, |m| m(mode));
+            assert_eq!(mapped, if agy { antigravity::mode(mode) } else { mode }, "{k:?} mode {mode}");
+        }
+        // agents.rs set_model
+        assert_eq!(f.bare_model, agy, "{k:?} bare_model");
+        // events.rs TurnEnd and Compacted
+        assert_eq!(f.prompt_attested, !agy, "{k:?} prompt_attested");
+        // agents.rs interrupt, events.rs Exited
+        assert_eq!(f.stop_ends_start, agy, "{k:?} stop_ends_start");
+        // agents.rs start, delivery.rs project_settings
+        assert_eq!(f.trust_blocks_start, agy, "{k:?} trust_blocks_start");
+        // events.rs Exited while resuming
+        assert_eq!(f.lost_session.is_some(), claude, "{k:?} lost_session");
+        if claude {
+            assert_eq!(f.lost_session, Some("No conversation found"));
+        }
+        // events.rs Session and Init
+        assert_eq!(f.mcp_news == McpNews::OnSession, agy, "{k:?} mcp_news on session");
+        assert_eq!(f.mcp_news == McpNews::OnInit, claude, "{k:?} mcp_news on init");
+        // events.rs Move Lines ask
+        assert_eq!(f.move_lines_asks, claude, "{k:?} move_lines_asks");
+        // panels.rs answers
+        assert_eq!(f.always_allow, !agy, "{k:?} always_allow");
+    }
+}

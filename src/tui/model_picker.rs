@@ -161,7 +161,7 @@ impl App {
             text.push_str(why);
         }
         let a = &self.agents[i];
-        if a.harness == harness::Kind::Antigravity {
+        if a.harness.features().mode.is_some() {
             let mode = a.mode(&self.opts);
             text.push_str("; permissions: ");
             text.push_str(mode);

@@ -59,6 +59,18 @@ pub(crate) const FEATURES: Features = Features {
     jobs: false,
     suggestions: true,
     side_chat: Some(&crate::harness::SideChat { prepare: btw }),
+    records_requests: true,
+    idle_compaction: false,
+    plan_marker: None,
+    mode: None,
+    bare_model: false,
+    prompt_attested: true,
+    stop_ends_start: false,
+    trust_blocks_start: false,
+    lost_session: None,
+    mcp_news: crate::harness::McpNews::Own,
+    move_lines_asks: false,
+    always_allow: true,
 };
 
 /// The name a request's `model` field carries: a kept model without its

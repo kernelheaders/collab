@@ -928,7 +928,7 @@ impl Agent {
             return Ok(());
         }
         let mut model = self.model.as_deref().or(default);
-        if to == Kind::Antigravity {
+        if to.features().bare_model {
             model = model.and_then(|m| m.strip_prefix(to.features().prefix));
         }
         running(&mut self.proc)?.set_model(model)
@@ -991,7 +991,7 @@ impl Agent {
 
     pub fn interrupt(&mut self) -> io::Result<()> {
         self.compact_due = false;
-        if self.harness == Kind::Antigravity && self.joining.take().is_some() {
+        if self.harness.features().stop_ends_start && self.joining.take().is_some() {
             // The first wake still waits for the MCP server. Do not let a
             // late join send it after /stop closed this startup.
             running(&mut self.proc)?.kill();
@@ -1011,13 +1011,13 @@ impl Agent {
     /// only the rest, or the one collab was started with.
     pub(crate) fn mode<'a>(&self, opts: &'a Options) -> &'a str {
         let mode = if self.planning { "plan" } else { base_mode(opts) };
-        if self.harness == Kind::Antigravity { crate::harness::antigravity::mode(mode) } else { mode }
+        self.harness.features().mode.map_or(mode, |named| named(mode))
     }
 
     /// A successful Antigravity MCP call keeps its plan marker. ACP tool
     /// reports do not decide whether it entered plan mode.
     pub(crate) fn remember_antigravity_plan(&mut self, paths: &Paths) -> bool {
-        if self.harness == Kind::Antigravity && !self.planning && crate::platform::paths::planning_file(&paths.data, &self.name).is_file() {
+        if self.harness.features().plan_marker.is_some() && !self.planning && crate::platform::paths::planning_file(&paths.data, &self.name).is_file() {
             self.planning = true;
             return true;
         }
@@ -1197,7 +1197,7 @@ impl Agent {
             self.cost_before += self.cost_now;
             self.cost_now = 0.0;
         }
-        if self.harness == Kind::Antigravity && self.planning {
+        if self.harness.features().plan_marker.is_some() && self.planning {
             let file = crate::platform::paths::planning_file(&paths.data, &self.name);
             // A restart between removing the marker and recording approval
             // finds the plan still waiting. Restore its hook protection.
@@ -1215,7 +1215,7 @@ impl Agent {
         }
         let place = self.place(paths, &opts.human);
         let started = self.harness.start(&self.launch(paths, opts, &place, self.rewind_at.as_deref()), ix, tx)?;
-        if self.harness == Kind::Antigravity {
+        if self.harness.features().trust_blocks_start {
             self.project_blocked = None;
         }
         self.rewind_at = None;
@@ -1292,8 +1292,7 @@ impl Agent {
             )),
             (None, None) => Some(NEWCOMER.to_owned()),
         };
-        if self.harness == Kind::Antigravity && self.session.is_some() {
-            let plan = crate::harness::antigravity::PLAN_NOTE;
+        if let (Some(plan), Some(_)) = (self.harness.features().plan_marker, &self.session) {
             return Some(note.map_or_else(|| plan.to_owned(), |note| format!("{note}\n\n{plan}")));
         }
         note

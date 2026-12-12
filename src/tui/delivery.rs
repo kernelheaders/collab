@@ -656,7 +656,7 @@ impl App {
             let a = &mut self.agents[i];
             add_requests(a, &session, new);
             (a.last_compact, a.last, a.last_at) = (last.compact, last.tokens, last.at);
-            if a.harness == harness::Kind::OpenAi {
+            if a.harness.features().records_requests {
                 kept_prompt(a, &self.hub, &session);
             }
         }
@@ -1130,8 +1130,7 @@ impl App {
             return;
         }
         if let Some((provider, reason)) = next {
-            let outcome =
-                if provider == crate::harness::Kind::Antigravity { "did not start Antigravity" } else { "started without Claude Code project settings" };
+            let outcome = if provider.features().trust_blocks_start { "did not start Antigravity" } else { "started without Claude Code project settings" };
             let name = &member.name;
             let note = format!("@{name} {outcome}: {reason}. Restart collab to review repository trust.");
             self.info(note);

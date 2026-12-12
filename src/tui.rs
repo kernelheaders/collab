@@ -421,7 +421,7 @@ impl Usage {
 /// compacts.
 fn requested(a: &Agent, route: harness::provider::Route) -> Option<Usage> {
     let [input, cached, output, reasoning] = a.last;
-    if a.harness != harness::Kind::OpenAi || a.window == 0 || a.context == 0 || input == 0 || a.last_compact {
+    if !a.harness.features().records_requests || a.window == 0 || a.context == 0 || input == 0 || a.last_compact {
         return None;
     }
     let share = |n: u64| (n as f64 * 1000.0 / a.window as f64).round() / 10.0;

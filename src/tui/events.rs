@@ -417,7 +417,7 @@ impl App {
                 // come named as Claude Code's)
                 if tool == "mcp__collab__plan_mode"
                     && self.agents[i].harness.features().plan_mode_tool
-                    && self.agents[i].harness != harness::Kind::Antigravity
+                    && self.agents[i].harness.features().plan_marker.is_none()
                     && !self.agents[i].planning
                 {
                     self.agents[i].plan_call = Some(id.clone());
@@ -565,7 +565,7 @@ impl App {
             // member's mode answers it as it answers an Edit, a card only in
             // default; collab keeps the answer for that call
             AgentEvent::Ask { request_id, tool, input, suggestions }
-                if tool == "mcp__collab__move_lines" && self.agents[i].harness == harness::Kind::Claude && self.move_mode(i, &request_id) != "default" =>
+                if tool == "mcp__collab__move_lines" && self.agents[i].harness.features().move_lines_asks && self.move_mode(i, &request_id) != "default" =>
             {
                 let mode = self.move_mode(i, &request_id);
                 let a = &mut self.agents[i];
@@ -594,7 +594,8 @@ impl App {
                         (request_id, tool, input, Value::Null, false, None, Some(text))
                     }
                     AgentEvent::GroupCommandAsk { request_id, tool, input } => {
-                        (request_id, tool, input, Value::Null, self.agents[i].harness == harness::Kind::Antigravity, None, None)
+                        // only the ACP harness asks so (harness::acp::updates)
+                        (request_id, tool, input, Value::Null, true, None, None)
                     }
                     // where the call goes, as pinned for it: not read again from the settings
                     AgentEvent::McpAsk { request_id, tool, input, server, target, name: mcp_name, warning } => {
@@ -701,7 +702,7 @@ impl App {
                 let a = &mut self.agents[i];
                 a.context = tokens;
                 // a reply that only read the cache keeps it as long again
-                let ttl = if a.harness == harness::Kind::OpenAi { ttl } else { ttl.or(a.cache.map(|c| c.1)) };
+                let ttl = if a.harness.features().records_requests { ttl } else { ttl.or(a.cache.map(|c| c.1)) };
                 a.cache = ttl.map(|ttl| (Instant::now(), ttl));
                 // an OpenAI member's request is kept before its context
                 // comes: its session's count goes on in the turn too
@@ -764,7 +765,7 @@ impl App {
                 // or tool list, which only a compaction brings it; not an
                 // Antigravity one: its /compact does not attest the prompt
                 // it took, and each turn would compact again
-                let stale = self.agents[i].prompt_stale && self.agents[i].harness != harness::Kind::Antigravity;
+                let stale = self.agents[i].prompt_stale && self.agents[i].harness.features().prompt_attested;
                 if !is_error
                     && !self.waiting
                     && !self.paused
@@ -781,7 +782,7 @@ impl App {
                 // shortly before, a big one is compacted while it is warm;
                 // a 5m cache has no time for it
                 if let (false, Some((at, ttl)), Some(tx)) = (is_error, self.agents[i].cache, self.tx.clone())
-                    && self.agents[i].harness != harness::Kind::OpenAi
+                    && self.agents[i].harness.features().idle_compaction
                     && ttl > IDLE_MARGIN * 2
                     && self.agents[i].context >= IDLE_COMPACT_AT
                 {
@@ -909,13 +910,13 @@ impl App {
                 // With no count of it (Claude Code's own), unknown until
                 // that reply: the old size would compact it again
                 self.agents[i].context = after;
-                if self.agents[i].harness == harness::Kind::OpenAi {
+                if self.agents[i].harness.features().records_requests {
                     // The compacted conversation does not reuse the old prefix.
                     self.agents[i].cache = None;
                 }
                 // Antigravity's slash command does not attest that it took
                 // the current collab prompt or tool list.
-                if self.agents[i].harness != harness::Kind::Antigravity {
+                if self.agents[i].harness.features().prompt_attested {
                     self.agents[i].prompt_taken(&self.paths);
                 }
                 // the board it read may be gone from its context: whole again
@@ -1013,7 +1014,7 @@ impl App {
                     }
                     self.agents[i].session = Some(id);
                 }
-                if self.agents[i].harness == harness::Kind::Antigravity {
+                if self.agents[i].harness.features().mcp_news == harness::McpNews::OnSession {
                     self.forwarded_notes(i);
                 }
                 // a OpenAI start reads the plan's list first
@@ -1033,7 +1034,7 @@ impl App {
                 self.agents[i].paid_changed();
                 self.tell_pays();
                 self.its_model(i);
-                if self.agents[i].harness == harness::Kind::Claude {
+                if self.agents[i].harness.features().mcp_news == harness::McpNews::OnInit {
                     self.forwarded_news(i);
                 }
             }
@@ -1108,8 +1109,8 @@ impl App {
             // another reason (a typo in env/<name>) keeps it
             AgentEvent::Exited
                 if self.agents[i].resuming
-                    && self.agents[i].harness == harness::Kind::Claude
-                    && std::fs::read_to_string(self.paths.data.join(format!("{name}.stderr"))).is_ok_and(|e| e.contains("No conversation found")) =>
+                    && let Some(lost) = self.agents[i].harness.features().lost_session
+                    && std::fs::read_to_string(self.paths.data.join(format!("{name}.stderr"))).is_ok_and(|e| e.contains(lost)) =>
             {
                 let a = &mut self.agents[i];
                 a.on_exit();
@@ -1142,7 +1143,7 @@ impl App {
                 // for what waits for it; the message a start was for waits
                 // with the rest
                 let a = &mut self.agents[i];
-                let ran = !launch_failed && !(a.stopped && a.harness == harness::Kind::Antigravity) && !a.resuming && a.joining.is_none();
+                let ran = !launch_failed && !(a.stopped && a.harness.features().stop_ends_start) && !a.resuming && a.joining.is_none();
                 a.resuming = false;
                 if let Some(text) = a.first.take().filter(|_| !report) {
                     a.queue.insert(0, (0, text));

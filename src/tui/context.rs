@@ -47,7 +47,7 @@ pub(super) fn context_words(a: &Agent) -> String {
 /// Whether an OpenAI member's context is unknown because it compacted: its
 /// size comes with its next request.
 pub(super) fn compacted(a: &Agent) -> bool {
-    a.harness == harness::Kind::OpenAi && a.context == 0 && a.last_compact
+    a.harness.features().records_requests && a.context == 0 && a.last_compact
 }
 
 /// A member's tokens of its window, "97K of 200K"; "? of 200K" from a
@@ -75,9 +75,9 @@ pub(super) fn context_wait(a: &Agent, saved: bool) -> Option<String> {
     }
     match a.status {
         // An OpenAI member's context belongs to its session and survives a restart.
-        Status::NotStarted | Status::Exited if a.harness != harness::Kind::OpenAi => Some(format!("@{} is not running: it has no context", a.name)),
+        Status::NotStarted | Status::Exited if !a.harness.features().records_requests => Some(format!("@{} is not running: it has no context", a.name)),
         _ if saved => None,
-        _ if a.harness == harness::Kind::OpenAi => Some(unmeasured(a)),
+        _ if a.harness.features().records_requests => Some(unmeasured(a)),
         _ if a.window > 0 => Some(format!("{} tokens; its table by category comes once @{}'s turn ends", of_window(a), a.name)),
         _ => Some(format!("its table by category comes once @{}'s turn ends", a.name)),
     }

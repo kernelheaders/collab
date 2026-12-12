@@ -352,6 +352,18 @@ pub(super) const FEATURES: super::Features = super::Features {
     jobs: true,
     suggestions: true,
     side_chat: Some(&super::SideChat { prepare: btw }),
+    records_requests: false,
+    idle_compaction: true,
+    plan_marker: None,
+    mode: None,
+    bare_model: false,
+    prompt_attested: true,
+    stop_ends_start: false,
+    trust_blocks_start: false,
+    lost_session: Some("No conversation found"),
+    mcp_news: super::McpNews::OnInit,
+    move_lines_asks: true,
+    always_allow: true,
 };
 
 pub fn btw_result(out: &[u8]) -> Option<Value> {
