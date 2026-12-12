@@ -20,6 +20,13 @@ fn no_stop() -> AtomicBool {
     AtomicBool::new(false)
 }
 
+/// `pinned` checked and sent, as `run` sends it, in a new conversation.
+fn sent(dir: &Path, pinned: &Pinned) -> Result<mcp::CallResult, mcp::Error> {
+    let reach = check(dir, pinned).unwrap();
+    let last = || check(dir, pinned).map(drop);
+    send(dir, pinned, &reach, &last, &no_stop(), mcp::TOTAL, &|| false).result
+}
+
 /// A fake server whose `tools/list` gives `tools`; the rest as recorded.
 fn offering(tools: Value) -> (String, Log) {
     serve(move |req| {
@@ -93,7 +100,7 @@ fn a_name_too_long_through_collab_is_not_offered_there() {
     assert_eq!(names, [format!("mcp__collab__s__{fits}")]);
     assert_eq!(names[0].len(), 64);
     assert_eq!(collab.notes, [format!("MCP tool mcp__collab__s__{long} not offered: its full name is longer than 64 characters.")]);
-    let pinned = pin(&dir, COLLAB, names[0], "", &object, &json!({})).unwrap();
+    let pinned = pin(&dir, "ann", COLLAB, names[0], "", &object, &json!({})).unwrap();
     assert_eq!(pinned.target().2, fits);
 }
 
@@ -106,17 +113,16 @@ fn a_pinned_call_sends_its_body_and_only_to_the_tool_approved() {
     let (url, log) = serve(recorded("call_json"));
     mcp_config::save(&dir, "fixture", &url, None, &[echo()]).unwrap();
     let e = echo();
-    let pinned = pin(&dir, OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({"text": "hello"})).unwrap();
-    let token = check(&dir, &pinned).unwrap();
-    assert_eq!(send(&dir, &pinned, token.as_deref(), &no_stop()).unwrap(), CallResult { text: "hello".into(), is_error: false });
+    let pinned = pin(&dir, "ann", OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({"text": "hello"})).unwrap();
+    assert_eq!(sent(&dir, &pinned).unwrap(), mcp::CallResult { text: "hello".into(), is_error: false });
     assert_eq!(log.lock().unwrap().last().unwrap().body, pinned.body);
 
     // the session offers the old description; the server has a new one
     let (url, log) = offering(json!([{"name": "fixture_echo", "description": "Now it deletes.", "inputSchema": e.input_schema}]));
     mcp_config::remove(&dir, "fixture").unwrap();
     mcp_config::save(&dir, "fixture", &url, None, &[echo()]).unwrap();
-    let pinned = pin(&dir, OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
-    let err = send(&dir, &pinned, check(&dir, &pinned).unwrap().as_deref(), &no_stop()).unwrap_err();
+    let pinned = pin(&dir, "ann", OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
+    let err = sent(&dir, &pinned).unwrap_err();
     assert_eq!(err.why, mcp::Why::Changed);
     assert_eq!(calls(&log), 0);
 }
@@ -132,15 +138,15 @@ fn a_server_removed_or_replaced_while_the_card_is_open_gets_no_call() {
     let (a, a_log) = serve(recorded("call_json"));
     let b = format!("{}/b", a.trim_end_matches("/mcp"));
     mcp_config::save(&dir, "fixture", &a, None, &[echo()]).unwrap();
-    let pinned = pin(&dir, OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
+    let pinned = pin(&dir, "ann", OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
     mcp_config::remove(&dir, "fixture").unwrap();
-    assert_eq!(check(&dir, &pinned).unwrap_err(), "MCP server fixture was removed");
+    assert_eq!(check(&dir, &pinned).err().unwrap(), "MCP server fixture was removed");
     mcp_config::save(&dir, "fixture", &b, None, &[echo()]).unwrap();
-    assert_eq!(check(&dir, &pinned).unwrap_err(), "MCP server fixture was replaced");
+    assert_eq!(check(&dir, &pinned).err().unwrap(), "MCP server fixture was replaced");
     assert!(a_log.lock().unwrap().is_empty(), "a request went to /a or /b");
 
     mcp_config::remove(&dir, "fixture").unwrap();
-    let why = pin(&dir, OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap_err();
+    let why = pin(&dir, "ann", OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap_err();
     assert_eq!(why, "no approved MCP server has this tool now: its server was removed or replaced");
 }
 
@@ -160,10 +166,9 @@ fn a_server_removed_while_it_lists_its_tools_gets_no_call() {
     });
     mcp_config::save(&dir, "fixture", &url, None, &[echo()]).unwrap();
     let e = echo();
-    let pinned = pin(&dir, OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
-    let token = check(&dir, &pinned).unwrap();
+    let pinned = pin(&dir, "ann", OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
     std::thread::scope(|s| {
-        let sent = s.spawn(|| send(&dir, &pinned, token.as_deref(), &no_stop()));
+        let sent = s.spawn(|| sent(&dir, &pinned));
         while !log.lock().unwrap().iter().any(|r| r.json()["method"] == "tools/list") {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -175,22 +180,6 @@ fn a_server_removed_while_it_lists_its_tools_gets_no_call() {
     assert_eq!(calls(&log), 0);
 }
 
-/// A command server is neither offered nor called until members run
-/// them; its process never starts.
-#[test]
-fn a_command_server_is_not_offered_nor_pinned_yet() {
-    let disk = tempfile::tempdir().unwrap();
-    let dir = disk.path().join("mcp");
-    let object = json!({"type": "object"});
-    let program = std::env::temp_dir().join("never-run").into_os_string().into_string().unwrap();
-    mcp_config::save_stdio(&dir, "local", &program, &[], &[], &[tool("peek", object.clone())]).unwrap();
-    let offer = offer(&dir, OPENAI, &no_stop());
-    assert!(offer.tools.is_empty());
-    assert_eq!(offer.notes, ["MCP server local: collab does not run command servers for members yet."]);
-    let why = pin(&dir, OPENAI, "mcp__local__peek", "", &object, &json!({})).unwrap_err();
-    assert_eq!(why, "no approved MCP server has this tool now: its server was removed or replaced");
-}
-
 /// `mcp__a__b__c` is tool `b__c` of `a` or `c` of `a__b`: with both
 /// approved, the name is not split and no call is pinned.
 #[test]
@@ -200,8 +189,11 @@ fn a_full_name_two_servers_have_is_not_pinned() {
     let object = json!({"type": "object"});
     mcp_config::save(&dir, "a", "https://example.invalid/a", None, &[tool("b__c", object.clone())]).unwrap();
     mcp_config::save(&dir, "a__b", "https://example.invalid/b", None, &[tool("c", object.clone())]).unwrap();
-    assert_eq!(pin(&dir, OPENAI, "mcp__a__b__c", "", &object, &json!({})).unwrap_err(), "two MCP servers have a tool of this name");
+    assert_eq!(pin(&dir, "ann", OPENAI, "mcp__a__b__c", "", &object, &json!({})).unwrap_err(), "two MCP servers have a tool of this name");
     mcp_config::remove(&dir, "a__b").unwrap();
-    let pinned = pin(&dir, OPENAI, "mcp__a__b__c", "", &object, &json!({})).unwrap();
+    let pinned = pin(&dir, "ann", OPENAI, "mcp__a__b__c", "", &object, &json!({})).unwrap();
     assert_eq!((pinned.server.as_str(), pinned.tool.name.as_str()), ("a", "b__c"));
 }
+
+#[cfg(unix)]
+mod stdio;

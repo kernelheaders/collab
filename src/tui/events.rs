@@ -576,15 +576,18 @@ impl App {
                     }
                     // where the call goes, as pinned for it: not read again from the settings
                     AgentEvent::McpAsk { request_id, tool, input, server, address, name } => {
-                        let endpoint = match harness::http::split(&address) {
+                        let target = match harness::http::split(&address) {
                             Ok((tls, authority, host, port, path)) => {
                                 let scheme = if tls { "https" } else { "http" };
                                 let host = if authority.starts_with('[') { format!("[{host}]") } else { host.to_owned() };
-                                format!("{scheme}://{host}:{port}{path}")
+                                let endpoint = format!("{scheme}://{host}:{port}{path}");
+                                format!("Send to MCP server {server} at {}, tool {name}", endpoint.escape_debug())
                             }
-                            Err(_) => address,
+                            // a local server's program and arguments, each
+                            // quoted with every character visible already
+                            Err(_) if address.starts_with('"') => format!("Send to MCP server {server}, command {address}, tool {name}"),
+                            Err(_) => format!("Send to MCP server {server} at {}, tool {name}", address.escape_debug()),
                         };
-                        let target = format!("Send to MCP server {server} at {}, tool {name}", endpoint.escape_debug());
                         (request_id, tool, input, Value::Null, false, Some(secrets::mask(&target)))
                     }
                     _ => unreachable!(),

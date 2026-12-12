@@ -132,11 +132,12 @@ fn a_server_that_reads_no_stdin_ends_the_write_in_bounded_time() {
     let (base, seen) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let args = script("sleep 30", seen.path());
     let stop = AtomicBool::new(false);
-    let mut process = Process::start(&launch(&args, &[], base.path()), &stop, Duration::from_millis(500), Duration::from_secs(20)).unwrap();
+    let limits = Limits { stop: &stop, idle: Duration::from_millis(500), until: Instant::now() + Duration::from_secs(20) };
+    let mut process = Process::start(&launch(&args, &[], base.path()), &limits).unwrap();
     // more than a pipe holds
     let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"x","params":"{}"}}"#, "a".repeat(1 << 20));
     let started = Instant::now();
-    assert_eq!(process.exchange(body.as_bytes()), Err(Why::Idle));
+    assert_eq!(process.exchange(body.as_bytes(), &limits), Err(Why::Idle));
     drop(process);
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(gone(seen.path(), "pid"));
@@ -148,14 +149,15 @@ fn stop_ends_a_blocked_write_and_a_wait_at_once() {
     let args = script("sleep 30", seen.path());
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
-        let mut process = Process::start(&launch(&args, &[], base.path()), &stop, Duration::from_secs(60), Duration::from_secs(60)).unwrap();
+        let limits = Limits { stop: &stop, idle: Duration::from_secs(60), until: Instant::now() + Duration::from_secs(60) };
+        let mut process = Process::start(&launch(&args, &[], base.path()), &limits).unwrap();
         s.spawn(|| {
             std::thread::sleep(Duration::from_millis(200));
             stop.store(true, Ordering::Relaxed);
         });
         let started = Instant::now();
         let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"x","params":"{}"}}"#, "a".repeat(1 << 20));
-        assert_eq!(process.exchange(body.as_bytes()), Err(Why::Stopped));
+        assert_eq!(process.exchange(body.as_bytes(), &limits), Err(Why::Stopped));
         drop(process);
         assert!(started.elapsed() < Duration::from_secs(3));
     });

@@ -17,8 +17,10 @@
 //! provider: a server's name, address and token come in, its tools or a
 //! call's result go out.
 //!
-//! Each `discover` and `call` is a session of its own: `initialize`,
-//! `notifications/initialized`, then the one request. No redirect is
+//! Each `discover`, and each call to a remote server, is a session of
+//! its own: `initialize`, `notifications/initialized`, then the one
+//! request. A local server's calls go to a process kept for the member
+//! (`procs`): one handshake, each request a new id. No redirect is
 //! followed, and nothing the server sends reaches an error but its
 //! status and, cleaned and cut, a JSON-RPC error's message.
 
@@ -51,7 +53,7 @@ const EVENTS_MAX: usize = 1000;
 /// The longest a server may send nothing.
 const IDLE: Duration = Duration::from_secs(60);
 /// The longest a `discover` or a `call` may take in all.
-const TOTAL: Duration = Duration::from_secs(300);
+pub(crate) const TOTAL: Duration = Duration::from_secs(300);
 /// The first `tools/list` request's id, after `initialize`'s 1.
 const LIST_ID: u64 = 2;
 /// A call's id, as the recorded exchanges have it. The `tools/list`
@@ -214,8 +216,9 @@ pub fn discover_stdio(server: &str, launch: &stdio::Launch, stop: &AtomicBool) -
 
 pub(crate) fn discover_stdio_within(server: &str, launch: &stdio::Launch, stop: &AtomicBool, idle: Duration, total: Duration) -> Result<Discovery, Error> {
     let fail = |why| Error { server: server.to_owned(), why };
-    let mut process = stdio::Process::start(launch, stop, idle, total).map_err(fail)?;
-    let tools = list(&mut |body| process.exchange(body), LIST_ID).map_err(fail)?;
+    let limits = stdio::Limits { stop, idle, until: Instant::now() + total };
+    let mut process = stdio::Process::start(launch, &limits).map_err(fail)?;
+    let tools = list(&mut |body| process.exchange(body, &limits), LIST_ID).map_err(fail)?;
     Ok(check_tools(server, tools))
 }
 
@@ -255,6 +258,45 @@ pub(crate) fn call_within(
     call_on(&mut |b| http.exchange(b), server, tool, body, last).map_err(fail)
 }
 
+/// Where a call goes.
+pub enum Target<'a> {
+    Http {
+        url: &'a str,
+        token: Option<&'a str>,
+    },
+    /// A local server, in the process kept for `member`'s calls to this
+    /// registration. `earlier` tells whether the member's conversation
+    /// called the server before: asked only when a process starts.
+    Command {
+        launch: stdio::Launch<'a>,
+        member: &'a str,
+        registration: &'a str,
+        earlier: &'a dyn Fn() -> bool,
+    },
+}
+
+/// A call's result, and whether a server's process started again for it
+/// after the conversation called it before: what it kept is gone.
+pub struct Called {
+    pub result: Result<CallResult, Error>,
+    pub restarted: bool,
+}
+
+/// `call_within` to `target`. A local server's call takes the process
+/// kept for it, one call at a time, and lists the tools on it first.
+#[allow(clippy::too_many_arguments)]
+pub fn call_to(server: &str, target: &Target, tool: &Tool, body: &[u8], last: &Last, stop: &AtomicBool, total: Duration) -> Called {
+    match target {
+        Target::Http { url, token } => Called { result: call_within(server, url, *token, tool, body, last, stop, total), restarted: false },
+        Target::Command { launch, member, registration, earlier } => {
+            let limits = stdio::Limits { stop, idle: IDLE, until: Instant::now() + total };
+            let key = procs::Key { dir: launch.base.to_owned(), member: (*member).to_owned(), registration: (*registration).to_owned() };
+            let (result, restarted) = procs::call(key, launch, server, tool, body, last, &limits, *earlier);
+            Called { result: result.map_err(|why| Error { server: server.to_owned(), why }), restarted }
+        }
+    }
+}
+
 /// A transport: sends a JSON-RPC message, and gives back the answer to
 /// it, or none for a notification.
 type Transport<'a> = dyn FnMut(&[u8]) -> Result<Option<Value>, Why> + 'a;
@@ -279,9 +321,17 @@ fn handshake(send: &mut Transport) -> Result<(), Why> {
 /// request's id `first`.
 fn list(send: &mut Transport, first: u64) -> Result<Vec<Value>, Why> {
     handshake(send)?;
+    let mut next = first;
+    pages(send, &mut next)
+}
+
+/// `list` on a session begun already, each request's id from `next`.
+fn pages(send: &mut Transport, next: &mut u64) -> Result<Vec<Value>, Why> {
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
-    for id in first..first + PAGES_MAX as u64 {
+    for _ in 0..PAGES_MAX {
+        let id = *next;
+        *next += 1;
         let mut req = json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"});
         if let Some(c) = &cursor {
             req["params"] = json!({"cursor": c});
@@ -306,7 +356,11 @@ fn call_on(send: &mut Transport, server: &str, tool: &Tool, body: &[u8], last: &
         return Err(Why::Changed);
     }
     last().map_err(Why::Refused)?;
-    let result = answer(send(body)?, CALL_ID)?;
+    Ok(call_result(answer(send(body)?, CALL_ID)?))
+}
+
+/// A `tools/call` result as the model reads it.
+fn call_result(result: Value) -> CallResult {
     let mut text = String::new();
     for item in result.get("content").and_then(Value::as_array).into_iter().flatten() {
         if !text.is_empty() {
@@ -317,7 +371,7 @@ fn call_on(send: &mut Transport, server: &str, tool: &Tool, body: &[u8], last: &
             (kind, _) => text.push_str(&format!("[{} content omitted]", clean(kind.unwrap_or("unknown"), 32))),
         }
     }
-    Ok(CallResult { text: cut_result(&clean_text(&text)), is_error: result.get("isError").and_then(Value::as_bool).unwrap_or(false) })
+    CallResult { text: cut_result(&clean_text(&text)), is_error: result.get("isError").and_then(Value::as_bool).unwrap_or(false) }
 }
 
 /// The result of the answer to request `id`, or its error.
@@ -551,6 +605,7 @@ impl<'a> Http<'a> {
     }
 }
 
+pub(crate) mod procs;
 pub mod stdio;
 
 #[cfg(test)]

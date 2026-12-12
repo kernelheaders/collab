@@ -3518,6 +3518,27 @@ fn always_allowed_is_the_group_s_and_not_asked_again() {
     assert_eq!(agents::allow_rules(&serde_json::Value::Null), Vec::<String>::new());
 }
 
+/// A local server's card shows its program and each argument as pinned,
+/// quoted, not escaped a second time.
+#[test]
+fn an_mcp_card_of_a_local_server_shows_its_command_as_pinned() {
+    let mut app = App::offline(&["alice"]);
+    let command = crate::mcp::stdio::shown("/opt/bin/server", &["a b".into(), "x\u{200b}".into()]);
+    app.agent_event(
+        0,
+        AgentEvent::McpAsk {
+            request_id: "c1".into(),
+            tool: "mcp__local__peek".into(),
+            input: serde_json::json!({}),
+            server: "local".into(),
+            address: command,
+            name: "peek".into(),
+        },
+    );
+    let card = &app.entries[*app.asks.front().unwrap()];
+    assert_eq!(card.detail, "mcp__local__peek\n\nSend to MCP server local, command \"/opt/bin/server\" \"a b\" \"x\\u{200b}\", tool peek\nArguments: {}");
+}
+
 /// An MCP call's card names where it goes as the member pinned it, and
 /// the arguments sent; it has no lasting choice.
 #[test]

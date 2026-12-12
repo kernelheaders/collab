@@ -25,6 +25,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,7 +64,7 @@ pub const COMMAND_MAX: usize = 8 << 10;
 /// How long a closed stdin has to end the process before it is killed.
 const CLOSE: Duration = Duration::from_millis(300);
 /// How often a wait looks at /stop.
-const POLL: Duration = Duration::from_millis(20);
+pub(super) const POLL: Duration = Duration::from_millis(20);
 /// The most lines read and not yet taken: the reader waits for the rest,
 /// so a fast server holds `LINES` times `BODY_MAX` bytes at most.
 const LINES: usize = 4;
@@ -105,7 +106,7 @@ pub fn resolve(command: &str, path: Option<&OsStr>) -> Result<String, String> {
 }
 
 /// Whether `path` is a file this user may run.
-fn runnable(path: &Path) -> bool {
+pub fn runnable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
     #[cfg(unix)]
     {
@@ -125,23 +126,75 @@ fn shellless(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A running server.
-pub(crate) struct Process<'a> {
-    child: Child,
+/// `s` in quotes with every byte visible: escapes, as `escape_debug`
+/// has them, and each space but U+0020 as `\u{..}`.
+pub fn quoted(s: &str) -> String {
+    let mut out = String::from('"');
+    for c in s.chars() {
+        if c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t' | '\r') {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.extend(c.escape_debug());
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A command as the person approved it and a call's card shows it: the
+/// program and each argument `quoted`, one space apart.
+pub fn shown(program: &str, args: &[String]) -> String {
+    let mut out = quoted(program);
+    for arg in args {
+        out.push(' ');
+        out.push_str(&quoted(arg));
+    }
+    out
+}
+
+/// How long one piece of work on a server may wait: until /stop, the
+/// server sending nothing for `idle`, or `until`.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits<'a> {
+    pub stop: &'a AtomicBool,
+    pub idle: Duration,
+    pub until: Instant,
+}
+
+/// Ends a server's process from any thread, at once, while a call on it
+/// waits: the call then reads that the process ended. The child is taken
+/// out as it ends, so its pid is never signalled after it is reaped.
+#[derive(Clone)]
+pub(crate) struct Killer(Arc<Mutex<Option<Child>>>);
+
+impl Killer {
+    pub(crate) fn kill(&self) {
+        let child = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut child) = child {
+            end(&mut child);
+        }
+    }
+
+    /// Whether the process has ended, or was ended.
+    fn ended(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_none_or(|c| !matches!(c.try_wait(), Ok(None)))
+    }
+}
+
+/// A running server. It outlives a call: each piece of work brings its
+/// own `Limits`.
+pub(crate) struct Process {
+    child: Killer,
     /// To the writer: each message, then none to close stdin.
     jobs: Option<Sender<Vec<u8>>>,
     written: Receiver<io::Result<()>>,
     lines: Receiver<Result<Vec<u8>, Why>>,
     _dir: tempfile::TempDir,
-    stop: &'a AtomicBool,
-    idle: Duration,
-    until: Instant,
 }
 
-impl<'a> Process<'a> {
-    pub(crate) fn start(launch: &Launch, stop: &'a AtomicBool, idle: Duration, total: Duration) -> Result<Self, Why> {
-        let until = Instant::now() + total;
-        live(stop, until)?;
+impl Process {
+    pub(crate) fn start(launch: &Launch, limits: &Limits) -> Result<Self, Why> {
+        live(limits)?;
         let dir = tempfile::Builder::new().prefix(".run-").tempdir_in(launch.base).map_err(|e| Why::Start(e.kind()))?;
         let mut cmd = Command::new(launch.program);
         cmd.args(launch.args).current_dir(dir.path()).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if launch.stderr {
@@ -175,25 +228,34 @@ impl<'a> Process<'a> {
         });
         let (line, lines) = mpsc::sync_channel(LINES);
         thread::spawn(move || read_lines(BufReader::new(stdout), &line));
-        Ok(Self { child, jobs: Some(jobs), written, lines, _dir: dir, stop, idle, until })
+        Ok(Self { child: Killer(Arc::new(Mutex::new(Some(child)))), jobs: Some(jobs), written, lines, _dir: dir })
+    }
+
+    pub(crate) fn killer(&self) -> Killer {
+        self.child.clone()
     }
 
     /// Sends `body`, and reads the answer to its id, or none for a
     /// notification. Answers to other ids and notifications are dropped,
     /// `EVENTS_MAX` at most; the server's requests get "method not found".
-    pub(crate) fn exchange(&mut self, body: &[u8]) -> Result<Option<Value>, Why> {
+    pub(crate) fn exchange(&mut self, body: &[u8], limits: &Limits) -> Result<Option<Value>, Why> {
         let id = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("id").cloned());
-        self.write(body)?;
+        self.write(body, limits)?;
         let Some(id) = id else { return Ok(None) };
+        self.answer_to(&id, limits).map(Some)
+    }
+
+    /// The answer to request `id`, sent already, as `exchange` reads it.
+    pub(crate) fn answer_to(&mut self, id: &Value, limits: &Limits) -> Result<Value, Why> {
         for _ in 0..=EVENTS_MAX {
-            let line = self.wait(|p| &p.lines)??;
+            let line = self.wait(|p| &p.lines, limits)??;
             let message: Value = serde_json::from_slice(&line).map_err(|_| Why::Protocol("a line of the server's output is not JSON"))?;
             match (message.get("method"), message.get("id")) {
                 (Some(_), Some(theirs)) => {
                     let refusal = json!({"jsonrpc": "2.0", "id": theirs, "error": {"code": -32601, "message": "collab takes no request from a server"}});
-                    self.write(refusal.to_string().as_bytes())?;
+                    self.write(refusal.to_string().as_bytes(), limits)?;
                 }
-                (None, Some(theirs)) if *theirs == id => return Ok(Some(message)),
+                (None, Some(theirs)) if theirs == id => return Ok(message),
                 // a notification, or the answer to another request
                 _ => {}
             }
@@ -201,28 +263,28 @@ impl<'a> Process<'a> {
         Err(Why::TooLong)
     }
 
-    fn write(&mut self, body: &[u8]) -> Result<(), Why> {
+    fn write(&mut self, body: &[u8], limits: &Limits) -> Result<(), Why> {
         let mut line = Vec::with_capacity(body.len() + 1);
         line.extend_from_slice(body);
         line.push(b'\n');
-        live(self.stop, self.until)?;
+        live(limits)?;
         let sent = self.jobs.as_ref().is_some_and(|jobs| jobs.send(line).is_ok());
         if !sent {
             return Err(Why::Protocol("the server's process ended"));
         }
-        self.wait(|p| &p.written)?.map_err(|e| Why::Io(e.kind()))
+        self.wait(|p| &p.written, limits)?.map_err(|e| Why::Io(e.kind()))
     }
 
     /// The next item of `rx`, waiting until the idle or total limit or /stop.
-    fn wait<T>(&self, rx: impl Fn(&Self) -> &Receiver<T>) -> Result<T, Why> {
-        let idle = Instant::now() + self.idle;
+    fn wait<T>(&self, rx: impl Fn(&Self) -> &Receiver<T>, limits: &Limits) -> Result<T, Why> {
+        let idle = Instant::now() + limits.idle;
         loop {
-            live(self.stop, self.until)?;
+            live(limits)?;
             let now = Instant::now();
             if now >= idle {
                 return Err(Why::Idle);
             }
-            match rx(self).recv_timeout(POLL.min(self.until.saturating_duration_since(now)).min(idle - now)) {
+            match rx(self).recv_timeout(POLL.min(limits.until.saturating_duration_since(now)).min(idle - now)) {
                 Ok(item) => return Ok(item),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err(Why::Protocol("the server's process ended")),
@@ -231,25 +293,25 @@ impl<'a> Process<'a> {
     }
 }
 
-impl Drop for Process<'_> {
+impl Drop for Process {
     /// Closes stdin, gives the process `CLOSE` to end, then ends its tree.
     fn drop(&mut self) {
         self.jobs = None;
         let until = Instant::now() + CLOSE;
-        while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+        while Instant::now() < until && !self.child.ended() {
             thread::sleep(POLL);
         }
-        end(&mut self.child);
+        self.child.kill();
     }
 }
 
 /// `Why::Stopped` after /stop, `Why::TooLong` from `until`: then nothing
 /// more starts or is sent.
-fn live(stop: &AtomicBool, until: Instant) -> Result<(), Why> {
-    if stop.load(Ordering::Relaxed) {
+pub(super) fn live(limits: &Limits) -> Result<(), Why> {
+    if limits.stop.load(Ordering::Relaxed) {
         return Err(Why::Stopped);
     }
-    if Instant::now() >= until {
+    if Instant::now() >= limits.until {
         return Err(Why::TooLong);
     }
     Ok(())

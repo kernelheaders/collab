@@ -344,11 +344,18 @@ impl Member<'_> {
         if let Decision::Deny(why) = permit::decide(self.data, self.name, self.dir, mode, &p.name, args) {
             return refused(&why);
         }
-        let pinned =
-            match crate::mcp_tools::pin(dir, crate::mcp_tools::OPENAI, &p.name, spec["description"].as_str().unwrap_or_default(), &spec["parameters"], args) {
-                Ok(pinned) => pinned,
-                Err(why) => return refused(&format!("{why}.")),
-            };
+        let pinned = match crate::mcp_tools::pin(
+            dir,
+            self.name,
+            crate::mcp_tools::OPENAI,
+            &p.name,
+            spec["description"].as_str().unwrap_or_default(),
+            &spec["parameters"],
+            args,
+        ) {
+            Ok(pinned) => pinned,
+            Err(why) => return refused(&format!("{why}.")),
+        };
         let (server, address, name) = pinned.target();
         let card = AgentEvent::McpAsk {
             request_id: p.id.clone(),
@@ -362,11 +369,19 @@ impl Member<'_> {
             return refused(&why);
         }
         let mut kept = false;
-        let (text, is_error) = crate::mcp_tools::run(dir, &p.name, &pinned, self.stop, || {
-            let started = self.store.call_started(&self.session, &p.id, &p.name).map_err(|e| e.to_string());
-            kept = started.is_ok();
-            started
-        });
+        let earlier = || self.store.mcp_called(&self.session, pinned.prefix(&p.name), &p.id);
+        let (text, is_error) = crate::mcp_tools::run(
+            dir,
+            &p.name,
+            &pinned,
+            self.stop,
+            || {
+                let started = self.store.call_started(&self.session, &p.id, &p.name).map_err(|e| e.to_string());
+                kept = started.is_ok();
+                started
+            },
+            &earlier,
+        );
         let out = Output { text, is_error };
         if !kept {
             return out;

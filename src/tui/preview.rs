@@ -268,6 +268,24 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
                 },
             );
         }
+        // the same card for a local server: its program and arguments, each
+        // quoted, a space and an invisible character shown
+        "mcp-ask-local" => {
+            app.agents[1].harness = crate::harness::Kind::OpenAi;
+            app.posted(post(1, "semih", "say", "@alice count the open orders"));
+            let args = ["--path", "/srv/data/team orders.db", "--read-only", "--max-rows", "50", "--allow-root", "/srv/data\u{200b}"].map(String::from);
+            app.agent_event(
+                1,
+                AgentEvent::McpAsk {
+                    request_id: "c1".into(),
+                    tool: "mcp__orders__query".into(),
+                    input: serde_json::json!({ "sql": "SELECT count(*) FROM orders WHERE state = 'open'" }),
+                    server: "orders".into(),
+                    address: crate::mcp::stdio::shown("/opt/tools/stoolap-mcp/node_modules/.bin/stoolap-mcp", &args),
+                    name: "query".into(),
+                },
+            );
+        }
         // nothing said yet
         "welcome" => app.info("collab for /r. Members: @claude, @alice, @bob.".into()),
         "help" => {

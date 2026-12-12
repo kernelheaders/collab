@@ -222,3 +222,35 @@ fn a_400_for_an_mcp_tool_ends_the_turn_and_the_session_goes_on_without_them() {
         assert_eq!(kept.as_deref(), Some(tools.get()));
     }
 }
+
+/// A local server: a refused card and plan mode start no process; the
+/// card shows the program and its arguments; an approved call starts the
+/// process, and the next call goes to the same one.
+#[cfg(unix)]
+#[test]
+fn an_openai_members_calls_to_a_local_server_keep_one_process() {
+    use crate::mcp::fake::{ANSWER, local, peek};
+    const LOCAL: &str = "mcp__local__peek";
+    let f = local("", ANSWER);
+    let store = db();
+    let offered = || specs(&[mcp_spec(LOCAL, &peek())], true, false);
+    let (url, got) = server(vec![Some(calls("c1", LOCAL, serde_json::json!({}))), Some(answer("ok"))]);
+    mcp_turn(&url, &store, "auto", &f.dir, &mut offered(), &AtomicBool::new(false), |_| Some(Some("not now".into())));
+    assert_eq!(output(&got.lock().unwrap()[1], "c1"), format!("{LOCAL} refused: not now"));
+    let (url, _) = server(vec![Some(calls("c2", LOCAL, serde_json::json!({}))), Some(answer("ok"))]);
+    mcp_turn(&url, &store, "plan", &f.dir, &mut offered(), &AtomicBool::new(false), |_| panic!("a card in plan mode"));
+    assert!(f.pids().is_empty(), "a process started for a refused call");
+
+    for (n, call) in [(1, "c3"), (2, "c4")] {
+        let (url, got) = server(vec![Some(calls(call, LOCAL, serde_json::json!({}))), Some(answer("ok"))]);
+        let mut target = String::new();
+        mcp_turn(&url, &store, "auto", &f.dir, &mut offered(), &AtomicBool::new(false), |e| {
+            let AgentEvent::McpAsk { address, .. } = e else { unreachable!() };
+            target.clone_from(address);
+            Some(None)
+        });
+        assert!(target.starts_with(r#""/bin/sh" "-c" "echo $$"#), "{target}");
+        assert_eq!(output(&got.lock().unwrap()[1], call), format!("{}call {n} of {}", mcp_tools::OUTPUT_HEAD, f.pids()[0]));
+    }
+    assert_eq!(f.pids().len(), 1);
+}

@@ -126,6 +126,29 @@ fn a_notice_wakes_only_whom_it_is_for() {
     assert!(hub.lock().agents.iter().all(|s| (s.name == "carol") == (s.mentioned > 0)));
 }
 
+/// A local MCP server's process is kept by the member's name: a rename
+/// ends it, so no process is left with the old name.
+#[cfg(unix)]
+#[test]
+fn a_rename_ends_the_members_mcp_processes() {
+    use crate::mcp::fake::{ANSWER, gone, local};
+    let f = local("", ANSWER);
+    let full = "mcp__local__peek";
+    let schema = serde_json::json!({"type": "object"});
+    let pinned = crate::mcp_tools::pin(&f.dir, "ann", crate::mcp_tools::OPENAI, full, "Look", &schema, &serde_json::json!({})).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    crate::mcp_tools::run(&f.dir, full, &pinned, &stop, || Ok(()), &|| false);
+    assert_eq!(crate::mcp::procs::running("ann"), 1);
+
+    let db = stoolap::Database::open_in_memory().unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let hub = Hub::new(Session::new(db).unwrap()).unwrap();
+    hub.join("ann").unwrap();
+    hub.rename_member("ann", "bea").unwrap();
+    assert_eq!(crate::mcp::procs::running("ann"), 0);
+    assert!(gone(&f.pids()[0]));
+}
+
 #[test]
 fn a_renamed_member_keeps_its_tasks_read_and_session_its_posts_stay_as_written() {
     let db = stoolap::Database::open_in_memory().unwrap();

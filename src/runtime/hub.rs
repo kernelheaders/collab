@@ -828,6 +828,7 @@ impl Hub {
         }
         // a person's MCP call or list a member's server waits on ends
         crate::runtime::forward::stop_all();
+        crate::mcp::procs::end_all();
         self.drained.notify_all();
         self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Synchronize with the waiter checking its predicate before it sleeps.
@@ -1102,6 +1103,8 @@ impl Hub {
             return Err(stoolap::Error::internal(why));
         }
         st.session.rename_member(old, new, undo)?;
+        // its MCP servers' processes are kept by its name
+        crate::mcp::procs::end_member(old);
         st.board_ok = false;
         let to = |n: &mut String| {
             if n == old {

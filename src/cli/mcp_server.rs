@@ -17,7 +17,8 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use crate::mcp::{Discovery, Tool, stdio};
+use crate::mcp::stdio::{self, quoted};
+use crate::mcp::{Discovery, Tool};
 use crate::mcp_config;
 
 pub fn require_person(interactive: bool, member: bool) -> io::Result<()> {
@@ -195,29 +196,9 @@ pub fn add_command(
     Ok(true)
 }
 
-/// `s` in quotes with every byte visible: escapes, as `escape_debug`
-/// has them, and each space but U+0020 as `\u{..}`.
-pub fn quoted(s: &str) -> String {
-    let mut out = String::from('"');
-    for c in s.chars() {
-        if c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t' | '\r') {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
-        } else {
-            out.extend(c.escape_debug());
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// Says how a member gets the tools of a server that `add` saved.
 pub fn added(name: &str, mut output: impl Write) -> io::Result<()> {
     writeln!(output, "Added {name}. OpenAI members get its tools in a new conversation. To start one, type /clear @member in collab.")
-}
-
-/// `added` of a local server: no member runs one yet.
-pub fn added_command(name: &str, mut output: impl Write) -> io::Result<()> {
-    writeln!(output, "Added {name}. No member gets the tools of a command server yet; a later collab version starts it for them.")
 }
 
 pub fn list(dir: &Path, mut output: impl Write) -> io::Result<()> {

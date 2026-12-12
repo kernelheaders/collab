@@ -122,6 +122,21 @@ impl Session {
         if rows.advance() { Ok(true) } else { rows.error().map_or(Ok(false), Err) }
     }
 
+    /// Whether `session` has a call other than `call` of a tool whose
+    /// full name begins with `prefix`: a server's process that starts now
+    /// lost what such a call did. An error reads as yes.
+    pub(crate) fn mcp_called(&self, session: &str, prefix: &str, call: &str) -> bool {
+        // LIKE's _ matches any byte: the prefix is checked again here
+        let rows = self.db.query("SELECT tool FROM calls WHERE session = $1 AND tool LIKE $2 AND call <> $3", (session, format!("{prefix}%"), call));
+        let Ok(mut rows) = rows else { return true };
+        while rows.advance() {
+            if text(rows.current_row(), 0).starts_with(prefix) {
+                return true;
+            }
+        }
+        rows.error().is_some()
+    }
+
     /// Member `name` begins a new conversation: its offer and its
     /// forwarded calls' records go, so its next list asks the servers.
     pub(super) fn mcp_offer_drop(&self, name: &str) -> Result<()> {

@@ -15,12 +15,15 @@
 //! A fake MCP server on loopback for tests, answering as the recorded
 //! exchanges (task 1376) or as a test says.
 
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Tool;
 
@@ -144,4 +147,96 @@ pub(crate) fn recorded(call: &'static str) -> impl Fn(&Seen) -> Option<Vec<u8>> 
 /// The recorded server's one tool, as `discover` gives it.
 pub(crate) fn echo() -> Tool {
     serde_json::from_value(fixture()["exchanges"]["list"]["response"]["body"]["result"]["tools"][0].clone()).unwrap()
+}
+
+// A fake local server: an `sh -c` script that keeps each line it reads in
+// `$1/in` and the pid of each of its processes in `$1/pids`.
+
+const PEEK: &str = r#"{"name":"peek","description":"Look","inputSchema":{"type":"object"}}"#;
+/// A call's answer: its count in this process, and the process.
+pub(crate) const ANSWER: &str = r#"say "{\"content\":[{\"type\":\"text\",\"text\":\"call $n of $$\"}]}""#;
+
+/// The fake local server's one tool.
+pub(crate) fn peek() -> Tool {
+    Tool { name: "peek".into(), description: "Look".into(), input_schema: json!({"type": "object"}) }
+}
+
+/// `on_list` runs after each `tools/list` answer, `on_call` for each
+/// `tools/call` with `$id` its id and `$n` its count; `say R` answers
+/// with the result R.
+#[cfg(unix)]
+pub(crate) fn script(seen: &Path, on_list: &str, on_call: &str) -> Vec<String> {
+    let body = format!(
+        r#"echo $$ >> "$1/pids"; n=0
+say() {{ printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$1}}"; }}
+while IFS= read -r l; do
+  printf '%s\n' "$l" >> "$1/in"
+  id=$(printf '%s' "$l" | sed -n 's/^{{"jsonrpc":"2.0","id":\([0-9]*\),.*/\1/p')
+  case "$l" in
+    *'"method":"initialize"'*) say '{{"protocolVersion":"2025-11-25","capabilities":{{}}}}' ;;
+    *'"method":"tools/list"'*) say '{{"tools":[{PEEK}]}}'; {on_list} ;;
+    *'"method":"tools/call"'*) n=$((n+1)); {on_call} ;;
+  esac
+done"#
+    );
+    vec!["-c".into(), body, "sh".into(), seen.to_str().unwrap().into()]
+}
+
+/// A settings directory with the fake local server `local` approved, and
+/// the directory it writes what it saw to.
+#[cfg(unix)]
+pub(crate) struct Local {
+    _disk: tempfile::TempDir,
+    pub dir: PathBuf,
+    pub seen: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+pub(crate) fn local(on_list: &str, on_call: &str) -> Local {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let seen = tempfile::tempdir().unwrap();
+    crate::mcp_config::save_stdio(&dir, "local", "/bin/sh", &script(seen.path(), on_list, on_call), &[], &[peek()]).unwrap();
+    Local { _disk: disk, dir, seen }
+}
+
+#[cfg(unix)]
+impl Local {
+    /// Each line the server read.
+    pub(crate) fn read(&self) -> Vec<Value> {
+        let lines = fs::read_to_string(self.seen.path().join("in")).unwrap_or_default();
+        lines.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    pub(crate) fn sent(&self, method: &str) -> Vec<Value> {
+        self.read().into_iter().filter(|m| m["method"] == method).collect()
+    }
+
+    /// Waits until the server has read `count` messages of `method`.
+    pub(crate) fn wait_for(&self, method: &str, count: usize) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.sent(method).len() < count {
+            assert!(Instant::now() < until, "no {method}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub(crate) fn pids(&self) -> Vec<String> {
+        fs::read_to_string(self.seen.path().join("pids")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+}
+
+#[cfg(unix)]
+fn alive(pid: &str) -> bool {
+    let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    out.stdout.first().is_some_and(|s| *s != b'Z')
+}
+
+/// Whether process `pid` is gone within three seconds.
+#[cfg(unix)]
+pub(crate) fn gone(pid: &str) -> bool {
+    (0..150).any(|_| {
+        thread::sleep(Duration::from_millis(20));
+        !alive(pid)
+    })
 }

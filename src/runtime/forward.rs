@@ -149,7 +149,7 @@ fn pin(name: &str, dir: Option<&Path>, full: &str, args: &Value) -> Result<Pinne
     let dir = dir.ok_or("this member has no MCP server settings")?;
     let offer = offers().iter().find(|(n, _)| n == name).map(|(_, o)| o.clone());
     let tool = offer.as_ref().and_then(|o| o.iter().find(|t| t.name == full)).ok_or("this conversation does not offer it")?;
-    mcp_tools::pin(dir, COLLAB, full, &tool.description, &tool.input_schema, args)
+    mcp_tools::pin(dir, name, COLLAB, full, &tool.description, &tool.input_schema, args)
 }
 
 /// Why member `name`'s request `request_id` is refused without a card:
@@ -249,11 +249,19 @@ fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, 
         return (format!("{full} not run: the person allowed another call."), true);
     }
     let mut kept = false;
-    let (text, is_error) = mcp_tools::run(dir, full, &given.pinned, stop, || {
-        let started = store.call_started(&session, call, full).map_err(|e| e.to_string());
-        kept = started.is_ok();
-        started
-    });
+    let earlier = || store.mcp_called(&session, given.pinned.prefix(full), call);
+    let (text, is_error) = mcp_tools::run(
+        dir,
+        full,
+        &given.pinned,
+        stop,
+        || {
+            let started = store.call_started(&session, call, full).map_err(|e| e.to_string());
+            kept = started.is_ok();
+            started
+        },
+        &earlier,
+    );
     if kept && let Err(e) = store.call_done(&session, call, &text, is_error) {
         return (format!("{text}\n[collab cannot keep the result: {e}]"), true);
     }
@@ -451,15 +459,28 @@ impl AcpCall {
             return refuse("A personal MCP tool cannot run in plan mode.");
         }
         let kept = std::cell::Cell::new(false);
-        let (text, is_error, uncertain) = mcp_tools::run_until(dir, full, &pinned, &self.stop, end_by, || {
-            if plan() {
-                return Err("A personal MCP tool cannot run in plan mode".into());
-            }
-            store.call_started(&session, &self.key.id, full).map_err(|e| e.to_string())?;
-            kept.set(true);
-            Ok(())
-        });
-        let text = if uncertain { UNCERTAIN.into() } else { text };
+        let earlier = || store.mcp_called(&session, pinned.prefix(full), &self.key.id);
+        let (text, is_error, uncertain) = mcp_tools::run_until(
+            dir,
+            full,
+            &pinned,
+            &self.stop,
+            end_by,
+            || {
+                if plan() {
+                    return Err("A personal MCP tool cannot run in plan mode".into());
+                }
+                store.call_started(&session, &self.key.id, full).map_err(|e| e.to_string())?;
+                kept.set(true);
+                Ok(())
+            },
+            &earlier,
+        );
+        let text = match (uncertain, text.starts_with(mcp_tools::RESTARTED)) {
+            (true, true) => format!("{}{UNCERTAIN}", mcp_tools::RESTARTED),
+            (true, false) => UNCERTAIN.into(),
+            (false, _) => text,
+        };
         if kept.get() {
             let done =
                 if uncertain { store.mcp_unknown(&session, &self.key.id, &text) } else { store.call_done(&session, &self.key.id, &text, is_error).map(drop) };

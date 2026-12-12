@@ -18,11 +18,11 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::mcp::{self, CallResult, Tool};
+use crate::mcp::{self, Tool, stdio};
 use crate::mcp_config;
 
 /// The first line of each MCP result the model reads.
@@ -63,26 +63,30 @@ pub fn offer(dir: &Path, ns: &str, stop: &AtomicBool) -> Offer {
             return offer;
         }
     };
+    mcp::procs::sweep(dir, &servers.iter().map(|(_, s)| s.registration()).collect::<Vec<_>>());
     for (name, server) in servers {
-        if server.command().is_some() {
-            offer.notes.push(format!("MCP server {name}: collab does not run command servers for members yet."));
-            continue;
-        }
-        let token = match mcp_config::token(dir, &name, &server) {
-            Ok(token) => token,
-            Err(e) => {
-                offer.notes.push(e.to_string());
-                continue;
+        // a local server's tools as the person approved them: its process
+        // starts at a call only
+        let tools = match server.command() {
+            Some(_) => server.definitions().to_vec(),
+            None => {
+                let token = match mcp_config::token(dir, &name, &server) {
+                    Ok(token) => token,
+                    Err(e) => {
+                        offer.notes.push(e.to_string());
+                        continue;
+                    }
+                };
+                match mcp::discover(&name, &server.address, token.as_deref(), stop) {
+                    Ok(found) => found.tools,
+                    Err(e) => {
+                        offer.notes.push(format!("MCP server {e}"));
+                        continue;
+                    }
+                }
             }
         };
-        let found = match mcp::discover(&name, &server.address, token.as_deref(), stop) {
-            Ok(found) => found,
-            Err(e) => {
-                offer.notes.push(format!("MCP server {e}"));
-                continue;
-            }
-        };
-        for tool in found.tools {
+        for tool in tools {
             let full = full_name(ns, &name, &tool.name);
             let why = if !server.allows(&tool) {
                 Some("the person did not approve it as the server offers it now")
@@ -112,25 +116,35 @@ pub fn offer(dir: &Path, ns: &str, stop: &AtomicBool) -> Offer {
     offer
 }
 
-/// A call fixed before the person sees it: the server's registration and
-/// address, the tool as the session offers it, and the body sent.
+/// A call fixed before the person sees it: whose it is, the server's
+/// registration and target, the tool as the session offers it, and the
+/// body sent.
 #[derive(Debug)]
 pub struct Pinned {
+    member: String,
     server: String,
     registration: String,
-    address: String,
+    target: String,
     tool: Tool,
     body: Vec<u8>,
 }
 
-/// Pins the call of `full`, named after `ns`, with `args`, the tool as
-/// the session offers it (`description`, `schema`). The name is not
-/// split: the one approved server whose tool has this full name and
-/// definition is the server.
-pub fn pin(dir: &Path, ns: &str, full: &str, description: &str, schema: &Value, args: &Value) -> Result<Pinned, String> {
+/// Where a server's calls go, as the card shows it: its address, or its
+/// program and arguments.
+fn target(server: &mcp_config::Server) -> String {
+    match server.command() {
+        Some((program, args)) => stdio::shown(program, args),
+        None => server.address.clone(),
+    }
+}
+
+/// Pins member `member`'s call of `full`, named after `ns`, with `args`,
+/// the tool as the session offers it (`description`, `schema`). The name
+/// is not split: the one approved server whose tool has this full name
+/// and definition is the server.
+pub fn pin(dir: &Path, member: &str, ns: &str, full: &str, description: &str, schema: &Value, args: &Value) -> Result<Pinned, String> {
     let servers = mcp_config::list(dir).map_err(|e| e.to_string())?;
-    // command servers are not offered yet, so none is called
-    let mut found = servers.into_iter().filter(|(_, server)| server.command().is_none()).filter_map(|(name, server)| {
+    let mut found = servers.into_iter().filter_map(|(name, server)| {
         let tool = full.strip_prefix(&full_name(ns, &name, ""))?;
         let tool = Tool { name: tool.to_owned(), description: description.to_owned(), input_schema: schema.clone() };
         server.allows(&tool).then_some((name, server, tool))
@@ -141,42 +155,89 @@ pub fn pin(dir: &Path, ns: &str, full: &str, description: &str, schema: &Value, 
         (Some(_), Some(_)) => return Err("two MCP servers have a tool of this name".into()),
     };
     let body = mcp::call_body(&tool.name, args);
-    Ok(Pinned { server, registration: config.registration().to_owned(), address: config.address.clone(), tool, body })
+    Ok(Pinned { member: member.to_owned(), server, registration: config.registration().to_owned(), target: target(&config), tool, body })
 }
 
-/// After the person approved `pinned`: its server's token, if the server
-/// is the same registration at the same address and still approves the
-/// tool; else why the call is not sent.
-pub fn check(dir: &Path, pinned: &Pinned) -> Result<Option<String>, String> {
+/// What a checked call is sent with: its server's record, and its token
+/// or its variables.
+pub struct Reach {
+    server: mcp_config::Server,
+    token: Option<String>,
+    env: Vec<(String, String)>,
+}
+
+/// After the person approved `pinned`: what it is sent with, if the
+/// server is the same registration with the same target and still
+/// approves the tool, and a local server's program is still there; else
+/// why the call is not sent. The processes of servers removed or added
+/// again end here.
+pub fn check(dir: &Path, pinned: &Pinned) -> Result<Reach, String> {
+    sweep(dir);
     let server = match mcp_config::read(dir, &pinned.server) {
         Ok(Some(server)) => server,
         Ok(None) => return Err(format!("MCP server {} was removed", pinned.server)),
         Err(e) => return Err(e.to_string()),
     };
-    if server.registration() != pinned.registration || server.address != pinned.address {
+    if server.registration() != pinned.registration || target(&server) != pinned.target {
         return Err(format!("MCP server {} was replaced", pinned.server));
     }
     if !server.allows(&pinned.tool) {
         return Err(format!("the person no longer approves this tool of MCP server {}", pinned.server));
     }
-    mcp_config::token(dir, &pinned.server, &server).map_err(|e| e.to_string())
+    if let Some((program, _)) = server.command()
+        && !stdio::runnable(Path::new(program))
+    {
+        return Err(format!("the program of MCP server {} is gone or cannot run; remove the server and add it again", pinned.server));
+    }
+    let token = mcp_config::token(dir, &pinned.server, &server).map_err(|e| e.to_string())?;
+    let env = mcp_config::env(dir, &pinned.server, &server).map_err(|e| e.to_string())?;
+    Ok(Reach { server, token, env })
 }
 
-/// Sends `pinned`'s body as it is, with `token`. Just before the body
-/// goes, `check` runs again: the person may remove or replace the
-/// server while the server lists its tools.
-pub fn send(dir: &Path, pinned: &Pinned, token: Option<&str>, stop: &AtomicBool) -> Result<CallResult, mcp::Error> {
-    let last = || check(dir, pinned).map(drop);
-    mcp::call(&pinned.server, &pinned.address, token, &pinned.tool, &pinned.body, &last, stop)
+/// Ends the processes of the servers in `dir` with no record now, or
+/// another registration. A record that does not read ends its server's.
+fn sweep(dir: &Path) {
+    let names = mcp_config::names(dir).unwrap_or_default();
+    let servers: Vec<_> = names.iter().filter_map(|name| mcp_config::read(dir, name).ok().flatten()).collect();
+    mcp::procs::sweep(dir, &servers.iter().map(|s| s.registration()).collect::<Vec<_>>());
 }
+
+/// Sends `pinned`'s body as it is, with `reach`, within `total`. Just
+/// before the body goes, `last` runs: the person may remove or replace
+/// the server while the server lists its tools. `earlier` tells whether
+/// the conversation called the server before; a local server's process
+/// asks it as it starts.
+pub fn send(dir: &Path, pinned: &Pinned, reach: &Reach, last: &mcp::Last, stop: &AtomicBool, total: Duration, earlier: &dyn Fn() -> bool) -> mcp::Called {
+    let target = match reach.server.command() {
+        Some((program, args)) => mcp::Target::Command {
+            launch: stdio::Launch { program, args, env: &reach.env, base: dir, stderr: false },
+            member: &pinned.member,
+            registration: &pinned.registration,
+            earlier,
+        },
+        None => mcp::Target::Http { url: &reach.server.address, token: reach.token.as_deref() },
+    };
+    mcp::call_to(&pinned.server, &target, &pinned.tool, &pinned.body, last, stop, total)
+}
+
+/// The first line of a result whose server's process started again after
+/// the conversation called it before.
+pub const RESTARTED: &str = "The MCP server's process started again: it has none of its earlier state.\n";
 
 /// The call of `full` after the person approved `pinned`: checked, kept
 /// as started by `started`, then sent. Its result as the model reads it,
 /// and whether it is an error. `stop` ends it before `started` or while
-/// the server answers.
-pub fn run(dir: &Path, full: &str, pinned: &Pinned, stop: &AtomicBool, started: impl FnOnce() -> Result<(), String>) -> (String, bool) {
-    let token = match check(dir, pinned) {
-        Ok(token) => token,
+/// the server answers. `earlier` is `send`'s.
+pub fn run(
+    dir: &Path,
+    full: &str,
+    pinned: &Pinned,
+    stop: &AtomicBool,
+    started: impl FnOnce() -> Result<(), String>,
+    earlier: &dyn Fn() -> bool,
+) -> (String, bool) {
+    let reach = match check(dir, pinned) {
+        Ok(reach) => reach,
         Err(why) => return (format!("{full} not run: {why}."), true),
     };
     if stop.load(Ordering::SeqCst) {
@@ -185,7 +246,8 @@ pub fn run(dir: &Path, full: &str, pinned: &Pinned, stop: &AtomicBool, started: 
     if let Err(e) = started() {
         return (format!("{full} not run: collab cannot keep the call: {e}"), true);
     }
-    output(full, send(dir, pinned, token.as_deref(), stop))
+    let last = || check(dir, pinned).map(drop);
+    output(full, send(dir, pinned, &reach, &last, stop, mcp::TOTAL, earlier))
 }
 
 /// Call within a provider's deadline. Keep a record immediately before the
@@ -197,9 +259,10 @@ pub(crate) fn run_until(
     stop: &AtomicBool,
     deadline: Instant,
     started: impl Fn() -> Result<(), String>,
+    earlier: &dyn Fn() -> bool,
 ) -> (String, bool, bool) {
-    let token = match check(dir, pinned) {
-        Ok(token) => token,
+    let reach = match check(dir, pinned) {
+        Ok(reach) => reach,
         Err(why) => return (format!("{full} not run: {why}."), true, false),
     };
     let sent = std::cell::Cell::new(false);
@@ -212,36 +275,37 @@ pub(crate) fn run_until(
         sent.set(true);
         Ok(())
     };
-    let result = mcp::call_within(
-        &pinned.server,
-        &pinned.address,
-        token.as_deref(),
-        &pinned.tool,
-        &pinned.body,
-        &last,
-        stop,
-        deadline.saturating_duration_since(Instant::now()),
-    );
-    let uncertain = sent.get() && matches!(&result, Err(e) if !matches!(e.why, mcp::Why::Rpc { .. }));
-    let (text, is_error) = output(full, result);
+    let called = send(dir, pinned, &reach, &last, stop, deadline.saturating_duration_since(Instant::now()), earlier);
+    let uncertain = sent.get() && matches!(&called.result, Err(e) if !matches!(e.why, mcp::Why::Rpc { .. }));
+    let (text, is_error) = output(full, called);
     (text, is_error, uncertain)
 }
 
-fn output(full: &str, result: Result<CallResult, mcp::Error>) -> (String, bool) {
-    match result {
+fn output(full: &str, called: mcp::Called) -> (String, bool) {
+    let (text, is_error) = match called.result {
         Ok(r) => (format!("{OUTPUT_HEAD}{}", r.text), r.is_error),
         Err(mcp::Error { why: mcp::Why::Refused(why), .. }) => (format!("{full} not run: {why}."), true),
         // the message is the server's text
         Err(e @ mcp::Error { why: mcp::Why::Rpc { .. }, .. }) => (format!("{OUTPUT_HEAD}{full} failed: {e}"), true),
         Err(e) => (format!("{full} failed: {e}"), true),
+    };
+    match called.restarted {
+        true => (format!("{RESTARTED}{text}"), is_error),
+        false => (text, is_error),
     }
 }
 
 impl Pinned {
-    /// The server's name, its address and the tool's name on it: where
+    /// The server's name, its target and the tool's name on it: where
     /// the call goes, as the card shows it.
     pub fn target(&self) -> (&str, &str, &str) {
-        (&self.server, &self.address, &self.tool.name)
+        (&self.server, &self.target, &self.tool.name)
+    }
+
+    /// What the full names of the server's tools begin with, `full` this
+    /// call's.
+    pub fn prefix<'a>(&self, full: &'a str) -> &'a str {
+        full.strip_suffix(self.tool.name.as_str()).unwrap_or(full)
     }
 }
 

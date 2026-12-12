@@ -125,6 +125,12 @@ fn list_cost() {
     measure("no server", 200, &|n| drop(list(&s, Some(&empty), &format!("b{n}"), &stop)));
     measure("one server, asked", 50, &|n| drop(list(&s, Some(&dir), &format!("c{n}"), &stop)));
     measure("one server, kept", 200, &|_| drop(list(&s, Some(&dir), "c0", &stop)));
+    #[cfg(unix)]
+    {
+        let local = crate::mcp::fake::local("", crate::mcp::fake::ANSWER);
+        measure("one local server, asked", 200, &|n| drop(list(&s, Some(&local.dir), &format!("d{n}"), &stop)));
+        assert!(local.pids().is_empty());
+    }
 }
 
 /// With no MCP server the list is empty and nothing is asked.
@@ -577,4 +583,62 @@ fn a_stop_while_the_tools_are_asked_ends_it() {
     stop_all();
     let closing = AtomicBool::new(true);
     assert!(list(&s, Some(&dir), "ann", &closing).is_empty());
+}
+
+#[cfg(unix)]
+const LOCAL: &str = "mcp__collab__local__peek";
+
+/// A Claude Code member and a local server: the list starts no process;
+/// the card shows the program and its arguments; two allowed calls go to
+/// one process.
+#[cfg(unix)]
+#[test]
+fn a_claude_members_calls_to_a_local_server_keep_one_process() {
+    use crate::mcp::fake::{ANSWER, local};
+    let f = local("", ANSWER);
+    let s = store();
+    let listed = list(&s, Some(&f.dir), "ann", &AtomicBool::new(false));
+    assert_eq!(listed[0]["name"], "local__peek");
+    assert!(f.pids().is_empty());
+    for (n, call_id) in [(1, "toolu_1"), (2, "toolu_2")] {
+        let (_, target, _) = asked("ann", Some(&f.dir), call_id, call_id, LOCAL, &json!({})).unwrap();
+        assert!(target.starts_with(r#""/bin/sh" "-c" "echo $$"#), "{target}");
+        answered("ann", call_id, Some(&json!({})));
+        let (text, _) = call(&s, Some(&f.dir), "ann", call_id, LOCAL, &json!({}), Arc::default(), &AtomicBool::new(false));
+        assert_eq!(text, format!("{}call {n} of {}", mcp_tools::OUTPUT_HEAD, f.pids()[0]));
+    }
+    assert_eq!(f.pids().len(), 1);
+}
+
+/// An Antigravity member and a local server: a call past the deadline
+/// returns at once as uncertain, and the process that ignores the
+/// cancellation ends; the next call starts a new one and says so.
+#[cfg(unix)]
+#[test]
+fn an_antigravity_call_to_a_local_server_past_its_deadline_is_uncertain_and_the_next_starts_again() {
+    use crate::mcp::fake::{ANSWER, local};
+    let f = local("", &format!(r#"if [ ! -e "$1/slept" ]; then : > "$1/slept"; sleep 30; fi; {ANSWER}"#));
+    let s = store();
+    let hub = Hub::new(store()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    hub.set_forwarded(tx, false);
+    let member = "acp-local";
+    list(&s, Some(&f.dir), member, &AtomicBool::new(false));
+    let args = json!({});
+    let run = |answer_by: Duration, end_by: Duration| {
+        let call = AcpCall::begin(member, LOCAL, &args, Arc::default()).unwrap();
+        let now = Instant::now();
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| call.run(&hub, &s, Some(&f.dir), LOCAL, args.clone(), now + answer_by, now + end_by, || false));
+            let (_, Card::Ask { answer, .. }) = rx.recv_timeout(Duration::from_secs(3)).unwrap() else { panic!("expected a card") };
+            answer.send(true).unwrap();
+            running.join().unwrap()
+        })
+    };
+    let started = Instant::now();
+    assert_eq!(run(Duration::from_secs(1), Duration::from_secs(2)), (UNCERTAIN.into(), true, true));
+    assert!(started.elapsed() < Duration::from_millis(2500));
+    let (text, is_error, uncertain) = run(Duration::from_secs(3), Duration::from_secs(10));
+    assert_eq!((text, is_error, uncertain), (format!("{}{}call 1 of {}", mcp_tools::RESTARTED, mcp_tools::OUTPUT_HEAD, f.pids()[1]), false, false));
+    assert!(crate::mcp::fake::gone(&f.pids()[0]));
 }

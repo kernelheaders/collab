@@ -114,6 +114,11 @@ fn mcp_checks(dir: Result<&Path, &io::Error>, stop: &AtomicBool, limit: Duration
             let status = match mcp_config::read(dir, name) {
                 Err(_) => "cannot read settings",
                 Ok(None) => "removed",
+                // no process starts here: the saved path only, not PATH
+                Ok(Some(server)) if server.command().is_some() => match server.command().is_some_and(|(program, _)| mcp::stdio::runnable(Path::new(program))) {
+                    true => return line(Mark::Ok, format!("MCP {name}: program present"), ""),
+                    false => "program gone or cannot run; remove the server and add it again",
+                },
                 Ok(Some(server)) => match mcp_config::token(dir, name, &server) {
                     Err(_) => "cannot read credential",
                     Ok(token) => match mcp::discover_within(name, &server.address, token.as_deref(), stop, limit) {
@@ -529,6 +534,28 @@ mod tests {
         assert!(seen[..3].iter().all(|request| request.header("Authorization").is_none()));
         assert!(seen[3..].iter().all(|request| request.header("Authorization") == Some(auth.as_str())));
         assert_eq!(redirected_requests.lock().unwrap().len(), 1);
+    }
+
+    /// A local server's saved program is looked at, not started, and not
+    /// looked for in PATH again.
+    #[test]
+    #[cfg(unix)]
+    fn doctor_checks_a_local_servers_saved_program_without_starting_it() {
+        use crate::mcp::fake::{ANSWER, local, peek, script};
+
+        let f = local("", ANSWER);
+        let gone = f.seen.path().join("gone");
+        let args = script(f.seen.path(), "", ANSWER);
+        std::fs::copy("/bin/sh", &gone).unwrap();
+        mcp_config::save_stdio(&f.dir, "removed", gone.to_str().unwrap(), &args, &[], &[peek()]).unwrap();
+        std::fs::remove_file(&gone).unwrap();
+
+        let lines = mcp_checks(Ok(&f.dir), &AtomicBool::new(false), Duration::from_secs(5));
+        assert_eq!(
+            lines.iter().map(shown).collect::<Vec<_>>(),
+            ["✓ MCP local: program present", "! MCP removed: program gone or cannot run; remove the server and add it again"]
+        );
+        assert!(f.pids().is_empty());
     }
 
     #[cfg(unix)]
