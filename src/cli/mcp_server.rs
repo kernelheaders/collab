@@ -67,6 +67,11 @@ pub fn add(
     Ok(true)
 }
 
+/// Says how a member gets the tools of a server that `add` saved.
+pub fn added(name: &str, mut output: impl Write) -> io::Result<()> {
+    writeln!(output, "Added {name}. OpenAI members get its tools in a new conversation. To start one, type /clear @member in collab.")
+}
+
 pub fn list(dir: &Path, mut output: impl Write) -> io::Result<()> {
     for (name, server) in mcp_config::list(dir)? {
         let host = mcp_config::endpoint(&server.address).map_err(io::Error::other)?;
@@ -98,6 +103,9 @@ mod tests {
         assert!(!dir.exists());
         assert!(add(&dir, "one", address, None, &b"yes\n"[..], &mut out, discover).unwrap());
         assert_eq!(mcp_config::list(&dir).unwrap().len(), 1);
+        let mut said = Vec::new();
+        added("one", &mut said).unwrap();
+        assert_eq!(said, b"Added one. OpenAI members get its tools in a new conversation. To start one, type /clear @member in collab.\n");
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains(r"peek: Look\n\u{1b}[31m"));
         assert!(text.contains("Skipped long: the name is too long"));
