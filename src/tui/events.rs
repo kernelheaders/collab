@@ -324,7 +324,7 @@ impl App {
                 }
                 self.info(format!("@{name}: {text}"));
             }
-            AgentEvent::RequestRetry(text) => self.info(format!("@{name}: {text}")),
+            AgentEvent::RequestRetry(text) | AgentEvent::Notice(text) => self.info(format!("@{name}: {text}")),
             AgentEvent::ApiAttempt(attempt) => self.api_attempt(i, attempt),
             AgentEvent::LoginNeeded(provider, need, reply) => {
                 // signed out on purpose: no wake opens the window; the

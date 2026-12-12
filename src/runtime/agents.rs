@@ -169,6 +169,9 @@ pub enum AgentEvent {
     Text(String),
     /// An MCP recovery notice written with this member's ACP prompt.
     McpNotice(String),
+    /// A line for the person that the member's harness wrote, shown as it
+    /// comes: what went wrong around the program and what to do.
+    Notice(String),
     /// An OpenAI request will be retried after an interrupted stream.
     RequestRetry(String),
     /// A piece of text as it is written; the whole of it comes as `Text`.

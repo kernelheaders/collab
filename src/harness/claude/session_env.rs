@@ -1,0 +1,182 @@
+// Copyright 2026 Stoolap Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A session's env files. Claude Code runs each `*.sh` file in
+//! `<config>/session-env/<session>/` before each shell command: hooks
+//! write them through CLAUDE_ENV_FILE, with `>>` as its documentation
+//! says. A SessionStart hook that appends at each start makes the files of
+//! a resumed session grow; near 128 KiB, Linux's limit for one argument,
+//! no shell command starts (E2BIG). Before a member resumes its session,
+//! a file whose every line is a plain export keeps the last line of each
+//! name: running it sets the same values. Any other file stays as it is.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use crate::platform::paths::Paths;
+
+/// All files of a session together, in bytes: above it, the person hears
+/// of files collab cannot shorten. Half the limit.
+pub(crate) const LARGE: u64 = 64 << 10;
+
+/// Claude Code 2.1.345's result for a shell that did not start because its
+/// command line was too long. Another text makes no notice.
+const NOT_STARTED: &str = "Could not start ";
+const TOO_LONG: &str = "exceed the OS exec argument limit (E2BIG)";
+
+/// Whether a tool's result is Claude Code's own refusal to start a shell
+/// for its command line's size, not a command's output.
+pub(crate) fn too_long(is_error: bool, text: &str) -> bool {
+    is_error && text.starts_with(NOT_STARTED) && text.contains(TOO_LONG)
+}
+
+/// The directory of member `name`'s session `session`. Its config
+/// directory is CLAUDE_CONFIG_DIR from its own environment, else from
+/// collab's, else `~/.claude`.
+pub(crate) fn dir(paths: &Paths, name: &str, session: &str) -> Option<PathBuf> {
+    let own = crate::harness::own_vars(paths, name).into_iter().rfind(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v));
+    let config = own.or_else(config)?;
+    // a session id names one directory, no other
+    let plain = !session.is_empty() && session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    plain.then(|| config.join("session-env").join(session))
+}
+
+/// Claude Code's config directory as collab's environment gives it:
+/// CLAUDE_CONFIG_DIR, else `~/.claude`.
+pub(crate) fn config() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| crate::platform::paths::account_home().map(|h| h.join(".claude")))
+}
+
+/// The `*.sh` files of `dir` that are files, not links, with their
+/// metadata. None when `dir` is not a directory (a link is not one).
+fn files(dir: &Path) -> Option<impl Iterator<Item = (PathBuf, fs::Metadata)>> {
+    if !fs::symlink_metadata(dir).ok()?.is_dir() {
+        return None;
+    }
+    let entries = fs::read_dir(dir).ok()?.flatten().map(|e| e.path());
+    Some(
+        entries
+            .filter(|p| p.extension().is_some_and(|e| e == "sh"))
+            .filter_map(|p| fs::symlink_metadata(&p).ok().filter(fs::Metadata::is_file).map(|m| (p, m))),
+    )
+}
+
+/// The size of `dir`'s files together.
+pub(crate) fn size(dir: &Path) -> Option<u64> {
+    Some(files(dir)?.map(|(_, m)| m.len()).sum())
+}
+
+/// Shortens each file of `dir` that it can, and gives the size of all of
+/// them after it. Windows is not tried: there it changes nothing.
+pub(crate) fn tidy(dir: &Path) -> Option<u64> {
+    if cfg!(windows) {
+        return size(dir);
+    }
+    Some(files(dir)?.map(|(path, meta)| replace(&path, &meta).unwrap_or(meta.len())).sum())
+}
+
+/// Whether some file of `dir` is one collab cannot shorten.
+pub(crate) fn stuck(dir: &Path) -> bool {
+    files(dir).into_iter().flatten().any(|(path, _)| fs::read(&path).is_ok_and(|t| !plain_file(&t)))
+}
+
+/// `path` shortened, its new size; None when it stays. The new text goes
+/// to a new file beside it, then over it: the file is whole at each
+/// moment. A file changed since it was read (a claude of this session
+/// outside collab) stays as that program wrote it.
+fn replace(path: &Path, meta: &fs::Metadata) -> Option<u64> {
+    let short = shorten(&fs::read(path).ok()?)?;
+    let tmp = path.with_extension("sh.collab");
+    let _ = fs::remove_file(&tmp);
+    // create_new follows no link and opens no other's file
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).ok()?;
+    let written = f.write_all(&short).and_then(|()| f.set_permissions(meta.permissions())).and_then(|()| f.sync_all());
+    let same = fs::symlink_metadata(path).is_ok_and(|now| now.len() == meta.len() && now.modified().ok() == meta.modified().ok());
+    if written.is_err() || !same || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    Some(short.len() as u64)
+}
+
+/// Whether every line of `text` is a plain export (`plain`), each with
+/// its newline: a file `shorten` may shorten.
+fn plain_file(text: &[u8]) -> bool {
+    std::str::from_utf8(text).ok().and_then(|t| t.strip_suffix('\n')).is_some_and(|body| body.split('\n').all(|l| plain(l).is_some()))
+}
+
+/// `text` with the last line of each name only, in their order, when every
+/// line is a plain export; None when a line is of another form or no line
+/// goes. Each line sets a name to a fixed text, so running the file sets
+/// each name to its last value either way.
+pub(crate) fn shorten(text: &[u8]) -> Option<Vec<u8>> {
+    let body = std::str::from_utf8(text).ok()?.strip_suffix('\n')?;
+    let lines: Vec<&str> = body.split('\n').collect();
+    let names = lines.iter().map(|l| plain(l)).collect::<Option<Vec<_>>>()?;
+    let mut seen = HashSet::new();
+    let keep: Vec<bool> = names.iter().rev().map(|n| seen.insert(*n)).collect::<Vec<_>>().into_iter().rev().collect();
+    if keep.iter().all(|k| *k) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len());
+    for line in lines.iter().zip(&keep).filter(|(_, k)| **k).map(|(l, _)| l) {
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+    Some(out)
+}
+
+/// The name `line` sets when it is `export NAME='text'`, with no quote in
+/// the text, or `export NAME=word` of `[A-Za-z0-9_@%+=:,./-]` that does
+/// not begin with `=` (zsh reads `=word` as a command's path). No
+/// expansion, no command: only a fixed value.
+fn plain(line: &str) -> Option<&str> {
+    let (name, value) = line.strip_prefix("export ")?.split_once('=')?;
+    let mut b = name.bytes();
+    let named = b.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_') && b.all(|c| c.is_ascii_alphanumeric() || c == b'_');
+    let fixed = match value.strip_prefix('\'') {
+        Some(rest) => rest.strip_suffix('\'').is_some_and(|v| !v.contains('\'')),
+        None => !value.starts_with('=') && value.bytes().all(|c| c.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&c)),
+    };
+    (named && fixed).then_some(name)
+}
+
+/// The line the person reads at a member's start when its session's
+/// files are large and collab cannot shorten them.
+pub(crate) fn large(name: &str, dir: &Path, bytes: u64) -> String {
+    format!(
+        "Claude Code runs the files in {} ({} KiB) before each shell command, and collab cannot shorten them safely. Near 128 KiB, no shell command starts. Shorten them, or start a new conversation with /clear @{name}.",
+        dir.display(),
+        bytes >> 10
+    )
+}
+
+/// The line the person reads when a member's shell command did not start
+/// for its size: once a process.
+pub(crate) fn not_started(name: &str, dir: Option<&Path>) -> String {
+    let start = "Its shell commands do not start: the command line is too long (E2BIG).";
+    match dir.and_then(|d| Some((d, size(d)?))).filter(|(_, n)| *n > LARGE) {
+        Some((d, n)) => format!(
+            "{start} Likely cause: the files in {} ({} KiB), which Claude Code runs before each command. Restart collab first: it shortens them when it can, and the conversation stays. Else shorten them. /clear @{name} also helps, but it ends the conversation.",
+            d.display(),
+            n >> 10
+        ),
+        None => format!("{start} Cause: unknown. Restart collab first. If it fails again, /clear @{name} helps, but it ends the conversation."),
+    }
+}
+
+#[cfg(test)]
+mod tests;

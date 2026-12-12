@@ -34,6 +34,8 @@ use crate::runtime::hub::Hub;
 use crate::store::Paid;
 use crate::trust::{self, Blocked, Snapshot};
 
+pub(crate) mod session_env;
+
 /// Claude Code's switch for the claude.ai connectors (Claude Docs, Gmail...),
 /// off in a member unless the person set it: the MCP servers of the project
 /// and the user's own config still load.
@@ -243,6 +245,13 @@ pub(crate) fn member(l: &Launch) -> io::Result<(Command, String, Option<Blocked>
 /// Starts Claude Code for member `l`, stream-json both ways, its
 /// permission requests asked of collab.
 pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Result<Started> {
+    // its session's env files, shortened while no process of it runs
+    let env = l.session.and_then(|s| session_env::dir(l.paths, l.name, s));
+    if let Some(dir) = &env
+        && let Some(n) = session_env::tidy(dir).filter(|n| *n > session_env::LARGE)
+    {
+        let _ = tx.send((ix, AgentEvent::Notice(session_env::large(l.name, dir, n))));
+    }
     let (cmd, prompt, blocked) = member(l)?;
     let (child, stdin, stdout) = super::spawn(cmd, l, "claude")?;
     let _ = tx.send((ix, AgentEvent::ProjectSettings(blocked)));
@@ -259,8 +268,23 @@ pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Res
     let tx = tx.clone();
     let (name, mcp) = (l.name.to_owned(), l.hub.and_then(|h| h.mcp()).map(std::path::Path::to_owned));
     proc.mcp = mcp.clone().map(|dir| McpNotice { dir, ix, tx: tx.clone() });
-    thread::Builder::new().name(format!("read-{}", l.name)).spawn(move || read(stdout, ix, tx, |m| member_events(&name, mcp.as_deref(), m)))?;
+    thread::Builder::new().name(format!("read-{}", l.name)).spawn(move || read(stdout, ix, tx, process_events(name, mcp, env)))?;
     Ok(Started { proc: Box::new(proc), prompt: Some(prompt), resuming: l.session.is_some() })
+}
+
+/// The events of member `name`'s process, its lines one by one. A shell
+/// that did not start for its command line's size: the person hears it
+/// once a process, with `env`, its session's env files.
+fn process_events(name: String, mcp: Option<std::path::PathBuf>, env: Option<std::path::PathBuf>) -> impl FnMut(Value) -> Vec<AgentEvent> {
+    let mut told = false;
+    move |m| {
+        let mut out = member_events(&name, mcp.as_deref(), m);
+        if !told && out.iter().any(|e| matches!(e, AgentEvent::ToolResult { is_error, text, .. } if session_env::too_long(*is_error, text))) {
+            told = true;
+            out.push(AgentEvent::Notice(session_env::not_started(&name, env.as_deref())));
+        }
+        out
+    }
 }
 
 /// A side question's process (/btw) on `l.session`: a fork of it that is
@@ -780,6 +804,50 @@ mod tests {
             assert_eq!((request_id.as_str(), why.as_str()), ("r2", "mcp__collab__fixture__echo refused: collab could not pin this call."));
             let events = member_events("ann", None, request("Bash", id.clone()));
             assert!(matches!(&events[..], [AgentEvent::Ask { tool, .. }] if tool == "Bash"), "{id}");
+        }
+    }
+
+    /// A shell Claude Code did not start for its size makes one notice a
+    /// process; a command's own failed output makes none.
+    #[test]
+    fn a_shell_too_long_to_start_is_told_once_a_process() {
+        let refused = "Could not start /usr/bin/zsh: the command line plus environment exceed the OS exec argument limit (E2BIG). At spawn: command line 128.8KB across 3 args.";
+        let result =
+            |text: &str| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": text}]}});
+        let notices = |events: Vec<AgentEvent>| events.iter().filter(|e| matches!(e, AgentEvent::Notice(_))).count();
+        let mut events = process_events("ann".into(), None, None);
+        assert_eq!(notices(events(result("Exit code 1\n(E2BIG)"))), 0);
+        let first = events(result(refused));
+        assert!(matches!(first.last(), Some(AgentEvent::Notice(n)) if n.contains("E2BIG") && n.contains("Cause: unknown")));
+        assert_eq!(notices(events(result(refused))), 0);
+        // a new process tells it again
+        assert_eq!(notices(process_events("ann".into(), None, None)(result(refused))), 1);
+    }
+
+    /// Per line of the process: member_events alone (before) and with the
+    /// E2BIG check (after), on the same tool results, one passing and one
+    /// failed. `taskset -c 2 cargo nextest run --cargo-quiet -E 'test(event_cost)' --run-ignored only --no-capture`
+    #[test]
+    #[ignore]
+    fn event_cost() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let n = 20000u32;
+        for (case, is_error) in [("passing result", false), ("failed result", true)] {
+            let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": is_error, "content": "Exit code 1\nerror: x ".repeat(40)}]}});
+            let mut after = process_events("ann".into(), None, None);
+            let run = |label: &str, f: &mut dyn FnMut(Value) -> Vec<AgentEvent>| {
+                let (mut took, mut allocs) = (Duration::ZERO, 0);
+                for _ in 0..n {
+                    let m = line.clone();
+                    let (a, t) = (crate::ALLOCS.load(Relaxed), std::time::Instant::now());
+                    std::hint::black_box(f(m));
+                    took += t.elapsed();
+                    allocs += crate::ALLOCS.load(Relaxed) - a;
+                }
+                println!("{case}, {label}: {:?}, {} allocs per line", took / n, allocs / u64::from(n));
+            };
+            run("before", &mut |m| member_events("ann", None, m));
+            run("after", &mut after);
         }
     }
 

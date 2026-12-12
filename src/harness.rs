@@ -408,13 +408,22 @@ pub(crate) fn hook_command(exe: &Path, data: &Path, name: &str) -> String {
 /// Member `name`'s own environment, a KEY=VALUE a line in env/<name> in the
 /// data: a trial on one member, such as a shorter prompt cache; a shell's `export X=1` and `X = 1` read as X=1.
 pub(crate) fn own_env(cmd: &mut Command, paths: &Paths, name: &str) {
-    for l in std::fs::read_to_string(paths.data.join("env").join(name)).unwrap_or_default().lines() {
-        let l = l.trim();
-        let l = l.strip_prefix("export ").unwrap_or(l);
-        if let Some((k, v)) = l.split_once('=').map(|(k, v)| (k.trim(), v.trim())).filter(|(k, _)| !k.is_empty() && !k.starts_with('#')) {
-            cmd.env(k, v);
-        }
+    for (k, v) in own_vars(paths, name) {
+        cmd.env(k, v);
     }
+}
+
+/// The pairs of member `name`'s own environment, in the order of its file.
+pub(crate) fn own_vars(paths: &Paths, name: &str) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(paths.data.join("env").join(name)).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let l = l.strip_prefix("export ").unwrap_or(l);
+            l.split_once('=').map(|(k, v)| (k.trim(), v.trim())).filter(|(k, _)| !k.is_empty() && !k.starts_with('#'))
+        })
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
 }
 
 /// What a turn runs with, for a program that takes it with each turn.
