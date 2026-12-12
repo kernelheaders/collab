@@ -196,6 +196,32 @@ fn a_failure_keeps_only_short_plain_text() {
     assert_eq!(failure.dropped, ["type", "code"]);
 }
 
+#[test]
+fn only_a_transient_stream_code_or_a_cut_is_retried() {
+    let failure = |event, status, code: &str| {
+        let error = Failure { code: code.into(), kind: "a_type".into(), message: "m".into(), param: None };
+        let mut f = ApiFailure::new(event, Some(error), None, 1);
+        f.status = status;
+        // a request that holds the code keeps it only when the API names it
+        f.drop_echoes("sk-test", format!(r#"{{"input":"{code}"}}"#).as_bytes());
+        f
+    };
+    // (event, status, code): retried, and the line the person reads
+    let table = [
+        ("error", 200, "server_error", true, "OpenAI reported a server error (error, server_error, type a_type)."),
+        ("response.failed", 200, "server_is_overloaded", true, "OpenAI has insufficient capacity (response.failed, server_is_overloaded, type a_type)."),
+        ("error", 200, "policy_capacity_unavailable", true, "OpenAI has insufficient capacity (error, policy_capacity_unavailable, type a_type)."),
+        ("http", 500, "server_error", false, "OpenAI reported a server error (http, server_error, type a_type)."),
+        ("error", 200, "rate_limit_exceeded", false, "OpenAI reached a rate limit (error, rate_limit_exceeded, type a_type)."),
+        ("error", 200, "an_unknown_code", false, "OpenAI did not complete the response (error, a_type)."),
+        ("eof", 200, "an_unknown_code", true, "The connection closed before the response completed (eof, a_type)."),
+    ];
+    for (event, status, code, retried, line) in table {
+        let f = failure(event, status, code);
+        assert_eq!((f.transient_stream(), f.stream_note().as_str()), (retried, line), "{event} {code}");
+    }
+}
+
 /// The error branch's search of the request: a 120 KB one, four texts.
 /// `cargo test --release --lib echo_cost -- --ignored --nocapture`
 #[test]

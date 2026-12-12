@@ -172,7 +172,7 @@ impl ApiFailure {
         let mut fields = [("code", code), ("type", kind), ("reason", reason), ("request_id", request_id)];
         // one pass over the request finds every text it holds
         let mut held = [false; 4];
-        let searched = fields.each_ref().map(|(_, t)| t.as_deref().filter(|t| !KNOWN.contains(t)).map(str::as_bytes));
+        let searched = fields.each_ref().map(|(_, t)| t.as_deref().filter(|t| !KNOWN.contains(t) && transient(t).is_none()).map(str::as_bytes));
         for at in 0..request.len() {
             let rest = &request[at..];
             for (held, text) in held.iter_mut().zip(searched) {
@@ -188,13 +188,12 @@ impl ApiFailure {
         }
     }
 
-    /// Codex's typed capacity failures and the public ResponseError
-    /// server_error, which Codex treats as retryable. No catch-all retry.
+    /// A cut stream, or a stream error with a TRANSIENT code. No
+    /// catch-all retry.
     pub fn transient_stream(&self) -> bool {
         self.status == 200
             && (matches!(self.event, "eof" | "disconnect")
-                || matches!(self.event, "error" | "response.failed")
-                    && matches!(self.code.as_deref(), Some("server_error" | "server_is_overloaded" | "policy_capacity_unavailable")))
+                || matches!(self.event, "error" | "response.failed") && self.code.as_deref().and_then(transient).is_some())
     }
 
     pub fn code_or_type(&self) -> &str {
@@ -206,15 +205,13 @@ impl ApiFailure {
     }
 
     pub fn stream_note(&self) -> String {
-        let explanation = match self.code_or_type() {
-            "server_is_overloaded" | "policy_capacity_unavailable" => "OpenAI has insufficient capacity",
-            "server_error" => "OpenAI reported a server error",
+        let explanation = transient(self.code_or_type()).unwrap_or(match self.code_or_type() {
             "rate_limit_exceeded" | "slow_down" => "OpenAI reached a rate limit",
             "credit_balance_exhausted" | "insufficient_quota" => "OpenAI quota is exhausted",
             "invalid_request_error" | "invalid_prompt" => "OpenAI rejected the request",
             _ if matches!(self.event, "eof" | "disconnect") => "The connection closed before the response completed",
             _ => "OpenAI did not complete the response",
-        };
+        });
         let mut note = format!("{explanation} ({}, {}", self.event, self.code_or_type());
         if let Some(kind) = self.kind.as_deref().filter(|k| *k != self.code_or_type()) {
             note.push_str(&format!(", type {kind}"));
@@ -227,16 +224,28 @@ impl ApiFailure {
     }
 }
 
-/// Codes, types and reasons the API's errors name: a request may hold
-/// them ("max_output_tokens") and they still say why it failed.
-const KNOWN: [&str; 15] = [
+/// The stream error codes that a second try may clear, each with the
+/// text the person reads: Codex's typed capacity failures and the public
+/// ResponseError server_error, which Codex retries.
+const TRANSIENT: [(&str, &str); 3] = [
+    ("server_error", "OpenAI reported a server error"),
+    ("server_is_overloaded", "OpenAI has insufficient capacity"),
+    ("policy_capacity_unavailable", "OpenAI has insufficient capacity"),
+];
+
+/// The text the person reads for a TRANSIENT code; None for any other.
+fn transient(code: &str) -> Option<&'static str> {
+    TRANSIENT.iter().find(|(c, _)| *c == code).map(|(_, text)| *text)
+}
+
+/// Codes, types and reasons the API's errors name, with the TRANSIENT
+/// codes: a request may hold them ("max_output_tokens") and they still
+/// say why it failed.
+const KNOWN: [&str; 12] = [
     FULL,
     ENCRYPTED,
     "rate_limit_exceeded",
     "insufficient_quota",
-    "server_error",
-    "server_is_overloaded",
-    "policy_capacity_unavailable",
     "invalid_request_error",
     "invalid_api_key",
     "model_not_found",
