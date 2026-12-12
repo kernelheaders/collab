@@ -315,6 +315,7 @@ fn publish(dir: &Path, name: &str, mut server: Server, secret: Option<(&str, imp
     server.check().map_err(io::Error::other)?;
     private_dir(dir)?;
     let _guard = lock(dir)?;
+    remove_old_runs(dir);
     let record = dir.join(format!("{name}.json"));
     if fs::symlink_metadata(&record).is_ok() {
         return Err(io::Error::other(format!("Remove MCP server {name} before adding it again.")));
@@ -372,7 +373,35 @@ pub fn remove(dir: &Path, name: &str) -> io::Result<bool> {
     for suffix in ["token", "env"] {
         secret |= remove_if_exists(suffix).map_err(|_| io::Error::other(format!("MCP server {name} is inactive, but its credential could not be removed.")))?;
     }
+    // `remove_dir_all` removes a link, not what it names
+    let work = work_dir(dir, name);
+    match fs::remove_dir_all(&work) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => {
+            return Err(io::Error::other(format!(
+                "MCP server {name} is inactive, but its directory {} could not be removed. Remove it after collab closes.",
+                work.display()
+            )));
+        }
+    }
     Ok(removed || secret)
+}
+
+/// The working directory of every process of local server `name`. It is
+/// one path, so a tool whose description names it stays as approved.
+pub fn work_dir(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.run"))
+}
+
+/// Removes the empty `.run-*` directories that processes of earlier
+/// collab versions left after a crash.
+fn remove_old_runs(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(|n| n.starts_with(".run-")) {
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
 }
 
 /// Held while a change writes. A child forked meanwhile shares the open
@@ -572,6 +601,26 @@ mod tests {
         }
         assert!(remove(&dir, "local").unwrap());
         assert!(!dir.join("local.env").exists());
+    }
+
+    /// `remove` deletes the server's working directory; `add` deletes the
+    /// empty `.run-*` directories that earlier versions left.
+    #[test]
+    fn remove_deletes_the_working_directory_and_add_the_empty_old_ones() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        private_dir(&dir).unwrap();
+        for old in [".run-empty", ".run-full"] {
+            fs::create_dir(dir.join(old)).unwrap();
+        }
+        fs::write(dir.join(".run-full/kept"), "").unwrap();
+        save_stdio(&dir, "local", &program(), &[], &[], &[peek()]).unwrap();
+        assert!(!dir.join(".run-empty").exists() && dir.join(".run-full/kept").exists());
+        let work = work_dir(&dir, "local");
+        private_dir(&work).unwrap();
+        fs::write(work.join("data"), "").unwrap();
+        assert!(remove(&dir, "local").unwrap());
+        assert!(!work.exists());
     }
 
     #[test]

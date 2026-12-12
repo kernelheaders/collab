@@ -124,7 +124,8 @@ pub enum Why {
     Start(std::io::ErrorKind),
     /// The server no longer offers the tool as it was approved.
     Changed,
-    /// The caller's last check, just before the call is sent, refused it.
+    /// A check before the call is sent refused it: the caller's last
+    /// check, or a local server's working directory.
     Refused(String),
 }
 
@@ -152,7 +153,7 @@ impl fmt::Display for Error {
             Why::Rpc { code, message } => write!(f, "error {code}: {message}"),
             Why::Io(kind) => write!(f, "the connection failed: {kind}"),
             Why::Start(kind) => write!(f, "the command could not start: {kind}"),
-            Why::Changed => f.write_str("the server changed the tool since the person approved it"),
+            Why::Changed => f.write_str("the server changed the tool since the person approved it. To approve it again, remove the server and add it back"),
             Why::Refused(why) => f.write_str(why),
         }
     }
@@ -271,6 +272,8 @@ pub enum Target<'a> {
     /// after the call's turn comes, before a process starts.
     Command {
         launch: stdio::Launch<'a>,
+        /// Collab's MCP settings directory, which holds the record.
+        settings: &'a std::path::Path,
         member: &'a str,
         registration: &'a str,
         earlier: &'a dyn Fn() -> bool,
@@ -291,9 +294,9 @@ pub struct Called {
 pub fn call_to(server: &str, target: &Target, tool: &Tool, body: &[u8], last: &Last, stop: &AtomicBool, total: Duration) -> Called {
     match target {
         Target::Http { url, token } => Called { result: call_within(server, url, *token, tool, body, last, stop, total), restarted: false },
-        Target::Command { launch, member, registration, earlier, fresh } => {
+        Target::Command { launch, settings, member, registration, earlier, fresh } => {
             let limits = stdio::Limits { stop, idle: IDLE, until: Instant::now() + total };
-            let key = procs::Key { dir: launch.base.to_owned(), member: (*member).to_owned(), registration: (*registration).to_owned() };
+            let key = procs::Key { dir: settings.to_path_buf(), member: (*member).to_owned(), registration: (*registration).to_owned() };
             let (result, restarted) = procs::call(key, launch, server, tool, body, last, *fresh, &limits, *earlier);
             Called { result: result.map_err(|why| Error { server: server.to_owned(), why }), restarted }
         }

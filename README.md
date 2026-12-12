@@ -337,8 +337,10 @@ For a command after `--`, `add` resolves the program to an absolute path and
 shows the path and each argument. The command runs on this machine with your
 permissions and no sandbox. Your approval fixes the path, not the contents
 of the file. Collab starts no shell. On Windows, `add` refuses a `.cmd` or
-`.bat` file: name the program it runs. The process works in an empty
-directory of collab's, not in the repository. It gets only a short list of
+`.bat` file: name the program it runs. The process works in the server's
+own directory of collab's, `NAME.run`, not in the repository. Every process
+of the server uses this one directory, at `add` and for every member, and
+its files stay between processes. `remove` deletes it. It gets only a short list of
 variables from collab's environment (on Unix: `PATH`, `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `TERM`, `LANG`, `TMPDIR`) and each `--env` variable. Collab
 asks for each `--env` value at a hidden prompt and saves it like a token.
@@ -349,7 +351,9 @@ stays for the member's next calls. The process ends at `/clear @name`, when
 the member is removed or renamed, and when collab closes. It also ends when
 a call fails or stops in a way that leaves the server's state unknown.
 After `remove`, the process ends at the next MCP step: a call or a new
-conversation. A new process has none of the earlier state. If the member
+conversation. If `remove` cannot delete the directory, for example on
+Windows while a process still runs in it, it says so. Delete the directory
+after collab closes. A new process has none of the earlier state. If the member
 called the server before, the first result from the new process says so. A server that ignores the end of
 its input can stay alive if collab stops suddenly. Collab has not measured
 local servers on macOS or Windows yet.

@@ -14,8 +14,8 @@
 
 //! A local MCP server: a command collab starts with no shell, one
 //! JSON-RPC message a line on its stdin and stdout. The process runs in a
-//! group of its own, in an empty directory of its own under collab's
-//! private directory, with only the inherited variables below and those
+//! group of its own, in the server's own directory under collab's private
+//! directory, with only the inherited variables below and those
 //! the person gave. Every write and read waits at most until the idle or
 //! total limit, or /stop; then the process and what it started end.
 
@@ -75,9 +75,10 @@ pub struct Launch<'a> {
     pub program: &'a str,
     pub args: &'a [String],
     pub env: &'a [(String, String)],
-    /// Collab's private directory: the process's working directory is made
-    /// in it.
-    pub base: &'a Path,
+    /// The process's working directory, `mcp_config::work_dir`: one path
+    /// for each server, so a tool that names it stays as approved. It is
+    /// made if it is missing, and kept between processes.
+    pub dir: &'a Path,
     /// Whether the server's stderr reaches the person's terminal: only
     /// while `add` runs.
     pub stderr: bool,
@@ -189,15 +190,14 @@ pub(crate) struct Process {
     jobs: Option<Sender<Vec<u8>>>,
     written: Receiver<io::Result<()>>,
     lines: Receiver<Result<Vec<u8>, Why>>,
-    _dir: tempfile::TempDir,
 }
 
 impl Process {
     pub(crate) fn start(launch: &Launch, limits: &Limits) -> Result<Self, Why> {
         live(limits)?;
-        let dir = tempfile::Builder::new().prefix(".run-").tempdir_in(launch.base).map_err(|e| Why::Start(e.kind()))?;
+        crate::mcp_config::private_dir(launch.dir).map_err(|e| Why::Refused(format!("cannot use its working directory {}: {e}", launch.dir.display())))?;
         let mut cmd = Command::new(launch.program);
-        cmd.args(launch.args).current_dir(dir.path()).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if launch.stderr {
+        cmd.args(launch.args).current_dir(launch.dir).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if launch.stderr {
             Stdio::inherit()
         } else {
             Stdio::null()
@@ -228,7 +228,7 @@ impl Process {
         });
         let (line, lines) = mpsc::sync_channel(LINES);
         thread::spawn(move || read_lines(BufReader::new(stdout), &line));
-        Ok(Self { child: Killer(Arc::new(Mutex::new(Some(child)))), jobs: Some(jobs), written, lines, _dir: dir })
+        Ok(Self { child: Killer(Arc::new(Mutex::new(Some(child)))), jobs: Some(jobs), written, lines })
     }
 
     pub(crate) fn killer(&self) -> Killer {

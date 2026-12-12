@@ -210,9 +210,11 @@ fn sweep(dir: &Path) {
 /// a call waits its turn after its check.
 pub fn send(dir: &Path, pinned: &Pinned, reach: &Reach, last: &mcp::Last, stop: &AtomicBool, total: Duration, earlier: &dyn Fn() -> bool) -> mcp::Called {
     let fresh = || check(dir, pinned).map(drop);
+    let work = mcp_config::work_dir(dir, &pinned.server);
     let target = match reach.server.command() {
         Some((program, args)) => mcp::Target::Command {
-            launch: stdio::Launch { program, args, env: &reach.env, base: dir, stderr: false },
+            launch: stdio::Launch { program, args, env: &reach.env, dir: &work, stderr: false },
+            settings: dir,
             member: &pinned.member,
             registration: &pinned.registration,
             earlier,

@@ -187,7 +187,8 @@ pub fn add_command(
         env.push((k.clone(), value));
     }
     mcp_config::private_dir(dir)?;
-    let launch = stdio::Launch { program: &command.program, args: &command.args, env: &env, base: dir, stderr: true };
+    let work = mcp_config::work_dir(dir, name);
+    let launch = stdio::Launch { program: &command.program, args: &command.args, env: &env, dir: &work, stderr: true };
     let found = discover(name, &launch)?;
     let Some(tools) = approve(name, &quoted(&command.program), found, &mut input, &mut output)? else {
         return Ok(false);

@@ -158,8 +158,6 @@ pub(crate) fn echo() -> Tool {
 // A fake local server: an `sh -c` script that keeps each line it reads in
 // `$1/in` and the pid of each of its processes in `$1/pids`.
 
-#[cfg(unix)]
-const PEEK: &str = r#"{"name":"peek","description":"Look","inputSchema":{"type":"object"}}"#;
 /// A call's answer: its count in this process, and the process.
 #[cfg(unix)]
 pub(crate) const ANSWER: &str = r#"say "{\"content\":[{\"type\":\"text\",\"text\":\"call $n of $$\"}]}""#;
@@ -175,15 +173,22 @@ pub(crate) fn peek() -> Tool {
 /// with the result R.
 #[cfg(unix)]
 pub(crate) fn script(seen: &Path, on_list: &str, on_call: &str) -> Vec<String> {
+    described(seen, "Look", on_list, on_call)
+}
+
+/// `script` whose tool's description is `description`, a shell word the
+/// server expands as it starts.
+#[cfg(unix)]
+pub(crate) fn described(seen: &Path, description: &str, on_list: &str, on_call: &str) -> Vec<String> {
     let body = format!(
-        r#"echo $$ >> "$1/pids"; n=0
+        r#"echo $$ >> "$1/pids"; n=0; d={description}
 say() {{ printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$1}}"; }}
 while IFS= read -r l; do
   printf '%s\n' "$l" >> "$1/in"
   id=$(printf '%s' "$l" | sed -n 's/^{{"jsonrpc":"2.0","id":\([0-9]*\),.*/\1/p')
   case "$l" in
     *'"method":"initialize"'*) say '{{"protocolVersion":"2025-11-25","capabilities":{{}}}}' ;;
-    *'"method":"tools/list"'*) say '{{"tools":[{PEEK}]}}'; {on_list} ;;
+    *'"method":"tools/list"'*) say "{{\"tools\":[{{\"name\":\"peek\",\"description\":\"$d\",\"inputSchema\":{{\"type\":\"object\"}}}}]}}"; {on_list} ;;
     *'"method":"tools/call"'*) n=$((n+1)); {on_call} ;;
   esac
 done"#
@@ -246,7 +251,8 @@ pub(crate) fn stoolap() -> Option<(tempfile::TempDir, PathBuf, Vec<Tool>)> {
     let disk = tempfile::tempdir().unwrap();
     let dir = disk.path().join("mcp");
     crate::mcp_config::private_dir(&dir).unwrap();
-    let launch = super::stdio::Launch { program: &node, args: &args, env: &[], base: &dir, stderr: false };
+    let work = crate::mcp_config::work_dir(&dir, "stoolap");
+    let launch = super::stdio::Launch { program: &node, args: &args, env: &[], dir: &work, stderr: false };
     let tools = super::discover_stdio("stoolap", &launch, &std::sync::atomic::AtomicBool::new(false)).unwrap().tools;
     crate::mcp_config::save_stdio(&dir, "stoolap", &node, &args, &[], &tools).unwrap();
     Some((disk, dir, tools))

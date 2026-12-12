@@ -30,13 +30,19 @@ fn script(body: &str, seen: &Path) -> Vec<String> {
     vec!["-c".into(), format!("echo $$ > \"$1/pid\"; {body}"), "sh".into(), seen.to_str().unwrap().into()]
 }
 
-fn launch<'a>(args: &'a [String], env: &'a [(String, String)], base: &'a Path) -> Launch<'a> {
-    Launch { program: "/bin/sh", args, env, base, stderr: false }
+fn launch<'a>(args: &'a [String], env: &'a [(String, String)], dir: &'a Path) -> Launch<'a> {
+    Launch { program: "/bin/sh", args, env, dir, stderr: false }
 }
 
-fn discover(args: &[String], base: &Path, idle: Duration) -> Result<mcp::Discovery, Why> {
+fn discover(args: &[String], dir: &Path, idle: Duration) -> Result<mcp::Discovery, Why> {
     let stop = AtomicBool::new(false);
-    mcp::discover_stdio_within("fake", &launch(args, &[], base), &stop, idle, Duration::from_secs(20)).map_err(|e| e.why)
+    mcp::discover_stdio_within("fake", &launch(args, &[], dir), &stop, idle, Duration::from_secs(20)).map_err(|e| e.why)
+}
+
+/// A working directory as collab makes it: writable by its owner only.
+fn private() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o700)).tempdir().unwrap()
 }
 
 fn alive(pid: &str) -> bool {
@@ -54,14 +60,9 @@ fn gone(seen: &Path, name: &str) -> bool {
     })
 }
 
-/// No `.run-` directory is left in `base`.
-fn no_run_dir(base: &Path) -> bool {
-    fs::read_dir(base).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".run-"))
-}
-
 #[test]
 fn a_local_server_lists_its_tools_past_notifications_other_answers_and_its_own_requests() {
-    let (base, seen) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (base, seen) = (private(), tempfile::tempdir().unwrap());
     let notes = r#"{"jsonrpc":"2.0","method":"notifications/message","params":{}}"#;
     let request = r#"{"jsonrpc":"2.0","id":7,"method":"roots/list"}"#;
     let other = r#"{"jsonrpc":"2.0","id":99,"result":{}}"#;
@@ -69,7 +70,8 @@ fn a_local_server_lists_its_tools_past_notifications_other_answers_and_its_own_r
         "pwd > \"$1/cwd\"; env > \"$1/env\"; read l; echo \"$l\" >> \"$1/in\"; printf '%s\\n' '{notes}' '{request}' '{other}' '{INIT}'; \
          for i in 1 2 3; do read l; echo \"$l\" >> \"$1/in\"; done; printf '%s\\n' '{LIST}'; read l"
     );
-    let found = discover(&script(&body, seen.path()), base.path(), Duration::from_secs(10)).unwrap();
+    let work = base.path().join("fake.run");
+    let found = discover(&script(&body, seen.path()), &work, Duration::from_secs(10)).unwrap();
     assert_eq!(found.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["peek"]);
     let sent = fs::read_to_string(seen.path().join("in")).unwrap();
     let sent: Vec<serde_json::Value> = sent.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -78,10 +80,11 @@ fn a_local_server_lists_its_tools_past_notifications_other_answers_and_its_own_r
     assert_eq!(sent[2]["method"], "notifications/initialized");
     assert_eq!((sent[3]["method"].as_str(), sent[3]["id"].as_u64()), (Some("tools/list"), Some(2)));
     assert!(gone(seen.path(), "pid"));
-    // its own empty directory in collab's, gone with it
+    // the directory it was given, made private, kept after it
     let cwd = fs::read_to_string(seen.path().join("cwd")).unwrap();
-    assert!(Path::new(cwd.trim()).starts_with(fs::canonicalize(base.path()).unwrap()));
-    assert!(no_run_dir(base.path()));
+    assert_eq!(Path::new(cwd.trim()), fs::canonicalize(&work).unwrap());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(fs::metadata(&work).unwrap().permissions().mode() & 0o777, 0o700);
     // only the inherited variables
     let env = fs::read_to_string(seen.path().join("env")).unwrap();
     for line in env.lines() {
@@ -92,7 +95,7 @@ fn a_local_server_lists_its_tools_past_notifications_other_answers_and_its_own_r
 
 #[test]
 fn a_local_server_gets_the_persons_variables_and_no_other() {
-    let (base, seen) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (base, seen) = (private(), tempfile::tempdir().unwrap());
     let args = script("env > \"$1/env\"", seen.path());
     let env = [("FAKE_KEY".to_owned(), "fake value".to_owned()), ("PATH".to_owned(), "/fake/bin:/usr/bin:/bin".to_owned())];
     let stop = AtomicBool::new(false);
@@ -106,7 +109,7 @@ fn a_local_server_gets_the_persons_variables_and_no_other() {
 
 #[test]
 fn each_bad_answer_ends_in_bounded_time_with_its_reason_and_no_process() {
-    let base = tempfile::tempdir().unwrap();
+    let base = private();
     let cases: [(&str, Why); 4] = [
         // a line longer than BODY_MAX, read only that far
         ("head -c 5000000 /dev/zero | tr '\\0' a; sleep 30", Why::TooLong),
@@ -124,12 +127,22 @@ fn each_bad_answer_ends_in_bounded_time_with_its_reason_and_no_process() {
         assert!(started.elapsed() < Duration::from_secs(5), "{body}");
         assert!(gone(seen.path(), "pid"), "{body}");
     }
-    assert!(no_run_dir(base.path()));
+}
+
+/// A working directory that is a link starts nothing and says why.
+#[test]
+fn a_linked_working_directory_starts_nothing() {
+    let (base, seen) = (private(), tempfile::tempdir().unwrap());
+    let work = base.path().join("fake.run");
+    std::os::unix::fs::symlink(seen.path(), &work).unwrap();
+    let error = discover(&script("", seen.path()), &work, Duration::from_secs(5)).unwrap_err();
+    assert!(matches!(&error, Why::Refused(why) if why.starts_with("cannot use its working directory")), "{error:?}");
+    assert!(!seen.path().join("pid").exists());
 }
 
 #[test]
 fn a_server_that_reads_no_stdin_ends_the_write_in_bounded_time() {
-    let (base, seen) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (base, seen) = (private(), tempfile::tempdir().unwrap());
     let args = script("sleep 30", seen.path());
     let stop = AtomicBool::new(false);
     let limits = Limits { stop: &stop, idle: Duration::from_millis(500), until: Instant::now() + Duration::from_secs(20) };
@@ -145,7 +158,7 @@ fn a_server_that_reads_no_stdin_ends_the_write_in_bounded_time() {
 
 #[test]
 fn stop_ends_a_blocked_write_and_a_wait_at_once() {
-    let (base, seen) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (base, seen) = (private(), tempfile::tempdir().unwrap());
     let args = script("sleep 30", seen.path());
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -166,7 +179,7 @@ fn stop_ends_a_blocked_write_and_a_wait_at_once() {
 
 #[test]
 fn a_stop_or_a_spent_limit_before_the_start_starts_nothing() {
-    let base = tempfile::tempdir().unwrap();
+    let base = private();
     for (stopped, total, why) in [(true, Duration::from_secs(20), Why::Stopped), (false, Duration::ZERO, Why::TooLong)] {
         let seen = tempfile::tempdir().unwrap();
         let stop = AtomicBool::new(stopped);
@@ -176,7 +189,6 @@ fn a_stop_or_a_spent_limit_before_the_start_starts_nothing() {
         std::thread::sleep(Duration::from_millis(100));
         assert!(!seen.path().join("pid").exists(), "{why:?}");
     }
-    assert!(no_run_dir(base.path()));
 }
 
 /// A reader that counts the bytes it gave.
@@ -210,18 +222,17 @@ fn a_fast_server_fills_no_more_than_the_lines_channel_and_frees_the_reader_at_th
 
 #[test]
 fn a_server_flooding_notifications_ends_in_bounded_time_with_no_process() {
-    let (base, seen) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (base, seen) = (private(), tempfile::tempdir().unwrap());
     let body = r#"read l; yes '{"jsonrpc":"2.0","method":"notifications/message","params":{}}'"#;
     let started = Instant::now();
     assert_eq!(discover(&script(body, seen.path()), base.path(), Duration::from_secs(5)).unwrap_err(), Why::TooLong);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(gone(seen.path(), "pid"));
-    assert!(no_run_dir(base.path()));
 }
 
 #[test]
 fn a_grandchild_that_keeps_stdout_open_holds_no_wait() {
-    let (base, seen) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (base, seen) = (private(), tempfile::tempdir().unwrap());
     // a session of its own, out of the group's reach; it inherits stdout
     let body = "perl -MPOSIX -e 'POSIX::setsid() > 0 or die; exec @ARGV' sleep 300 & echo $! > \"$1/grandchild\"; sleep 30";
     let started = Instant::now();
@@ -233,7 +244,7 @@ fn a_grandchild_that_keeps_stdout_open_holds_no_wait() {
 
 #[test]
 fn ctrl_c_during_add_ends_the_servers_tree() {
-    let (base, seen) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (base, seen) = (private(), tempfile::tempdir().unwrap());
     let body = "sleep 300 & echo $! > \"$1/grandchild\"; sleep 30";
     let args = script(body, seen.path());
     let interrupt = Interrupt::catch();

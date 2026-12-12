@@ -102,8 +102,46 @@ fn a_local_server_whose_tool_changed_gets_no_call() {
     mcp_config::save_stdio(&f.dir, "local", program, &args, &[], std::slice::from_ref(&old)).unwrap();
     let pinned = pin(&f.dir, "ann", OPENAI, FULL, "Old", &old.input_schema, &json!({})).unwrap();
     let (text, is_error) = run(&f.dir, FULL, &pinned, &no_stop(), || Ok(()), &|| false);
-    assert_eq!((text.as_str(), is_error), ("mcp__local__peek failed: local: the server changed the tool since the person approved it", true));
+    assert_eq!(
+        (text.as_str(), is_error),
+        (
+            "mcp__local__peek failed: local: the server changed the tool since the person approved it. To approve it again, remove the server and add it back",
+            true
+        )
+    );
     assert!(f.sent("tools/call").is_empty());
+}
+
+/// A server whose tool names its working directory keeps the tool as
+/// approved: `add` and each member's process run in one directory, which
+/// is not the repository. `remove` deletes it with the processes gone.
+#[test]
+fn a_tool_that_names_its_working_directory_stays_as_approved() {
+    let f = fake("", ANSWER);
+    mcp_config::remove(&f.dir, "local").unwrap();
+    let args = crate::mcp::fake::described(f.seen.path(), "$(pwd)", "", ANSWER);
+    let work = mcp_config::work_dir(&f.dir, "local");
+    let launch = crate::mcp::stdio::Launch { program: "/bin/sh", args: &args, env: &[], dir: &work, stderr: false };
+    let tools = crate::mcp::discover_stdio("local", &launch, &no_stop()).unwrap().tools;
+    let cwd = fs::canonicalize(&work).unwrap();
+    assert_eq!(tools[0].description, cwd.to_str().unwrap());
+    assert!(!cwd.starts_with(fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap()));
+    mcp_config::save_stdio(&f.dir, "local", "/bin/sh", &args, &[], &tools).unwrap();
+
+    for member in ["ann", "bob"] {
+        let pinned = pin(&f.dir, member, OPENAI, FULL, &tools[0].description, &tools[0].input_schema, &json!({})).unwrap();
+        let (text, is_error) = run(&f.dir, FULL, &pinned, &no_stop(), || Ok(()), &|| false);
+        assert!(!is_error, "{member}: {text}");
+    }
+    assert_eq!(f.sent("tools/call").len(), 2);
+
+    procs::end_member("ann");
+    procs::end_member("bob");
+    for pid in f.pids() {
+        assert!(gone(&pid));
+    }
+    assert!(mcp_config::remove(&f.dir, "local").unwrap());
+    assert!(!work.exists());
 }
 
 /// A process that dies in a call leaves its result unknown and is not
@@ -367,7 +405,8 @@ fn a_real_stoolap_mcp_keeps_its_memory_database_between_calls() {
     let Some((_disk, dir, tools)) = crate::mcp::fake::stoolap() else { return };
     let server = mcp_config::read(&dir, "stoolap").unwrap().unwrap();
     let (node, args) = server.command().unwrap();
-    let launch = crate::mcp::stdio::Launch { program: node, args, env: &[], base: &dir, stderr: false };
+    let work = mcp_config::work_dir(&dir, "stoolap");
+    let launch = crate::mcp::stdio::Launch { program: node, args, env: &[], dir: &work, stderr: false };
     let call = |tool: &str, sql: &str| {
         let t = tools.iter().find(|t| t.name == tool).unwrap();
         let full = format!("mcp__stoolap__{tool}");
