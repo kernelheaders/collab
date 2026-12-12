@@ -3581,6 +3581,36 @@ fn an_mcp_card_shows_its_pinned_target_and_arguments() {
     assert!(app.asks.is_empty());
 }
 
+/// The cost of a Claude member's MCP ask as the TUI takes it, per ask:
+/// `taskset -c 2 cargo nextest run --run-ignored only mcp_ask_cost --no-capture`.
+#[test]
+#[ignore]
+fn mcp_ask_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = App::offline(&["alice"]);
+    app.agents[0].harness = harness::Kind::Claude;
+    let rounds = 2000;
+    let events: Vec<_> = (0..rounds)
+        .map(|n| AgentEvent::McpAsk {
+            request_id: format!("r{n}"),
+            tool: "mcp__collab__stoolap__version".into(),
+            input: serde_json::json!({"text": "hi"}),
+            server: "stoolap".into(),
+            target: "Send to MCP server stoolap at https://mcp.example.invalid:443/v1, tool version".into(),
+            name: "version".into(),
+            warning: false,
+        })
+        .collect();
+    let (allocs, bytes, at) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), std::time::Instant::now());
+    for e in events {
+        app.agent_event(0, e);
+    }
+    let took = at.elapsed() / rounds;
+    let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / u64::from(rounds), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / u64::from(rounds));
+    assert_eq!(app.asks.len(), rounds as usize);
+    println!("mcp ask: {took:?}, {allocs} allocations, {bytes} bytes per ask");
+}
+
 /// An MCP card names the server as the person added it and the tool as
 /// the server lists it, escaped as at add, on every platform: never the
 /// full name the model calls. An Antigravity member's own line of the

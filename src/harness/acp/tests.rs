@@ -425,6 +425,37 @@ fn a_tool_call_is_named_by_its_harness_before_it_is_emitted() {
     }
 }
 
+/// The cost of an Antigravity member's call of a person's MCP tool as a
+/// stream event, named as its line shows it, per event:
+/// `taskset -c 2 cargo nextest run --run-ignored only tool_call_cost --no-capture`.
+#[test]
+#[ignore]
+fn tool_call_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("mcp");
+    let (url, _log) = crate::mcp::fake::serve(crate::mcp::fake::recorded("call_json"));
+    crate::mcp_config::save(&dir, "fixture", &url, None, &[crate::mcp::fake::echo()]).unwrap();
+    let db = stoolap::Database::open("memory://").unwrap();
+    crate::store::init_schema(&db).unwrap();
+    crate::runtime::forward::list(&crate::store::Session::new(db).unwrap(), Some(&dir), "ann", &std::sync::atomic::AtomicBool::new(false), drop);
+    let update = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "call_mcp_tool",
+        "rawInput": {"ServerName": "collab", "ToolName": "fixture__fixture_echo", "Arguments": {"text": "hi"}}});
+    let shown: Shown = Box::new(|tool, input| crate::runtime::forward::acp_line("ann", tool, input));
+    let (rounds, mut named) = (20_000u32, 0);
+    let (allocs, bytes, at) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), std::time::Instant::now());
+    for _ in 0..rounds {
+        updates(Some("tool_call"), &update, Some(&shown), &mut String::new(), &mut String::new(), &mut |e| {
+            named += usize::from(matches!(e, AgentEvent::ToolUse { name, .. } if name == "fixture · fixture_echo"));
+            true
+        });
+    }
+    let took = at.elapsed() / rounds;
+    let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / u64::from(rounds), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / u64::from(rounds));
+    assert_eq!(named, rounds as usize);
+    println!("tool call: {took:?}, {allocs} allocations, {bytes} bytes per event");
+}
+
 #[test]
 fn an_acp_title_is_not_a_tool_key() {
     let (mut client, rx, probe) = launch("unnamed", Permission::Ask, None);

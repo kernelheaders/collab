@@ -231,6 +231,12 @@ pub enum AgentEvent {
     AskWithdrawn {
         request_id: String,
     },
+    /// A request the member's provider adapter refuses before a card,
+    /// with `why`, which the member reads.
+    Refused {
+        request_id: String,
+        why: String,
+    },
     /// The tokens the member's context holds, after one of its replies, and
     /// how long the prompt cache it wrote lasts (none if it wrote none).
     Context(u64, Option<Duration>),

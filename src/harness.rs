@@ -35,6 +35,7 @@ use serde_json::Value;
 
 use crate::platform::paths::Paths;
 use crate::runtime::agents::AgentEvent;
+use crate::runtime::hub::Hub;
 
 /// What a member's program starts with: who and where it is, and how it
 /// goes on.
@@ -110,6 +111,16 @@ const WRAPPER: Features = Features {
     side_chat: None,
 };
 
+/// What collab does with an ask of a person's MCP tool before a card.
+pub(crate) enum McpAsk {
+    /// Show the card, with the call whose warning it shows, if any.
+    Card(Option<String>),
+    /// Allow it once under its saved approval: the call checks it again.
+    Saved,
+    /// Refuse it, with why.
+    Refuse(String),
+}
+
 impl Kind {
     pub const ALL: [Self; 4] = [Self::Claude, Self::Wrapper, Self::OpenAi, Self::Antigravity];
 
@@ -119,6 +130,17 @@ impl Kind {
             Self::Wrapper => &WRAPPER,
             Self::OpenAi => &openai::member::FEATURES,
             Self::Antigravity => &antigravity::FEATURES,
+        }
+    }
+
+    /// What collab does with member `name`'s pinned ask `request_id` of a
+    /// person's MCP tool `tool` with `input`, before a card. `blocked`:
+    /// the member is stopped or in plan mode. A provider whose harness
+    /// chose already gets its card.
+    pub(crate) fn mcp_ask(self, hub: &Hub, name: &str, request_id: &str, tool: &str, input: &Value, blocked: impl FnOnce() -> bool) -> McpAsk {
+        match self {
+            Self::Claude => claude::mcp_ask(hub, name, request_id, tool, input, blocked),
+            Self::Wrapper | Self::OpenAi | Self::Antigravity => McpAsk::Card(None),
         }
     }
 

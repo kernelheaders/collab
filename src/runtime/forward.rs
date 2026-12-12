@@ -215,6 +215,7 @@ fn pin(name: &str, dir: Option<&Path>, full: &str, args: &Value) -> Result<Pinne
 
 /// Why member `name`'s request `request_id` is refused without a card:
 /// its call could not be pinned.
+#[cfg(test)]
 pub(crate) fn refusal(name: &str, request_id: &str) -> Option<String> {
     match grants().asked(name, request_id)? {
         Err(why) => Some(format!("{why}.")),

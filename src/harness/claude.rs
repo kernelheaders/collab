@@ -28,8 +28,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Answer, Harness, Launch, Started, Turn, hook_command, own_env, read};
+use super::{Answer, Harness, Launch, McpAsk, Started, Turn, hook_command, own_env, read};
 use crate::runtime::agents::{AgentEvent, Init, Limit, allowed, with_rule, workdir};
+use crate::runtime::hub::Hub;
 use crate::store::Paid;
 use crate::trust::{self, Blocked, Snapshot};
 
@@ -449,8 +450,26 @@ pub(crate) fn member_events(name: &str, mcp: Option<&std::path::Path>, m: Value)
     let (tool, input) = (tool.to_owned(), r["input"].clone());
     vec![match crate::runtime::forward::asked(name, mcp, &request_id, call, &tool, &input) {
         Ok((server, target, name)) => AgentEvent::McpAsk { request_id, tool, input, server, target, name, warning: false },
-        Err(_) => AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null },
+        Err(why) => AgentEvent::Refused { request_id, why: format!("{tool} refused: {why}.") },
     }]
+}
+
+/// What collab does with member `name`'s pinned ask `request_id` of a
+/// person's MCP tool `tool` with `input`, before a card: refused while
+/// `blocked`; a card that shows the warning of an unknown result; or
+/// once under its saved approval. The store read ends before the saved
+/// approval takes the grants lock.
+pub(crate) fn mcp_ask(hub: &Hub, name: &str, request_id: &str, tool: &str, input: &Value, blocked: impl FnOnce() -> bool) -> McpAsk {
+    if blocked() {
+        return McpAsk::Refuse("A personal MCP tool cannot run here.".into());
+    }
+    let session = crate::store::mcp_calls(name);
+    match hub.read(|s| s.mcp_warning(&session, tool)) {
+        Ok(Some(call)) => McpAsk::Card(Some(call)),
+        Ok(None) if crate::runtime::forward::use_saved(name, request_id, input) => McpAsk::Saved,
+        Ok(None) => McpAsk::Card(None),
+        Err(e) => McpAsk::Refuse(format!("Collab cannot read its calls: {e}")),
+    }
 }
 
 /// A line of Claude Code's stream-json, read.
@@ -717,8 +736,8 @@ mod tests {
     use super::*;
 
     /// A permission request for a person's MCP tool that collab's server
-    /// lists goes to `forward`: one it cannot pin shows as an ask that
-    /// the card refuses with why. Any other request reads as before.
+    /// lists goes to `forward`: one it cannot pin is refused with why,
+    /// with no card. Any other request reads as before.
     #[test]
     fn a_forwarded_mcp_request_is_pinned_or_refused() {
         let request = |tool: &str| {
@@ -726,7 +745,8 @@ mod tests {
                 "input": {"text": "hi"}, "decision_reason": "collab asks the person of each MCP call; mode auto", "tool_use_id": "toolu_1"}})
         };
         let events = member_events("ann", None, request("mcp__collab__fixture__echo"));
-        assert!(matches!(&events[..], [AgentEvent::Ask { request_id, tool, .. }] if request_id == "r1" && tool == "mcp__collab__fixture__echo"));
+        let [AgentEvent::Refused { request_id, why }] = &events[..] else { panic!("not refused") };
+        assert_eq!((request_id.as_str(), why.as_str()), ("r1", "mcp__collab__fixture__echo refused: this member has no MCP server settings."));
         assert_eq!(crate::runtime::forward::refusal("ann", "r1").as_deref(), Some("this member has no MCP server settings."));
         assert_eq!(crate::runtime::forward::refusal("bob", "r1"), None, "another member's request");
         let events = member_events("ann", None, request("mcp__collab__post"));

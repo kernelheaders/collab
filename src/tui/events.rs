@@ -571,11 +571,9 @@ impl App {
                     self.error(format!("could not answer @{name}: {e}"));
                 }
             }
-            // a person's MCP tool that collab's server lists, whose call
-            // could not be pinned for its card: refused with why
-            AgentEvent::Ask { request_id, tool, .. } if crate::runtime::forward::is_forwarded(&tool) && self.agents[i].harness == harness::Kind::Claude => {
-                let why = crate::runtime::forward::refusal(&name, &request_id).unwrap_or_else(|| "collab could not pin this call.".into());
-                if let Err(e) = self.agents[i].refuse(&request_id, &format!("{tool} refused: {why}")) {
+            // a request the member's provider adapter refused before a card
+            AgentEvent::Refused { request_id, why } => {
+                if let Err(e) = self.agents[i].refuse(&request_id, &why) {
                     self.error(format!("could not answer @{name}: {e}"));
                 }
             }
@@ -594,34 +592,25 @@ impl App {
                     // where the call goes, as pinned for it: not read again from the settings
                     AgentEvent::McpAsk { request_id, tool, input, server, target, name: mcp_name, warning } => {
                         warning_shown = warning;
-                        if self.agents[i].harness == harness::Kind::Claude {
-                            use crate::runtime::forward;
-                            let why = if self.agents[i].stopped || self.agents[i].mode(&self.opts) == "plan" {
-                                Some("A personal MCP tool cannot run here.".into())
-                            } else {
-                                let session = crate::store::mcp_calls(&name);
-                                match self.hub.read(|s| s.mcp_warning(&session, &tool)) {
-                                    Ok(Some(call)) => {
-                                        warning_shown = true;
-                                        mcp_warning = Some((tool.clone(), call));
-                                        None
-                                    }
-                                    Ok(None) if forward::use_saved(&name, &request_id, &input) => {
-                                        if let Err(e) = self.agents[i].answer(&request_id, &input, &Value::Null, true, false) {
-                                            self.error(format!("could not answer @{name}: {e}"));
-                                        }
-                                        return;
-                                    }
-                                    Ok(None) => None,
-                                    Err(e) => Some(format!("Collab cannot read its calls: {e}")),
-                                }
-                            };
-                            if let Some(why) = why {
-                                if let Err(e) = self.agents[i].refuse(&request_id, &why) {
-                                    self.error(format!("could not answer @{name}: {e}"));
-                                }
-                                return;
+                        // the provider adapter's choice before a card
+                        let a = &self.agents[i];
+                        let blocked = || a.stopped || a.mode(&self.opts) == "plan";
+                        use harness::McpAsk;
+                        let answered = match a.harness.mcp_ask(&self.hub, &name, &request_id, &tool, &input, blocked) {
+                            McpAsk::Card(None) => None,
+                            McpAsk::Card(Some(call)) => {
+                                warning_shown = true;
+                                mcp_warning = Some((tool.clone(), call));
+                                None
                             }
+                            McpAsk::Saved => Some(self.agents[i].answer(&request_id, &input, &Value::Null, true, false)),
+                            McpAsk::Refuse(why) => Some(self.agents[i].refuse(&request_id, &why)),
+                        };
+                        if let Some(answered) = answered {
+                            if let Err(e) = answered {
+                                self.error(format!("could not answer @{name}: {e}"));
+                            }
+                            return;
                         }
                         let title = crate::mcp_tools::title(&server, &mcp_name);
                         (request_id, tool, input, Value::Null, false, Some(secrets::mask(&target)), Some(title))

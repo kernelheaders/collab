@@ -54,6 +54,38 @@ fn card(name: &str, dir: &Path, request: &str, call: &str, args: &Value, allow: 
     answered(name, request, allow.then_some(args));
 }
 
+/// The Claude adapter's choice before a card: refused while the member
+/// is blocked; a card; once under a saved approval; a card with the
+/// warning of an unknown result, also under a saved approval. Another
+/// provider chose in its own harness.
+#[test]
+fn a_claude_ask_is_refused_carded_saved_or_warned() {
+    use crate::harness::{Kind, McpAsk};
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("mcp");
+    fixture(&dir);
+    let hub = Hub::new(store()).unwrap();
+    let (member, args) = ("claude-choice", json!({"text": "one"}));
+    hub.read(|s| list(s, Some(&dir), member, &AtomicBool::new(false)));
+    let ask = |request: &str, blocked: bool| Kind::Claude.mcp_ask(&hub, member, request, FULL, &args, || blocked);
+    asked(member, Some(&dir), "r1", "c1", FULL, &args).unwrap();
+    assert!(matches!(ask("r1", true), McpAsk::Refuse(why) if why == "A personal MCP tool cannot run here."));
+    assert!(matches!(ask("r1", false), McpAsk::Card(None)));
+    assert!(matches!(Kind::OpenAi.mcp_ask(&hub, member, "r1", FULL, &args, || true), McpAsk::Card(None)));
+    let (_, once) = answer_with_pin(member, "r1", Some(&args)).unwrap();
+    assert!(once.answer_notice(&dir, true).is_none());
+
+    asked(member, Some(&dir), "r2", "c2", FULL, &args).unwrap();
+    assert!(matches!(ask("r2", false), McpAsk::Saved));
+    let session = mcp_calls(member);
+    hub.read(|s| {
+        s.call_started(&session, "lost", FULL).unwrap();
+        s.mcp_unknown(&session, "lost", FULL, "unknown", false).unwrap();
+    });
+    asked(member, Some(&dir), "r3", "c3", FULL, &args).unwrap();
+    assert!(matches!(ask("r3", false), McpAsk::Card(Some(call)) if call == "lost"));
+}
+
 #[test]
 fn a_claude_saved_approval_still_needs_the_bound_permission_and_can_be_revoked() {
     let home = tempfile::tempdir().unwrap();
