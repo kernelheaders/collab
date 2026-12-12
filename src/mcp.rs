@@ -37,6 +37,12 @@ use crate::harness::http;
 pub const PROTOCOL: &str = "2025-11-25";
 /// The longest name a model's function may have: `mcp__<server>__<tool>`.
 pub const NAME_MAX: usize = 64;
+
+/// Whether `tool` of `server`, named `{ns}{server}__{tool}` on a
+/// platform, fits in `NAME_MAX`.
+pub fn fits(ns: &str, server: &str, tool: &str) -> bool {
+    ns.len() + server.len() + "__".len() + tool.len() <= NAME_MAX
+}
 const DESCRIPTION_MAX: usize = 4 << 10;
 const SCHEMA_MAX: usize = 16 << 10;
 const RESULT_MAX: usize = 64 << 10;
@@ -407,7 +413,7 @@ fn check_tools(server: &str, offered: Vec<Value>) -> Discovery {
         let shown = clean(name, NAME_MAX);
         let why = if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
             Some("its name is not letters, digits, _ and -")
-        } else if "mcp__".len() + server.len() + "__".len() + name.len() > NAME_MAX {
+        } else if !fits("mcp__", server, name) {
             Some("mcp__<server>__<tool> is longer than 64 characters")
         } else if found.tools.iter().any(|t| t.name == name) {
             Some("another tool has its name")

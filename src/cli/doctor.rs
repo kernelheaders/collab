@@ -128,7 +128,7 @@ fn mcp_checks(dir: Result<&Path, &io::Error>, stop: &AtomicBool, limit: Duration
 /// the `collab` server does not offer to Claude Code and Antigravity
 /// members: its full name there is longer than `mcp::NAME_MAX`.
 fn checked(name: &str, status: &str, tools: &[mcp::Tool]) -> Vec<Line> {
-    let long = tools.iter().filter(|t| mcp_tools::full_name(mcp_tools::COLLAB, name, &t.name).len() > mcp::NAME_MAX);
+    let long = tools.iter().filter(|t| !mcp::fits(mcp_tools::COLLAB, name, &t.name));
     std::iter::once(line(Mark::Ok, format!("MCP {name}: {status}"), ""))
         .chain(long.map(|t| {
             line(

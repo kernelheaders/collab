@@ -130,7 +130,7 @@ pub fn offer(dir: &Path, ns: &str, stop: &AtomicBool) -> Offer {
                 Some("the person did not approve it as the server offers it now")
             } else if tool.input_schema.get("type").and_then(Value::as_str) != Some("object") {
                 Some("its input schema is not of type object")
-            } else if full.len() > mcp::NAME_MAX {
+            } else if !mcp::fits(ns, &name, &tool.name) {
                 Some("its full name is longer than 64 characters")
             } else {
                 None
