@@ -94,21 +94,12 @@ fn mcp_http_call_cost() {
     let call = |i: u32| {
         let id = i.to_string();
         let pinned = pin();
-        let warning = s.mcp_warning("s", full).unwrap();
-        let permitted = pinned.always_allowed() && warning.is_none();
+        let record = Record { store: &s, session: "s", id: &id, full, scope: full };
+        let (permitted, _) = record.approval(&pinned).unwrap();
         assert_eq!(permitted, saved);
-        let (text, failed, _, _) = run_until(
-            &dir,
-            full,
-            &pinned,
-            &no_stop(),
-            Instant::now() + mcp::TOTAL,
-            permitted,
-            || s.call_started("s", &id, full).map_err(|e| e.to_string()),
-            &|| false,
-        );
-        assert!(!failed, "{text}");
-        s.call_done("s", &id, &text, failed).unwrap();
+        let ran = record.run(&dir, &pinned, &no_stop(), Instant::now() + mcp::TOTAL, permitted, || Ok(()), || {});
+        assert!(ran.kept && !ran.is_error, "{}", ran.text);
+        record.finish(&ran, true).unwrap();
     };
     call(0);
     let (a, b, start) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), Instant::now());
@@ -121,6 +112,53 @@ fn mcp_http_call_cost() {
         (crate::ALLOC_BYTES.load(Relaxed) - b) / u64::from(n.get()),
         start.elapsed() / n.get()
     );
+}
+
+/// The steps every provider's MCP call shares: a call `ready` refuses is
+/// neither kept nor sent; one sent is kept started, then done; one whose
+/// effect is unknown warns the next call in its scope, which then asks
+/// the person even with a saved approval, until a card is answered.
+#[test]
+fn a_record_keeps_a_call_and_warns_of_an_unknown_one() {
+    use crate::store::Call;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("mcp");
+    let (url, log) = serve(recorded("call_json"));
+    let tool = echo();
+    mcp_config::save(&dir, "fixture", &url, None, std::slice::from_ref(&tool)).unwrap();
+    let db = stoolap::Database::open("memory://").unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let s = crate::store::Session::new(db).unwrap();
+    let full = "mcp__fixture__fixture_echo";
+    let args = json!({"text": "hello"});
+    let pinned = pin(&dir, "ann", OPENAI, full, &tool.description, &tool.input_schema, &args).unwrap();
+    pinned.save_approval(&dir).unwrap();
+    let pinned = pin(&dir, "ann", OPENAI, full, &tool.description, &tool.input_schema, &args).unwrap();
+    let record = |id| Record { store: &s, session: "s", id, full, scope: full };
+    assert_eq!(record("1").approval(&pinned), Ok((true, None)));
+
+    let ran = record("1").run(&dir, &pinned, &no_stop(), Instant::now() + mcp::TOTAL, true, || Err("plan mode".into()), || panic!("not kept"));
+    assert!(!ran.kept && ran.is_error, "{}", ran.text);
+    record("1").finish(&ran, true).unwrap();
+    assert!(s.call_of("s", "1").unwrap().is_none(), "refused: not kept");
+    let sent = || log.lock().unwrap().iter().filter(|m| m.json()["method"] == "tools/call").count();
+    assert_eq!(sent(), 0, "refused: not sent");
+
+    let mut started = false;
+    let ran = record("2").run(&dir, &pinned, &no_stop(), Instant::now() + mcp::TOTAL, true, || Ok(()), || started = true);
+    assert!(started && ran.kept && !ran.is_error && !ran.uncertain, "{}", ran.text);
+    assert!(matches!(s.call_of("s", "2").unwrap(), Some(Call::Started(_))), "kept before its result");
+    record("2").finish(&ran, true).unwrap();
+    assert!(matches!(s.call_of("s", "2").unwrap(), Some(Call::Done { is_error: false, .. })));
+    assert_eq!(sent(), 1);
+
+    s.call_started("s", "3", full).unwrap();
+    let unknown = record::Ran { text: "unknown".into(), is_error: true, uncertain: true, notice: None, kept: true };
+    record("3").finish(&unknown, false).unwrap();
+    let (saved, warning) = record("4").approval(&pinned).unwrap();
+    assert_eq!((saved, warning.as_deref()), (false, Some("3")), "a warning asks the person");
+    record("4").reviewed(warning).unwrap();
+    assert_eq!(record("5").approval(&pinned), Ok((true, None)));
 }
 
 #[test]

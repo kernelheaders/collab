@@ -356,11 +356,11 @@ impl Member<'_> {
             Ok(pinned) => pinned,
             Err(why) => return refused(&why),
         };
-        let warning = match self.store.mcp_warning(&self.session, &p.name) {
-            Ok(warning) => warning,
-            Err(e) => return refused(&format!("Collab cannot read its calls: {e}")),
+        let record = crate::mcp_tools::Record { store: self.store, session: &self.session, id: &p.id, full: &p.name, scope: &p.name };
+        let (saved_approval, warning) = match record.approval(&pinned) {
+            Ok(approval) => approval,
+            Err(why) => return refused(&why),
         };
-        let saved_approval = pinned.always_allowed() && warning.is_none();
         if !saved_approval {
             let (server, target, name) = pinned.target();
             let card = AgentEvent::McpAsk {
@@ -376,11 +376,10 @@ impl Member<'_> {
             if self.stop.load(Ordering::SeqCst) {
                 return refused("the person stopped the turn");
             }
-            if let Some(call) = warning
-                && answer.is_ok()
-                && let Err(e) = self.store.mcp_reviewed(&self.session, &p.name, &call)
+            if answer.is_ok()
+                && let Err(why) = record.reviewed(warning)
             {
-                return refused(&format!("Collab cannot keep the approval: {e}"));
+                return refused(&why);
             }
             match answer {
                 Err(why) => return refused(&why),
@@ -394,44 +393,20 @@ impl Member<'_> {
                 }
             }
         }
-        let mut kept = false;
-        let earlier = || self.store.mcp_called(&self.session, pinned.prefix(&p.name), &p.id);
-        let (text, is_error, uncertain, notice) = crate::mcp_tools::run_until(
-            dir,
-            &p.name,
-            &pinned,
-            self.stop,
-            std::time::Instant::now() + crate::mcp::TOTAL,
-            saved_approval,
-            || {
-                if self.with_mode(mode, |mode| mode == "plan") {
-                    return Err(permit::MCP_PLAN_REFUSAL.into());
-                }
-                let started = self.store.call_started(&self.session, &p.id, &p.name).map_err(|e| e.to_string());
-                kept = started.is_ok();
-                if kept && saved_approval {
-                    emit(AgentEvent::McpNotice(pinned.allowed_notice(args)));
-                }
-                started
-            },
-            &earlier,
-        );
-        if let Some(note) = notice {
+        let ready = || if self.with_mode(mode, |mode| mode == "plan") { Err(permit::MCP_PLAN_REFUSAL.into()) } else { Ok(()) };
+        let started = || {
+            if saved_approval {
+                emit(AgentEvent::McpNotice(pinned.allowed_notice(args)));
+            }
+        };
+        let mut ran = record.run(dir, &pinned, self.stop, std::time::Instant::now() + crate::mcp::TOTAL, saved_approval, ready, started);
+        if let Some(note) = ran.notice.take() {
             emit(AgentEvent::McpNotice(note));
         }
-        let out = Output { text, is_error };
-        if !kept {
-            return out;
+        if let Err(e) = record.finish(&ran, true) {
+            return error(format!("{}\n[collab cannot keep the result: {e}]", ran.text));
         }
-        let done = if uncertain {
-            self.store.mcp_unknown(&self.session, &p.id, &p.name, &out.text, true)
-        } else {
-            self.store.call_done(&self.session, &p.id, &out.text, out.is_error).map(drop)
-        };
-        if let Err(e) = done {
-            return error(format!("{}\n[collab cannot keep the result: {e}]", out.text));
-        }
-        out
+        Output { text: ran.text, is_error: ran.is_error }
     }
 
     /// MCP tool `p` with `args` pinned, the tool as the session offers it;

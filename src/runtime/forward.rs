@@ -356,32 +356,16 @@ fn run(
     if given.full != full || given.args != *args {
         return (format!("{full} not run: the person allowed another call."), true);
     }
-    let mut kept = false;
-    let earlier = || store.mcp_called(&session, given.pinned.prefix(full), call);
-    let (text, is_error, uncertain, note) = mcp_tools::run_until(
-        dir,
-        full,
-        &given.pinned,
-        stop,
-        Instant::now() + crate::mcp::TOTAL,
-        given.saved.load(Ordering::SeqCst),
-        || {
-            let started = store.call_started(&session, call, full).map_err(|e| e.to_string());
-            kept = started.is_ok();
-            started
-        },
-        &earlier,
-    );
-    if let Some(note) = note {
+    let record = mcp_tools::Record { store, session: &session, id: call, full, scope: full };
+    let saved = given.saved.load(Ordering::SeqCst);
+    let mut ran = record.run(dir, &given.pinned, stop, Instant::now() + crate::mcp::TOTAL, saved, || Ok(()), || {});
+    if let Some(note) = ran.notice.take() {
         notice(note);
     }
-    if kept
-        && let Err(e) =
-            if uncertain { store.mcp_unknown(&session, call, full, &text, true) } else { store.call_done(&session, call, &text, is_error).map(drop) }
-    {
-        return (format!("{text}\n[collab cannot keep the result: {e}]"), true);
+    if let Err(e) = record.finish(&ran, true) {
+        return (format!("{}\n[collab cannot keep the result: {e}]", ran.text), true);
     }
-    (text, is_error)
+    (ran.text, ran.is_error)
 }
 
 /// The calls of member `name` that were running when collab stopped, each
@@ -529,11 +513,11 @@ impl AcpCall {
             return refuse("This member has no MCP server settings.");
         };
         let session = mcp_calls(&self.name);
-        let warning = match store.mcp_warning(&session, self.key.prefix()) {
-            Ok(warning) => warning,
-            Err(e) => return (format!("{full} not run: Collab cannot read its calls: {e}"), true, false),
+        let record = mcp_tools::Record { store, session: &session, id: &self.key.id, full, scope: self.key.prefix() };
+        let (saved_approval, warning) = match record.approval(&pinned) {
+            Ok(approval) => approval,
+            Err(why) => return (format!("{full} not run: {why}"), true, false),
         };
-        let saved_approval = pinned.always_allowed() && warning.is_none();
         if !saved_approval {
             let (server, target, name) = pinned.target();
             let (answer, reply) = mpsc::channel();
@@ -585,10 +569,8 @@ impl AcpCall {
             if plan() || self.stop.load(Ordering::SeqCst) || hub.stop_flag().load(Ordering::SeqCst) {
                 return refuse("Collab stopped the call.");
             }
-            if let Some(call) = warning
-                && let Err(e) = store.mcp_reviewed(&session, self.key.prefix(), &call)
-            {
-                return (format!("{full} not run: Collab cannot keep the approval: {e}"), true, false);
+            if let Err(why) = record.reviewed(warning) {
+                return (format!("{full} not run: {why}"), true, false);
             }
             if approval == Approval::Deny {
                 return refuse("The person denied the call in Collab.");
@@ -600,47 +582,23 @@ impl AcpCall {
         if plan() {
             return refuse("A personal MCP tool cannot run in plan mode.");
         }
-        let kept = std::cell::Cell::new(false);
-        let earlier = || store.mcp_called(&session, pinned.prefix(full), &self.key.id);
-        let (text, is_error, uncertain, notice) = mcp_tools::run_until(
-            dir,
-            full,
-            &pinned,
-            &self.stop,
-            end_by,
-            saved_approval,
-            || {
-                if plan() {
-                    return Err("A personal MCP tool cannot run in plan mode".into());
-                }
-                store.call_started(&session, &self.key.id, full).map_err(|e| e.to_string())?;
-                kept.set(true);
-                if saved_approval {
-                    hub.forwarded(&self.name, Card::Notice(pinned.allowed_notice(&args)));
-                }
-                Ok(())
-            },
-            &earlier,
-        );
-        if let Some(note) = notice {
+        let ready = || if plan() { Err("A personal MCP tool cannot run in plan mode".into()) } else { Ok(()) };
+        let started = || {
+            if saved_approval {
+                hub.forwarded(&self.name, Card::Notice(pinned.allowed_notice(&args)));
+            }
+        };
+        let mut ran = record.run(dir, &pinned, &self.stop, end_by, saved_approval, ready, started);
+        if let Some(note) = ran.notice.take() {
             hub.forwarded(&self.name, Card::Notice(note));
         }
-        let text = match (uncertain, text.starts_with(mcp_tools::RESTARTED)) {
-            (true, true) => format!("{}{UNCERTAIN}", mcp_tools::RESTARTED),
-            (true, false) => UNCERTAIN.into(),
-            (false, _) => text,
-        };
-        if kept.get() {
-            let done = if uncertain {
-                store.mcp_unknown(&session, &self.key.id, self.key.prefix(), &text, false)
-            } else {
-                store.call_done(&session, &self.key.id, &text, is_error).map(drop)
-            };
-            if let Err(e) = done {
-                return (format!("{text}\n[Collab cannot keep the result: {e}]"), true, false);
-            }
+        if ran.uncertain {
+            ran.text = if ran.text.starts_with(mcp_tools::RESTARTED) { format!("{}{UNCERTAIN}", mcp_tools::RESTARTED) } else { UNCERTAIN.into() };
         }
-        (text, is_error, uncertain)
+        if let Err(e) = record.finish(&ran, false) {
+            return (format!("{}\n[Collab cannot keep the result: {e}]", ran.text), true, false);
+        }
+        (ran.text, ran.is_error, ran.uncertain)
     }
 
     fn delivered(&self, store: &Session) {
