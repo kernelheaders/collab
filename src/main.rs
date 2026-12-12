@@ -245,7 +245,8 @@ usage: collab mcp-server add NAME URL
 Add discovers tools at URL and asks before saving. Enter a bearer token at
 the hidden prompt, or leave it blank for a server that needs no token. Use
 HTTPS, or plain HTTP with a loopback IP. The server and tools appear in new
-sessions. Removing a server takes effect immediately.
+sessions. Removing a server blocks its calls at once; a local server's
+process can live until the next MCP step.
 
 With --, add shows the command, its program resolved to an absolute path,
 and asks before it starts it, with no shell, to list its tools. Enter each

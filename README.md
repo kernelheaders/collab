@@ -374,7 +374,8 @@ Every call needs your approval, even in `auto`. The card shows the full
 destination and the data to send. It controls whether collab sends the data,
 not what the server does after it receives it. Each yes allows one call. On
 an Antigravity member, a card that you do not answer in 170 seconds closes,
-and collab sends nothing. Plan mode, subagents and `/btw` do not call these
+and collab sends nothing: Antigravity 1.5.30 ends a tool call after 180
+seconds. Plan mode, subagents and `/btw` do not call these
 tools. If collab stops while a call runs, it does not send the call again:
 the member reads the result or that the result is unknown. Collab does not
 support permanent approval, servers from repository files, or a server's
