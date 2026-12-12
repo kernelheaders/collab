@@ -423,8 +423,8 @@ fn answer(request_id: &str, answer: &Answer) -> Value {
 
 /// A line of member `name`'s stream-json, read: a permission request for
 /// a person's MCP tool that collab's server lists is pinned for its card
-/// (runtime::forward), with the MCP servers' settings in `mcp`; it
-/// shows as an ask the card refuses if it cannot be pinned. A Move Lines
+/// (runtime::forward), with the MCP servers' settings in `mcp`; one
+/// that cannot be pinned, or has no call id, is refused. A Move Lines
 /// request's answer is kept for that one call, which the server checks;
 /// a request withdrawn allows nothing.
 pub(crate) fn member_events(name: &str, mcp: Option<&std::path::Path>, m: Value) -> Vec<AgentEvent> {
@@ -433,9 +433,13 @@ pub(crate) fn member_events(name: &str, mcp: Option<&std::path::Path>, m: Value)
         crate::runtime::grant::unask(name, &request_id);
     }
     let r = &m["request"];
-    let (Some("control_request"), Some("can_use_tool"), Some(tool), Some(call)) =
-        (m["type"].as_str(), r["subtype"].as_str(), r["tool_name"].as_str(), r["tool_use_id"].as_str())
-    else {
+    let (Some("control_request"), Some("can_use_tool"), Some(tool)) = (m["type"].as_str(), r["subtype"].as_str(), r["tool_name"].as_str()) else {
+        return events(m);
+    };
+    let Some(call) = r["tool_use_id"].as_str() else {
+        if crate::runtime::forward::is_forwarded(tool) {
+            return vec![AgentEvent::Refused { request_id, why: format!("{tool} refused: collab could not pin this call.") }];
+        }
         return events(m);
     };
     // as `events` reads it: a rule's ask of the person is not Move Lines'
@@ -755,6 +759,28 @@ mod tests {
         // Claude Code withdrew it: its answer allows nothing
         member_events("ann", None, json!({"type": "control_cancel_request", "request_id": "r1"}));
         assert_eq!(crate::runtime::forward::refusal("ann", "r1"), None);
+    }
+
+    /// A request for a person's MCP tool with no call id, or one that is
+    /// not a string, cannot be pinned: it is refused with no card. Any
+    /// other tool's request with no call id reads as before.
+    #[test]
+    fn a_forwarded_mcp_request_with_no_call_id_is_refused() {
+        let request = |tool: &str, id: Value| {
+            let mut m =
+                json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "can_use_tool", "tool_name": tool, "input": {"text": "hi"}}});
+            if !id.is_null() {
+                m["request"]["tool_use_id"] = id;
+            }
+            m
+        };
+        for id in [Value::Null, json!(7)] {
+            let events = member_events("ann", None, request("mcp__collab__fixture__echo", id.clone()));
+            let [AgentEvent::Refused { request_id, why }] = &events[..] else { panic!("not refused: {id}") };
+            assert_eq!((request_id.as_str(), why.as_str()), ("r2", "mcp__collab__fixture__echo refused: collab could not pin this call."));
+            let events = member_events("ann", None, request("Bash", id.clone()));
+            assert!(matches!(&events[..], [AgentEvent::Ask { tool, .. }] if tool == "Bash"), "{id}");
+        }
     }
 
     /// What collab wrote to Claude Code before the harness split, byte for
