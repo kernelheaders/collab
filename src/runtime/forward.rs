@@ -312,6 +312,7 @@ pub(crate) fn call(
     args: &Value,
     stop: Arc<AtomicBool>,
     closing: &AtomicBool,
+    notice: impl FnMut(String),
 ) -> (String, bool) {
     let Some(given) = grants().begin(name, call, stop.clone()) else {
         return (format!("{full} not run: this call is running already."), true);
@@ -320,13 +321,23 @@ pub(crate) fn call(
     if closing.load(Ordering::SeqCst) {
         stop.store(true, Ordering::SeqCst);
     }
-    let out = run(store, dir, name, call, full, args, given, &stop);
+    let out = run(store, dir, name, call, full, args, given, &stop, notice);
     grants().end(name, call);
     out
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, args: &Value, given: Option<Arc<Asked>>, stop: &AtomicBool) -> (String, bool) {
+fn run(
+    store: &Session,
+    dir: Option<&Path>,
+    name: &str,
+    call: &str,
+    full: &str,
+    args: &Value,
+    given: Option<Arc<Asked>>,
+    stop: &AtomicBool,
+    mut notice: impl FnMut(String),
+) -> (String, bool) {
     let session = mcp_calls(name);
     match store.call_of(&session, call) {
         Ok(Some(Call::Done { text, is_error })) => return (text, is_error),
@@ -342,7 +353,7 @@ fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, 
     }
     let mut kept = false;
     let earlier = || store.mcp_called(&session, given.pinned.prefix(full), call);
-    let (text, is_error, uncertain) = mcp_tools::run_until(
+    let (text, is_error, uncertain, note) = mcp_tools::run_until(
         dir,
         full,
         &given.pinned,
@@ -356,6 +367,9 @@ fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, 
         },
         &earlier,
     );
+    if let Some(note) = note {
+        notice(note);
+    }
     if kept
         && let Err(e) =
             if uncertain { store.mcp_unknown(&session, call, full, &text, true) } else { store.call_done(&session, call, &text, is_error).map(drop) }
@@ -583,7 +597,7 @@ impl AcpCall {
         }
         let kept = std::cell::Cell::new(false);
         let earlier = || store.mcp_called(&session, pinned.prefix(full), &self.key.id);
-        let (text, is_error, uncertain) = mcp_tools::run_until(
+        let (text, is_error, uncertain, notice) = mcp_tools::run_until(
             dir,
             full,
             &pinned,
@@ -603,6 +617,9 @@ impl AcpCall {
             },
             &earlier,
         );
+        if let Some(note) = notice {
+            hub.forwarded(&self.name, Card::Notice(note));
+        }
         let text = match (uncertain, text.starts_with(mcp_tools::RESTARTED)) {
             (true, true) => format!("{}{UNCERTAIN}", mcp_tools::RESTARTED),
             (true, false) => UNCERTAIN.into(),

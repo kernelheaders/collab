@@ -180,8 +180,19 @@ impl Conn {
                             conn.hub.fixed_acp_plan() || crate::platform::paths::planning_file(&conn.data, &conn.name).is_file()
                         })
                     } else {
-                        let (text, error) =
-                            forward::call(&conn.session, conn.mcp.as_deref(), &conn.name, &tool_use, &full, &input, own.clone(), conn.hub.stop_flag());
+                        let (text, error) = forward::call(
+                            &conn.session,
+                            conn.mcp.as_deref(),
+                            &conn.name,
+                            &tool_use,
+                            &full,
+                            &input,
+                            own.clone(),
+                            conn.hub.stop_flag(),
+                            |note| {
+                                conn.hub.forwarded(&conn.name, forward::Card::Notice(note));
+                            },
+                        );
                         (text, error, false)
                     }
                 }

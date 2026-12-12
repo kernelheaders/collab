@@ -97,7 +97,7 @@ fn mcp_http_call_cost() {
         let warning = s.mcp_warning("s", full).unwrap();
         let permitted = pinned.always_allowed() && warning.is_none();
         assert_eq!(permitted, saved);
-        let (text, failed, _) = run_until(
+        let (text, failed, _, _) = run_until(
             &dir,
             full,
             &pinned,
@@ -139,7 +139,7 @@ fn a_changed_definition_revokes_only_its_pinned_approval() {
     pin_for(&other).save_approval(&dir).unwrap();
     let pinned = pin_for(&old);
     assert!(pinned.always_allowed());
-    let (result, failed, unknown) = run_until(
+    let (result, failed, unknown, _) = run_until(
         &dir,
         "mcp__fixture__fixture_echo",
         &pinned,
@@ -161,6 +161,20 @@ fn a_changed_definition_revokes_only_its_pinned_approval() {
 
 #[test]
 fn offering_a_changed_definition_revokes_the_approval_even_if_the_old_definition_returns() {
+    changed_offer(false, false);
+}
+
+#[test]
+fn a_locked_settings_file_does_not_revive_approval_after_the_old_definition_returns() {
+    changed_offer(true, false);
+}
+
+#[test]
+fn a_changed_call_reports_the_locked_revoke_and_an_approved_call_retries_it() {
+    changed_offer(true, true);
+}
+
+fn changed_offer(locked: bool, by_call: bool) {
     use std::sync::Arc;
     use std::sync::atomic::Ordering::SeqCst;
 
@@ -179,17 +193,66 @@ fn offering_a_changed_definition_revokes_the_approval_even_if_the_old_definition
         Some(format!("HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes())
     });
     let full = full_name(OPENAI, "fixture", &old.name);
-    let pin_old = || pin(&dir, "ann", OPENAI, &full, &old.description, &old.input_schema, &json!({})).unwrap();
-    mcp_config::save(&dir, "fixture", &url, None, std::slice::from_ref(&old)).unwrap();
+    let other = tool("other", json!({"type": "object"}));
+    let pin_other = || pin(&dir, "ann", OPENAI, "mcp__fixture__other", &other.description, &other.input_schema, &json!({})).unwrap();
+    let pin_old_as = |member| pin(&dir, member, OPENAI, &full, &old.description, &old.input_schema, &json!({})).unwrap();
+    let pin_old = || pin_old_as("ann");
+    let tools = [old.clone(), other.clone()];
+    mcp_config::save(&dir, "fixture", &url, None, &tools).unwrap();
     pin_old().save_approval(&dir).unwrap();
-    assert!(pin_old().always_allowed());
+    pin_other().save_approval(&dir).unwrap();
+    let pinned = pin_old();
+    assert!(pinned.always_allowed());
 
+    let lock = locked.then(|| {
+        let file = std::fs::File::options().read(true).write(true).open(dir.join(".lock")).unwrap();
+        file.try_lock().unwrap();
+        file
+    });
     changed.store(true, SeqCst);
-    assert!(offer(&dir, OPENAI, &no_stop()).tools.is_empty());
+    let warnings = if by_call {
+        let (text, err, uncertain, notice) =
+            run_until(&dir, &full, &pinned, &no_stop(), Instant::now() + mcp::TOTAL, true, || panic!("changed call sent"), &|| false);
+        assert!(err && !uncertain && text.contains("changed the tool"));
+        notice.into_iter().collect()
+    } else {
+        let seen = offer(&dir, OPENAI, &no_stop());
+        assert!(seen.tools.is_empty());
+        seen.notes
+    };
+    assert_eq!(warnings.iter().filter(|line| line.contains("collab mcp-server revoke fixture fixture_echo")).count(), usize::from(locked));
+    assert!(!offer(&dir, OPENAI, &no_stop()).notes.iter().any(|line| line.contains("Could not remove the Always Allow")));
     changed.store(false, SeqCst);
     assert_eq!(offer(&dir, OPENAI, &no_stop()).tools[0].0, full);
+    assert!(!pinned.always_allowed());
     assert!(!pin_old().always_allowed());
+    assert!(!pin_old_as("bob").always_allowed());
+    assert!(pin_other().always_allowed());
+    if locked {
+        assert!(mcp_config::read(&dir, "fixture").unwrap().unwrap().always_allows(&old.name, &mcp_config::fingerprint(&old)));
+        let (text, err, uncertain, notice) =
+            run_until(&dir, &full, &pinned, &no_stop(), Instant::now() + mcp::TOTAL, true, || panic!("blocked call sent"), &|| false);
+        assert!(err && !uncertain && notice.is_none() && text.contains("approval was revoked"));
+        assert!(mcp_config::revoke_always(&dir, "fixture", &old.name).unwrap_err().to_string().contains("Another change"));
+    }
     assert_eq!(calls(&log), 0);
+    drop(lock);
+    if by_call {
+        let once = pin_old();
+        let (text, err, uncertain, notice) = run_until(&dir, &full, &once, &no_stop(), Instant::now() + mcp::TOTAL, false, || Ok(()), &|| false);
+        assert!(!err && !uncertain, "{text}");
+        assert_eq!(notice.as_deref(), Some("Removed the Always Allow approval for fixture · fixture_echo."));
+        assert_eq!(calls(&log), 1);
+        assert!(!pin_old().always_allowed());
+        pin_old().save_approval(&dir).unwrap();
+        assert!(pin_old().always_allowed());
+    } else if locked {
+        assert!(mcp_config::revoke_always(&dir, "fixture", &old.name).unwrap());
+        mcp_config::remove(&dir, "fixture").unwrap();
+        mcp_config::save(&dir, "fixture", &url, None, &tools).unwrap();
+        pin_old().save_approval(&dir).unwrap();
+        assert!(pin_old().always_allowed());
+    }
 }
 
 /// A new session gets the approved tools as the servers offer them now;
@@ -372,6 +435,15 @@ fn a_server_removed_while_it_lists_its_tools_gets_no_call() {
 
 #[test]
 fn a_saved_approval_revoked_during_discovery_does_not_send() {
+    revoke_during_discovery(false);
+}
+
+#[test]
+fn a_saved_approval_blocked_in_memory_during_discovery_does_not_send() {
+    revoke_during_discovery(true);
+}
+
+fn revoke_during_discovery(locked: bool) {
     let disk = tempfile::tempdir().unwrap();
     let dir = disk.path().join("mcp");
     let (listing, seen) = std::sync::mpsc::channel();
@@ -392,9 +464,18 @@ fn a_saved_approval_revoked_during_discovery_does_not_send() {
     std::thread::scope(|s| {
         let running = s.spawn(|| run_until(&dir, full, &pinned, &no_stop(), Instant::now() + mcp::TOTAL, true, || panic!("revoked call started"), &|| false));
         seen.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(mcp_config::revoke_always(&dir, "fixture", &tool.name).unwrap());
+        let _lock = locked.then(|| {
+            let file = std::fs::File::options().read(true).write(true).open(dir.join(".lock")).unwrap();
+            file.try_lock().unwrap();
+            assert!(pinned.revocation().withdraw(&dir, true).is_some());
+            assert!(mcp_config::read(&dir, "fixture").unwrap().unwrap().always_allows(&tool.name, &mcp_config::fingerprint(&tool)));
+            file
+        });
+        if !locked {
+            assert!(mcp_config::revoke_always(&dir, "fixture", &tool.name).unwrap());
+        }
         release.send(()).unwrap();
-        let (text, is_error, uncertain) = running.join().unwrap();
+        let (text, is_error, uncertain, _) = running.join().unwrap();
         assert!(text.contains("revoked before sending") && is_error && !uncertain, "{text}");
     });
     assert_eq!(calls(&log), 0);

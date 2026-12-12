@@ -470,7 +470,7 @@ mod tests {
         let tool = Tool { name: "read".into(), description: "Read".into(), input_schema: serde_json::json!({"type":"object"}) };
         mcp_config::save(&dir, "test", "https://example.invalid/mcp", None, std::slice::from_ref(&tool)).unwrap();
         let id = mcp_config::read(&dir, "test").unwrap().unwrap().registration().to_owned();
-        mcp_config::allow_always(&dir, "test", &id, &tool.name, &mcp_config::fingerprint(&tool)).unwrap();
+        mcp_config::allow_always(&dir, "test", &id, &tool.name, &mcp_config::fingerprint(&tool), || Ok(())).unwrap();
         let mut out = Vec::new();
         list(&dir, &mut out).unwrap();
         assert_eq!(out, b"test\texample.invalid\n  Always Allow: read\n");

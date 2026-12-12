@@ -396,7 +396,7 @@ impl Member<'_> {
         }
         let mut kept = false;
         let earlier = || self.store.mcp_called(&self.session, pinned.prefix(&p.name), &p.id);
-        let (text, is_error, uncertain) = crate::mcp_tools::run_until(
+        let (text, is_error, uncertain, notice) = crate::mcp_tools::run_until(
             dir,
             &p.name,
             &pinned,
@@ -416,6 +416,9 @@ impl Member<'_> {
             },
             &earlier,
         );
+        if let Some(note) = notice {
+            emit(AgentEvent::McpNotice(note));
+        }
         let out = Output { text, is_error };
         if !kept {
             return out;

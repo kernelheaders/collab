@@ -332,7 +332,7 @@ fn a_call_whose_deadline_passes_while_it_waits_its_turn_is_not_sent() {
             kept.store(true, Ordering::SeqCst);
             Ok(())
         };
-        let (text, _, uncertain) = run_until(&f.dir, FULL, &pinned, &no_stop(), Instant::now() + Duration::from_millis(300), false, mark, &|| false);
+        let (text, _, uncertain, _) = run_until(&f.dir, FULL, &pinned, &no_stop(), Instant::now() + Duration::from_millis(300), false, mark, &|| false);
         assert!(started.elapsed() < Duration::from_millis(800));
         assert!(text.contains("it was not sent") && !uncertain && !kept.load(Ordering::SeqCst), "{text}");
         running.join().unwrap();

@@ -385,6 +385,11 @@ approval. Use `collab mcp-server list` to see saved approvals and
 `collab mcp-server revoke NAME TOOL` to remove one without removing the server.
 Revoking an approval does not recall a request already sent. If the tool
 definition changes or you remove and re-add the server, the approval ends.
+If Collab cannot save the removal of an approval, it warns you and stops using
+that approval in the current process. Until removal succeeds, another Collab
+process or a restart can still use it if the old, approved definition returns.
+Run `collab mcp-server revoke NAME TOOL` before you restart or use another
+Collab process. If another settings change holds the lock, try again when it ends.
 An unknown result can bring back the card with a warning before another call.
 On an Antigravity member, a card that you do not answer in 170 seconds closes,
 and collab sends nothing: Antigravity 1.5.30 ends a tool call after 180

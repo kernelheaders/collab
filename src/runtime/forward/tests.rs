@@ -40,7 +40,7 @@ fn fixture(dir: &Path) -> Log {
 /// Member `name`'s call `call_id` of the fixture's echo with `args`, as
 /// the member's program sends it; collab not closing.
 fn send(s: &Session, dir: &Path, name: &str, call_id: &str, args: &Value) -> (String, bool) {
-    call(s, Some(dir), name, call_id, FULL, args, Arc::default(), &AtomicBool::new(false))
+    call(s, Some(dir), name, call_id, FULL, args, Arc::default(), &AtomicBool::new(false), drop)
 }
 
 /// Member `name`'s card for call `call` with `args`, answered: allowed
@@ -745,7 +745,7 @@ fn a_claude_members_calls_to_a_local_server_keep_one_process() {
         let (_, target, _) = asked("ann", Some(&f.dir), call_id, call_id, LOCAL, &json!({})).unwrap();
         assert!(target.starts_with(r#"Send to MCP server local, command "/bin/sh" "-c" "echo $$"#), "{target}");
         answered("ann", call_id, Some(&json!({})));
-        let (text, _) = call(&s, Some(&f.dir), "ann", call_id, LOCAL, &json!({}), Arc::default(), &AtomicBool::new(false));
+        let (text, _) = call(&s, Some(&f.dir), "ann", call_id, LOCAL, &json!({}), Arc::default(), &AtomicBool::new(false), drop);
         assert_eq!(text, format!("{}call {n} of {}", mcp_tools::OUTPUT_HEAD, f.pids()[0]));
     }
     assert_eq!(f.pids().len(), 1);
@@ -773,7 +773,7 @@ fn claude_and_antigravity_members_read_what_their_earlier_call_wrote_to_a_real_l
         asked(claude, Some(&dir), &id, &id, &full, &args).unwrap();
         answered(claude, &id, Some(&args));
         let is_error;
-        (by_claude, is_error) = call(&s, Some(&dir), claude, &id, &full, &args, Arc::default(), &AtomicBool::new(false));
+        (by_claude, is_error) = call(&s, Some(&dir), claude, &id, &full, &args, Arc::default(), &AtomicBool::new(false), drop);
         assert!(!is_error, "{by_claude}");
 
         let acp_call = AcpCall::begin(acp, &full, &args, Arc::default()).unwrap();

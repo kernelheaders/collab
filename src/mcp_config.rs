@@ -375,8 +375,9 @@ fn publish(dir: &Path, name: &str, mut server: Server, secret: Option<(&str, imp
 }
 
 /// Save approval for a pinned tool, not a later registration or definition.
-pub(crate) fn allow_always(dir: &Path, name: &str, id: &str, tool: &str, hash: &str) -> io::Result<()> {
+pub(crate) fn allow_always(dir: &Path, name: &str, id: &str, tool: &str, hash: &str, eligible: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let _guard = lock(dir)?;
+    eligible()?;
     let mut server = read(dir, name)?
         .filter(|s| s.registration() == id && s.has_fingerprint(hash))
         .ok_or_else(|| io::Error::other("The MCP registration or approved tool changed."))?;
