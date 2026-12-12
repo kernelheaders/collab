@@ -356,9 +356,7 @@ impl App {
                 lines.push_str(&format!("\n- task {} by @{} waits on your review: {}", h.id, h.owner, h.title));
             }
         }
-        Some(format!(
-            "[collab] Your context was compacted, and its summary may have dropped some of this; the board says:{lines}\n\nCall `read` for the group's news, then go on."
-        ))
+        Some(format!("{}{lines}{}", agents::COMPACTED, agents::COMPACTED_READ))
     }
 
     /// Goes back to before member `i`'s turn `k`: its process ends, the

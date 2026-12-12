@@ -1431,6 +1431,9 @@ collab posts it, a member reviews it, the user approves it, and your next turn a
 /// read cannot be had.
 pub const READ_FIRST: &str = "\n\nCall `read` first: it has everything new in the group and the task board.";
 
+pub(crate) const COMPACTED: &str = "[collab] Your context was compacted, and its summary may have dropped some of this; the board says:";
+pub(crate) const COMPACTED_READ: &str = "\n\nCall `read` for the group's news, then go on.";
+
 /// Whom the user's message to no one is for, in an advisor's wake: its
 /// first line, which collab writes, so no message's text can make it.
 pub const FOR_PLAN: &str = "everyone, for you to plan";
@@ -1442,8 +1445,8 @@ pub const PLAN_IT: &str = "\n\nPlan it and add its tasks; the writer claims them
 /// What a member is told with its read: each message's wake ("[collab] #7
 /// @ann wrote to you:\nbody\n\nCall `read` first…", `items` about message 7)
 /// is cut to its first line, as the read after it has the message whole;
-/// collab's own word (about 0) stays as it is; so does an advisor's
-/// PLAN_IT, which the read does not have. Saves the member a read.
+/// collab's own word (about 0) stays except for its request to read
+/// after compaction. Keep an advisor's PLAN_IT, which the read omits.
 pub fn woken(items: &[(i64, String)], read: &str) -> String {
     let mut out = String::new();
     for (about, t) in items {
@@ -1455,6 +1458,7 @@ pub fn woken(items: &[(i64, String)], read: &str) -> String {
                     out.push_str(PLAN_IT);
                 }
             }
+            None if *about == 0 && t.starts_with(COMPACTED) => out.push_str(t.strip_suffix(COMPACTED_READ).unwrap_or(t)),
             None => out.push_str(t),
         }
         out.push_str("\n\n");
