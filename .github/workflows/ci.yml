@@ -26,8 +26,13 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       - run: cargo fmt --check
-      - run: cargo test -q
+      # One process per test, as in the project check: collab keeps its
+      # MCP processes and call grants per process.
+      - run: cargo nextest run
       - run: cargo clippy --all-targets -q -- -D warnings
 
   windows:
@@ -39,5 +44,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -q
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo nextest run
       - run: cargo clippy --all-targets -q -- -D warnings

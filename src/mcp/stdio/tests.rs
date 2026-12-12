@@ -268,13 +268,18 @@ fn a_name_resolves_from_absolute_path_entries_only() {
     runnable(&here.join("fake-server"));
     runnable(&bin.join("fake-server"));
     fs::write(plain.join("fake-server"), "not a program").unwrap();
-    std::env::set_current_dir(&here).unwrap();
-    let path = std::env::join_paths([Path::new("."), Path::new(""), Path::new("here"), &plain, &bin]).unwrap();
+    // `here` named from the working directory, which the test leaves as
+    // it is: the other tests in this process share it
+    let cwd = std::env::current_dir().unwrap();
+    let up: std::path::PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+    let near = up.join(here.strip_prefix("/").unwrap());
+    let path = std::env::join_paths([Path::new("."), Path::new(""), &near, &plain, &bin]).unwrap();
     let found = resolve("fake-server", Some(&path)).unwrap();
     assert_eq!(found, bin.join("fake-server").to_str().unwrap());
-    assert!(resolve("fake-server", Some(std::ffi::OsStr::new("."))).unwrap_err().contains("No program named fake-server"));
+    assert!(resolve("fake-server", Some(near.as_os_str())).unwrap_err().contains("No program named fake-server"));
     // a path is made absolute, never looked up
-    assert_eq!(resolve("./fake-server", None).unwrap(), here.join("fake-server").to_str().unwrap());
+    let named = near.join("fake-server");
+    assert_eq!(resolve(named.to_str().unwrap(), None).unwrap(), cwd.join(&named).to_str().unwrap());
     assert!(resolve(plain.join("fake-server").to_str().unwrap(), None).unwrap_err().contains("not a program"));
     assert!(resolve("", None).is_err());
 }
