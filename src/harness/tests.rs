@@ -74,5 +74,18 @@ fn each_capability_decides_as_the_program_check_did() {
         // store.rs add_turn's kept tokens, spend.rs token rows, events.rs
         // a compaction's turn
         assert_eq!(f.turn_tokens, agy, "{k:?} turn_tokens");
+        // tui.rs efforts_for and members_effort_label
+        let efforts: Option<&[&str]> = agy.then_some(&["low", "medium", "high", "xhigh", "default"]);
+        assert_eq!(f.efforts, efforts, "{k:?} efforts");
+        let default_effort = match k {
+            Kind::OpenAi => Some("default · OpenAI model default"),
+            Kind::Antigravity => Some("default · Antigravity session default"),
+            Kind::Claude | Kind::Wrapper => None,
+        };
+        assert_eq!(f.default_effort, default_effort, "{k:?} default_effort");
+        // model_picker.rs knows_model, tui.rs models_shown
+        assert_eq!(f.catalog_ids, agy, "{k:?} catalog_ids");
+        // knows_model finds the program by the typed model's prefix
+        assert_eq!(Kind::of(Some(&format!("{}x", f.prefix))), k, "{k:?} of its prefix");
     }
 }

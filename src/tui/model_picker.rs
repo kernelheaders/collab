@@ -492,7 +492,10 @@ impl App {
 
     pub(super) fn knows_model(&self, model: &str) -> bool {
         let model = harness::openai_of(model);
-        if let Some(id) = model.strip_prefix(harness::Kind::Antigravity.features().prefix) {
+        let f = harness::Kind::of(Some(&model)).features();
+        if f.catalog_ids
+            && let Some(id) = model.strip_prefix(f.prefix)
+        {
             return !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
         }
         match (&self.picker.api_catalog, harness::provider::Provider::Codex.model_slug(&model)) {

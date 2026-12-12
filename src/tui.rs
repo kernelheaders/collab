@@ -977,9 +977,9 @@ fn models_shown(default: bool) -> String {
     let choices = model_ids().filter(|m| default || m != "default").map(|m| shown(&m));
     let custom = harness::Kind::ALL
         .into_iter()
-        .filter(|&k| !matches!(k, harness::Kind::Wrapper | harness::Kind::Antigravity))
+        .filter(|&k| k != harness::Kind::Wrapper)
         .map(|k| k.features())
-        .filter(|f| !f.bare_aliases && f.listed.is_none())
+        .filter(|f| !f.bare_aliases && f.listed.is_none() && !f.catalog_ids)
         .map(|f| format!("{}…", f.prefix));
     choices.chain(custom).chain(unlisted().map(str::to_owned)).collect::<Vec<_>>().join(", ")
 }
@@ -988,22 +988,11 @@ fn models_shown(default: bool) -> String {
 const EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "default"];
 
 fn efforts_for(kind: harness::Kind) -> &'static [&'static str] {
-    match kind {
-        harness::Kind::Antigravity => &["low", "medium", "high", "xhigh", "default"],
-        _ => &EFFORTS,
-    }
+    kind.features().efforts.unwrap_or(&EFFORTS)
 }
 
 fn members_effort_label<'a>(kind: harness::Kind, effort: &'a str, claude_default: &'a str) -> &'a str {
-    if effort != "default" {
-        effort
-    } else if kind == harness::Kind::OpenAi {
-        "default · OpenAI model default"
-    } else if kind == harness::Kind::Antigravity {
-        "default · Antigravity session default"
-    } else {
-        claude_default
-    }
+    if effort != "default" { effort } else { kind.features().default_effort.unwrap_or(claude_default) }
 }
 
 #[cfg(test)]

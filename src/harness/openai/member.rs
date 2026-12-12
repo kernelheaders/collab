@@ -73,6 +73,9 @@ pub(crate) const FEATURES: Features = Features {
     always_allow: true,
     billing: crate::harness::Billing::Collab,
     turn_tokens: false,
+    efforts: None,
+    default_effort: Some("default · OpenAI model default"),
+    catalog_ids: false,
 };
 
 /// The name a request's `model` field carries: a kept model without its

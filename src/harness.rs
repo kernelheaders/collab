@@ -125,6 +125,9 @@ const WRAPPER: Features = Features {
     always_allow: true,
     billing: Billing::Unknown,
     turn_tokens: false,
+    efforts: None,
+    default_effort: None,
+    catalog_ids: false,
 };
 
 /// What collab does with an ask of a person's MCP tool before a card.
@@ -308,6 +311,15 @@ pub struct Features {
     /// per member, also of a compaction's turn once its use is reported,
     /// and Spend shows them.
     pub turn_tokens: bool,
+    /// The effort levels it takes, least first, when not all of /effort's.
+    pub efforts: Option<&'static [&'static str]>,
+    /// What its "default" effort means, as the member panels say it; none
+    /// takes the panel's own words.
+    pub default_effort: Option<&'static str>,
+    /// Its program lists its models as a picker opens: a typed id of its
+    /// `prefix` is accepted as it is, and the usage line offers no
+    /// `prefix…` to type.
+    pub catalog_ids: bool,
 }
 
 /// Who pays for a member's turns.

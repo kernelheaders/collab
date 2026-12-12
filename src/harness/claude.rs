@@ -366,6 +366,9 @@ pub(super) const FEATURES: super::Features = super::Features {
     always_allow: true,
     billing: super::Billing::Login,
     turn_tokens: false,
+    efforts: None,
+    default_effort: None,
+    catalog_ids: false,
 };
 
 pub fn btw_result(out: &[u8]) -> Option<Value> {

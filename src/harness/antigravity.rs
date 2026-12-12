@@ -61,6 +61,9 @@ pub(super) const FEATURES: Features = Features {
     always_allow: false,
     billing: super::Billing::Quota,
     turn_tokens: true,
+    efforts: Some(&["low", "medium", "high", "xhigh", "default"]),
+    default_effort: Some("default · Antigravity session default"),
+    catalog_ids: true,
 };
 
 pub(crate) const PROGRAM: &str = "agy";
