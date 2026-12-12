@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::mcp::Tool;
 use crate::mcp_tools::{self, Approval, COLLAB, Pinned};
@@ -306,7 +307,7 @@ pub(crate) fn unknown(full: &str) -> String {
 /// caller's cancel sets it, and so do the member's revoke, `closing` and
 /// `stop_all`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn call(
+fn call(
     store: &Session,
     dir: Option<&Path>,
     name: &str,
@@ -439,8 +440,8 @@ impl AcpNotices {
 
 pub(crate) const EXPIRED: &str = "The person did not answer in 170 seconds. No request was sent. Call the tool again only if you still need it.";
 const UNCERTAIN: &str = "The result is unknown. The server may have received the call.";
-pub(crate) const ACP_APPROVAL: Duration = Duration::from_secs(170);
-pub(crate) const ACP_TOTAL: Duration = Duration::from_secs(178);
+const ACP_APPROVAL: Duration = Duration::from_secs(170);
+const ACP_TOTAL: Duration = Duration::from_secs(178);
 
 pub(crate) enum Card {
     Ask { event: AgentEvent, answer: Sender<Approval>, warning: bool, stop: Arc<AtomicBool> },
@@ -494,14 +495,14 @@ pub(crate) struct AcpCall {
 }
 
 impl AcpCall {
-    pub(crate) fn begin(name: &str, full: &str, args: &Value, stop: Arc<AtomicBool>) -> Result<Self, &'static str> {
+    fn begin(name: &str, full: &str, args: &Value, stop: Arc<AtomicBool>) -> Result<Self, &'static str> {
         let key = AcpKey::new(full, args)?;
         grants().begin(name, &key.id, stop.clone()).ok_or("This call is already running.")?;
         Ok(Self { name: name.to_owned(), key, stop })
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run(
+    fn run(
         &self,
         hub: &Hub,
         store: &Session,
@@ -641,7 +642,7 @@ impl AcpCall {
         (text, is_error, uncertain)
     }
 
-    pub(crate) fn delivered(&self, store: &Session) {
+    fn delivered(&self, store: &Session) {
         if let Err(e) = store.mcp_unknown_notified(&mcp_calls(&self.name), &self.key.id) {
             crate::log!("collab: cannot mark @{}'s MCP result delivered: {e}", self.name);
         }
@@ -651,6 +652,106 @@ impl AcpCall {
 impl Drop for AcpCall {
     fn drop(&mut self) {
         grants().end(&self.name, &self.key.id);
+    }
+}
+
+/// What an ACP agent says of the conversation that made a call.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Caller<'a> {
+    pub conversation: Option<&'a str>,
+    pub root: Option<&'a str>,
+    pub parent: Option<&'a RawValue>,
+}
+
+/// Ok when `caller` is the member's main conversation `session`: no
+/// subagent, and no caller this Antigravity version does not name.
+pub(crate) fn acp_caller(caller: Option<&Caller<'_>>, session: Option<&str>) -> Result<(), &'static str> {
+    const UNKNOWN: &str = "Collab cannot verify the caller of this call with this Antigravity version. No request was sent.";
+    let (Some(meta), Some(session)) = (caller, session.filter(|id| !id.is_empty())) else { return Err(UNKNOWN) };
+    if meta.root != Some(session) {
+        return Err(UNKNOWN);
+    }
+    if let (Some(parent), Some(current)) = (meta.parent, meta.conversation)
+        && current != session
+        && serde_json::from_str::<&str>(parent.get()).is_ok_and(|id| !id.is_empty())
+    {
+        return Err("A subagent cannot call a personal MCP tool.");
+    }
+    if meta.conversation != Some(session) || meta.parent.is_some() {
+        return Err(UNKNOWN);
+    }
+    Ok(())
+}
+
+/// How a member's call of a person's MCP tool, as its program sends it to
+/// collab's server, is bound to the person's approval. Claude Code's call
+/// carries the `tool_use_id` that collab pinned at the ask. An ACP
+/// agent's call is checked as its main conversation's and is asked of the
+/// person while the agent waits, within `ACP_APPROVAL` and `ACP_TOTAL` of
+/// its arrival.
+pub(crate) enum Route {
+    Claude(String),
+    Acp(AcpCall, Instant),
+}
+
+impl Route {
+    /// The route of member `name`'s call of `full` with `args`, which came
+    /// `at`; `acp` for an ACP agent. Refused, with why, before the call is
+    /// counted as running.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin(
+        store: &Session,
+        name: &str,
+        acp: bool,
+        tool_use: Option<&str>,
+        caller: Option<&Caller<'_>>,
+        full: &str,
+        args: &Value,
+        stop: Arc<AtomicBool>,
+        at: Instant,
+    ) -> Result<Self, &'static str> {
+        if !acp {
+            return Ok(Self::Claude(tool_use.unwrap_or_default().to_owned()));
+        }
+        let session = store.saved_session(name).ok().flatten().map(|(id, _)| id);
+        acp_caller(caller, session.as_deref())?;
+        Ok(Self::Acp(AcpCall::begin(name, full, args, stop)?, at))
+    }
+
+    /// Runs the call: its text, whether it is an error, and whether its
+    /// result is unknown. `stop` ends it. An ACP call checks plan mode as
+    /// it runs, from `data`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run(
+        &self,
+        hub: &Hub,
+        store: &Session,
+        data: &Path,
+        dir: Option<&Path>,
+        name: &str,
+        full: &str,
+        args: Value,
+        stop: &Arc<AtomicBool>,
+    ) -> (String, bool, bool) {
+        match self {
+            Self::Acp(call, at) => call.run(hub, store, dir, full, args, *at + ACP_APPROVAL, *at + ACP_TOTAL, || {
+                hub.fixed_acp_plan() || crate::platform::paths::planning_file(data, name).is_file()
+            }),
+            Self::Claude(tool_use) => {
+                let (text, error) = call(store, dir, name, tool_use, full, &args, stop.clone(), hub.stop_flag(), |note| {
+                    hub.forwarded(name, Card::Notice(note));
+                });
+                (text, error, false)
+            }
+        }
+    }
+
+    /// The member's program got an unknown result: an ACP call keeps that
+    /// it was told.
+    pub(crate) fn delivered(&self, store: &Session) {
+        if let Self::Acp(call, _) = self {
+            call.delivered(store);
+        }
     }
 }
 
