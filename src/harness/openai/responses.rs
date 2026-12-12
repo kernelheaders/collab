@@ -180,7 +180,7 @@ impl ApiFailure {
             }
         }
         for ((field, text), held) in fields.iter_mut().zip(held) {
-            let echoed = held || text.as_deref().is_some_and(|t| t == key || key.len() >= 8 && (t.contains(key) || key.contains(t)));
+            let echoed = held || text.as_deref().is_some_and(|t| !key.is_empty() && (t.contains(key) || key.contains(t)));
             if echoed {
                 **text = None;
                 dropped.push(field);

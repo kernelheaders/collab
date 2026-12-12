@@ -214,6 +214,7 @@ pub(super) fn send_on(
             } else if let Some(responses::ApiRefusal::RateLimit(hint)) = refusal {
                 let now = Instant::now();
                 if retry
+                    && !remote_tool
                     && api_retries < 2
                     && api.active()
                     && !stop.load(Ordering::Relaxed)

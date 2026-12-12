@@ -160,7 +160,7 @@ fn turn_on(
     live: &Live,
     on: impl FnMut(&AgentEvent),
 ) -> Run {
-    let mut login = super::super::auth::Token("t".into());
+    let mut login = super::super::auth::Token("test-only-plan-token".into());
     turn_with_login("s1", items, auto, url, dir, store, mode, stop, live, &mut login, on)
 }
 
@@ -2284,6 +2284,35 @@ fn api_rate_wait_obeys_stop_and_does_not_log_an_unsent_retry() {
         assert_eq!(posts, usize::from(during_wait));
         assert!(tried.api_failures.iter().all(|f| !f.retried));
     }
+}
+
+#[test]
+fn a_provider_tool_prevents_rate_limit_and_transient_stream_retries() {
+    for code in ["rate_limit_exceeded", "server_is_overloaded"] {
+        let home = tempfile::tempdir().unwrap();
+        super::super::models::HOME.set(Some(home.path().to_owned()));
+        let failed = sse(&[serde_json::json!({"type":"response.web_search_call.in_progress"}), serde_json::json!({"type":"error","code":code})]);
+        let error = format!("HTTP/1.1 200 OK\r\nretry-after: 0\r\ncontent-length: {}\r\n\r\n{failed}", failed.len());
+        let (url, seen) = server(vec![Some(error), Some(answer("not sent"))]);
+        let mut login = super::super::api_key::ApiKey::parse("test-only-api-token".into()).unwrap();
+        let result = turn_with_login("s1", Vec::new(), false, &url, home.path(), &db(), "auto", &AtomicBool::new(false), &Live::default(), &mut login, |_| {});
+        assert!(end(&result.events).0, "{code}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "{code}");
+    }
+}
+
+#[test]
+fn the_stream_diagnostic_drops_fields_containing_a_short_key() {
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let failed = sse(&[serde_json::json!({"type":"error","error":{"code":"echo_qZ9_x","type":"provider_error"}})]);
+    let (url, _) = server(vec![Some(format!("{STREAM}{failed}"))]);
+    let mut login = super::super::auth::Token("qZ9".into());
+    let result = turn_with_login("s1", Vec::new(), false, &url, home.path(), &db(), "auto", &AtomicBool::new(false), &Live::default(), &mut login, |_| {});
+    let (failed, why) = end(&result.events);
+    let log = std::fs::read_to_string(super::super::failures::path().unwrap()).unwrap();
+    assert!(failed && why.contains("provider_error") && !why.contains("qZ9"), "{why}");
+    assert!(log.contains("provider_error") && !log.contains("qZ9"));
 }
 
 #[test]
