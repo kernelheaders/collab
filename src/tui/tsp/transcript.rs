@@ -408,10 +408,13 @@ impl App {
                 };
                 row.into()
             }
-            // a member's notice the person must act on: collab's reply, in
-            // amber; tern folds a notice line among a member's steps
+            // A member's warning is collab's reply in amber.
             Kind::Info if e.topic == "warned" => {
                 head(ui::message(), "reply").prop("side", "start").child(ui::text(ui::span(e.text.clone()).style(ui::Token::Warning)).key("t")).into()
+            }
+            // Keep the dim line, but do not let Tern fold it into a step.
+            Kind::Info if e.topic == "member notice" => {
+                ui::col().key(i).prop("chatPart", "reply").child(ui::text(ui::span(e.text.clone()).style(ui::Token::Dim)).key("t")).into()
             }
             Kind::Info if e.topic == "spawn models" => ui::col()
                 .key(i)

@@ -300,6 +300,12 @@ impl App {
         self.tick_api_waits();
     }
 
+    /// Keep a member's notice separate from its work in the Tern stream.
+    fn member_notice(&mut self, text: String, topic: &str) {
+        let ix = self.entry("collab", None, Kind::Info, text, String::new());
+        self.entries[ix].topic = topic.into();
+    }
+
     pub(super) fn agent_event(&mut self, i: usize, e: AgentEvent) {
         if matches!(e, AgentEvent::Exited | AgentEvent::TurnEnd { .. }) && (self.agents[i].api_attempt.is_some() || self.agents[i].api_wait.is_some()) {
             self.api_attempt(i, agents::ApiAttempt::Discard(None));
@@ -322,15 +328,10 @@ impl App {
                     text.truncate(text.floor_char_boundary(NOTICE_MAX));
                     text.push_str("… (arguments truncated)");
                 }
-                self.info(format!("@{name}: {text}"));
+                self.member_notice(format!("@{name}: {text}"), "member notice");
             }
-            AgentEvent::RequestRetry(text) => self.info(format!("@{name}: {text}")),
-            // what the person must act on: tern shows it apart from the
-            // member's work, which it folds
-            AgentEvent::Notice(text) => {
-                let ix = self.entry("collab", None, Kind::Info, format!("@{name}: {text}"), String::new());
-                self.entries[ix].topic = "warned".into();
-            }
+            AgentEvent::RequestRetry(text) => self.member_notice(format!("@{name}: {text}"), "member notice"),
+            AgentEvent::Notice(text) => self.member_notice(format!("@{name}: {text}"), "warned"),
             AgentEvent::ApiAttempt(attempt) => self.api_attempt(i, attempt),
             AgentEvent::LoginNeeded(provider, need, reply) => {
                 // signed out on purpose: no wake opens the window; the

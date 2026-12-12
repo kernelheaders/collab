@@ -281,6 +281,45 @@ fn a_members_notice_after_a_failed_call_is_a_reply_in_the_tern_stream() {
     assert!(node.contains("Its shell commands do not start") && node.contains(r#""chatPart":"reply""#) && node.contains("@collab"), "{node}");
 }
 
+#[test]
+fn retry_and_mcp_notices_between_tools_stay_visible_in_both_streams() {
+    use crate::runtime::agents::AgentEvent;
+
+    let mut app = App::offline(&["alice"]);
+    let call = |app: &mut App, id: &str, file: &str| {
+        let input = serde_json::json!({"file_path": file, "old_string": "a", "new_string": "b"});
+        app.agent_event(0, AgentEvent::ToolUse { id: id.into(), name: "Edit".into(), input });
+        app.agent_event(0, AgentEvent::ToolResult { id: id.into(), is_error: false, text: "OK".into() });
+    };
+    app.entry("semih", None, Kind::Mine, "Update the fixtures".into(), String::new());
+    call(&mut app, "t1", "first.txt");
+    app.agent_event(0, AgentEvent::RequestRetry("Retry after attempt 1 (server_is_overloaded).".into()));
+    call(&mut app, "t2", "second.txt");
+    app.agent_event(0, AgentEvent::McpNotice("fixture · version: Allowed by an Always Allow approval.".into()));
+    call(&mut app, "t3", "third.txt");
+    app.agent_event(0, AgentEvent::Text("The fixtures are ready.".into()));
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 32)).unwrap();
+    terminal.draw(|f| app.draw(f)).unwrap();
+    let screen = super::super::buffer_text(terminal.backend().buffer(), false);
+    app.tern = true;
+    let view = app.view();
+    let stream = view.regions()[0].unwrap().child_nodes();
+    let mut at = 0;
+    for (text, kind) in
+        [("first.txt", "tool"), ("@alice: Retry after attempt 1", "col"), ("second.txt", "tool"), ("@alice: fixture · version", "col"), ("third.txt", "tool")]
+    {
+        let i = stream[at..].iter().position(|node| node.to_json().to_string().contains(text)).unwrap_or_else(|| panic!("missing {text}"));
+        let node = &stream[at + i];
+        assert_eq!(node.kind(), kind, "{text}");
+        if kind == "col" {
+            assert_eq!(node.props()["chatPart"], "reply", "{text}");
+            assert!(screen.contains(text), "missing {text} in terminal:\n{screen}");
+        }
+        at += i + 1;
+    }
+}
+
 /// A compaction late in a long turn times the
 /// card from its own start, as the Online line does; its end gives the
 /// turn's age back.
