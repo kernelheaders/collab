@@ -1,0 +1,11 @@
+# A member's shell does not start for its command line's size (E2BIG):
+# the person reads one line that names the member and what to do
+type "@ann run the tests"
+key Return
+settle 1
+# real time for ann's server to join and its play to run
+split down
+run "sleep 12" done
+close
+settle 2
+shot e2big

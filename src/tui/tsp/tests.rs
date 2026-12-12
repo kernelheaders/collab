@@ -266,6 +266,21 @@ fn an_interrupted_openai_attempt_disappears_from_the_tern_stream() {
     assert!(!shown.contains("Partial response") && shown.contains("Complete response") && shown.contains("server_is_overloaded"), "{shown}");
 }
 
+/// A member's notice after its failed Bash call is collab's reply in the
+/// Tern stream, not a notice line, which tern folds among the steps.
+#[test]
+fn a_members_notice_after_a_failed_call_is_a_reply_in_the_tern_stream() {
+    use crate::runtime::agents::AgentEvent;
+    let mut app = app();
+    app.tern = true;
+    app.agent_event(0, AgentEvent::ToolUse { id: "t1".into(), name: "Bash".into(), input: serde_json::json!({"command": "ls"}) });
+    app.agent_event(0, AgentEvent::ToolResult { id: "t1".into(), is_error: true, text: "Could not start".into() });
+    app.agent_event(0, AgentEvent::Notice("Its shell commands do not start".into()));
+    let ix = app.entries.len() - 1;
+    let node = app.node(ix, false, false).to_json().to_string();
+    assert!(node.contains("Its shell commands do not start") && node.contains(r#""chatPart":"reply""#) && node.contains("@collab"), "{node}");
+}
+
 /// A compaction late in a long turn times the
 /// card from its own start, as the Online line does; its end gives the
 /// turn's age back.

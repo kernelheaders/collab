@@ -324,7 +324,13 @@ impl App {
                 }
                 self.info(format!("@{name}: {text}"));
             }
-            AgentEvent::RequestRetry(text) | AgentEvent::Notice(text) => self.info(format!("@{name}: {text}")),
+            AgentEvent::RequestRetry(text) => self.info(format!("@{name}: {text}")),
+            // what the person must act on: tern shows it apart from the
+            // member's work, which it folds
+            AgentEvent::Notice(text) => {
+                let ix = self.entry("collab", None, Kind::Info, format!("@{name}: {text}"), String::new());
+                self.entries[ix].topic = "warned".into();
+            }
             AgentEvent::ApiAttempt(attempt) => self.api_attempt(i, attempt),
             AgentEvent::LoginNeeded(provider, need, reply) => {
                 // signed out on purpose: no wake opens the window; the

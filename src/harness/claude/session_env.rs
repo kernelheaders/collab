@@ -47,8 +47,7 @@ pub(crate) fn too_long(is_error: bool, text: &str) -> bool {
 /// directory is CLAUDE_CONFIG_DIR from its own environment, else from
 /// collab's, else `~/.claude`.
 pub(crate) fn dir(paths: &Paths, name: &str, session: &str) -> Option<PathBuf> {
-    let own = crate::harness::own_vars(paths, name).into_iter().rfind(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v));
-    let config = own.or_else(config)?;
+    let config = own_config(paths, name).or_else(config)?;
     // a session id names one directory, no other
     let plain = !session.is_empty() && session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     plain.then(|| config.join("session-env").join(session))
@@ -60,10 +59,35 @@ pub(crate) fn config() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| crate::platform::paths::account_home().map(|h| h.join(".claude")))
 }
 
+/// CLAUDE_CONFIG_DIR from member `name`'s own environment.
+fn own_config(paths: &Paths, name: &str) -> Option<PathBuf> {
+    crate::harness::own_vars(paths, name).into_iter().rfind(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v))
+}
+
+/// Each config directory a member of `paths` may use: collab's, then each
+/// member's own, once each.
+pub(crate) fn configs(paths: &Paths) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = config().into_iter().collect();
+    let names = fs::read_dir(paths.data.join("env")).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+    for c in names.filter_map(|n| own_config(paths, &n)) {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether `p` is a directory and not a link to one.
+fn real_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
 /// The `*.sh` files of `dir` that are files, not links, with their
-/// metadata. None when `dir` is not a directory (a link is not one).
+/// metadata. None when `dir` or its parent (`session-env`) is not a
+/// directory: a link is not one, so no file outside the config directory
+/// changes.
 fn files(dir: &Path) -> Option<impl Iterator<Item = (PathBuf, fs::Metadata)>> {
-    if !fs::symlink_metadata(dir).ok()?.is_dir() {
+    if !real_dir(dir) || !dir.parent().is_some_and(real_dir) {
         return None;
     }
     let entries = fs::read_dir(dir).ok()?.flatten().map(|e| e.path());
@@ -88,9 +112,11 @@ pub(crate) fn tidy(dir: &Path) -> Option<u64> {
     Some(files(dir)?.map(|(path, meta)| replace(&path, &meta).unwrap_or(meta.len())).sum())
 }
 
-/// Whether some file of `dir` is one collab cannot shorten.
-pub(crate) fn stuck(dir: &Path) -> bool {
-    files(dir).into_iter().flatten().any(|(path, _)| fs::read(&path).is_ok_and(|t| !plain_file(&t)))
+/// The size of `dir`'s files together once `tidy` shortens them, with
+/// none changed. On Windows, their size.
+pub(crate) fn after(dir: &Path) -> Option<u64> {
+    let short = |p: &Path| if cfg!(windows) { None } else { fs::read(p).ok().and_then(|t| shorten(&t)) };
+    Some(files(dir)?.map(|(p, m)| short(&p).map_or(m.len(), |s| s.len() as u64)).sum())
 }
 
 /// `path` shortened, its new size; None when it stays. The new text goes
@@ -99,8 +125,9 @@ pub(crate) fn stuck(dir: &Path) -> bool {
 /// outside collab) stays as that program wrote it.
 fn replace(path: &Path, meta: &fs::Metadata) -> Option<u64> {
     let short = shorten(&fs::read(path).ok()?)?;
-    let tmp = path.with_extension("sh.collab");
-    let _ = fs::remove_file(&tmp);
+    // a name of this process's own; a file there already is not collab's
+    // to remove, so the file stays
+    let tmp = path.with_extension(format!("sh.collab-{}", std::process::id()));
     // create_new follows no link and opens no other's file
     let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).ok()?;
     let written = f.write_all(&short).and_then(|()| f.set_permissions(meta.permissions())).and_then(|()| f.sync_all());
@@ -112,20 +139,20 @@ fn replace(path: &Path, meta: &fs::Metadata) -> Option<u64> {
     Some(short.len() as u64)
 }
 
-/// Whether every line of `text` is a plain export (`plain`), each with
-/// its newline: a file `shorten` may shorten.
-fn plain_file(text: &[u8]) -> bool {
-    std::str::from_utf8(text).ok().and_then(|t| t.strip_suffix('\n')).is_some_and(|body| body.split('\n').all(|l| plain(l).is_some()))
-}
-
 /// `text` with the last line of each name only, in their order, when every
-/// line is a plain export; None when a line is of another form or no line
-/// goes. Each line sets a name to a fixed text, so running the file sets
-/// each name to its last value either way.
+/// line is a plain export and some line comes again whole, as a hook that
+/// ran again writes it; None when a line is of another form or no line
+/// comes again. Each line sets a name to a fixed text, so running the file
+/// sets each name to its last value either way. A file of distinct lines
+/// stays, `export A=1` then `export A=2` too.
 pub(crate) fn shorten(text: &[u8]) -> Option<Vec<u8>> {
     let body = std::str::from_utf8(text).ok()?.strip_suffix('\n')?;
     let lines: Vec<&str> = body.split('\n').collect();
     let names = lines.iter().map(|l| plain(l)).collect::<Option<Vec<_>>>()?;
+    let mut once = HashSet::new();
+    if lines.iter().all(|l| once.insert(*l)) {
+        return None;
+    }
     let mut seen = HashSet::new();
     let keep: Vec<bool> = names.iter().rev().map(|n| seen.insert(*n)).collect::<Vec<_>>().into_iter().rev().collect();
     if keep.iter().all(|k| *k) {

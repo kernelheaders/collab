@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"shot-ann"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo nextest run"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Could not start /usr/bin/zsh: the command line plus environment exceed the OS exec argument limit (E2BIG). At spawn: command line 128.8KB across 3 args (largest single arg 128.8KB); environment 4KB across 61 vars (largest: LS_COLORS at 1.7KB)."}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"The shell did not start."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"The shell did not start."}

@@ -61,7 +61,7 @@ pub fn run(dir: &Path) -> std::io::Result<bool> {
     let openai = [chatgpt(crate::harness::sign_in::Provider::Codex.ready()), openai_key(crate::harness::openai::api_key::configured())];
     let agy = std::env::var_os("PATH").and_then(|path| agy_on_path(&path));
     let mut lines = provider_checks(claude, openai, agy_checks(agy.as_deref(), Duration::from_secs(5)));
-    lines.push(session_env(claude::session_env::config()));
+    lines.push(session_env(&claude::session_env::configs(&paths)));
     lines.push(repository_trust(&paths));
     lines.extend(mcp_checks(mcp_config::directory().as_deref(), &AtomicBool::new(false), Duration::from_secs(5)));
     lines.extend(git(output("git", &["--version"], None), output("git", &["rev-parse", "--verify", "HEAD"], Some(root)).is_some_and(|o| o.0), root));
@@ -84,19 +84,21 @@ fn passed(lines: &[Line]) -> bool {
     lines.iter().all(|l| l.mark != Mark::Bad)
 }
 
-/// Claude Code's session env files in `config`: a session's files run
-/// before each shell command, and near 128 KiB no command starts.
-fn session_env(config: Option<PathBuf>) -> Line {
-    use claude::session_env::{LARGE, size, stuck};
-    let entries = config.and_then(|c| std::fs::read_dir(c.join("session-env")).ok());
-    let large: Vec<(PathBuf, u64)> =
-        entries.into_iter().flatten().flatten().filter_map(|e| Some((e.path(), size(&e.path())?))).filter(|(_, n)| *n > LARGE).collect();
-    let worst = large.iter().filter(|(d, _)| stuck(d)).max_by_key(|(_, n)| *n);
+/// Claude Code's session env files in each of `configs`: a session's files
+/// run before each shell command, and near 128 KiB no command starts. A
+/// session is large when its files stay over LARGE once collab shortens
+/// them.
+fn session_env(configs: &[PathBuf]) -> Line {
+    use claude::session_env::{LARGE, after, size};
+    let sessions = configs.iter().filter_map(|c| std::fs::read_dir(c.join("session-env")).ok()).flatten().flatten().map(|e| e.path());
+    let large: Vec<(PathBuf, u64, u64)> =
+        sessions.filter_map(|d| Some((size(&d)?, after(&d)?, d))).filter(|(n, ..)| *n > LARGE).map(|(n, a, d)| (d, n, a)).collect();
+    let worst = large.iter().filter(|(.., a)| *a > LARGE).max_by_key(|(.., a)| *a);
     match (large.len(), worst) {
         (0, _) => line(Mark::Ok, "Claude Code session env: no large files", ""),
-        (_, Some((d, n))) => line(
+        (_, Some((d, _, a))) => line(
             Mark::Warn,
-            format!("Claude Code session env: {} ({} KiB) has lines collab cannot shorten", d.display(), n >> 10),
+            format!("Claude Code session env: {} ({} KiB) stays large: collab cannot shorten it below {} KiB", d.display(), a >> 10, LARGE >> 10),
             "shorten its files, or /clear its member: near 128 KiB no shell command starts",
         ),
         (k, None) => line(Mark::Ok, format!("Claude Code session env: {k} over {} KiB; collab shortens a member's at its next start", LARGE >> 10), ""),
@@ -750,16 +752,31 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("sessionstart-hook-0.sh"), text).unwrap();
         };
-        assert_eq!(session_env(None).what, "Claude Code session env: no large files");
+        let configs = [config.path().to_owned()];
+        assert_eq!(session_env(&[]).what, "Claude Code session env: no large files");
         session("small", "export A='1'\n");
-        assert_eq!(session_env(Some(config.path().to_owned())).mark, Mark::Ok);
+        assert_eq!(session_env(&configs).mark, Mark::Ok);
         session("plain", &"export A='1'\n".repeat(6000));
-        let l = session_env(Some(config.path().to_owned()));
-        assert_eq!((l.mark, l.what.as_str()), (Mark::Ok, "Claude Code session env: 1 over 64 KiB; collab shortens a member's at its next start"));
+        let l = session_env(&configs);
+        if cfg!(windows) {
+            // there collab shortens nothing
+            assert_eq!(l.mark, Mark::Warn);
+        } else {
+            assert_eq!((l.mark, l.what.as_str()), (Mark::Ok, "Claude Code session env: 1 over 64 KiB; collab shortens a member's at its next start"));
+        }
+        // plain lines, but one value of 70 KiB: shortened, it stays large
+        session("one", &format!("export A='{}'\nexport A='{}'\n", "x".repeat(70 << 10), "x".repeat(70 << 10)));
+        let l = session_env(&configs);
+        assert!(l.mark == Mark::Warn && l.what.contains("one (70 KiB) stays large") && l.fix.contains("/clear"), "{l:?}");
         session("stuck", &"export PATH=\"$PATH:/x\"\n".repeat(4000));
-        let l = session_env(Some(config.path().to_owned()));
-        assert_eq!(l.mark, Mark::Warn);
-        assert!(l.what.contains("stuck (89 KiB) has lines collab cannot shorten") && l.fix.contains("/clear"), "{l:?}");
+        let l = session_env(&configs);
+        assert!(l.mark == Mark::Warn && l.what.contains("stuck (89 KiB) stays large"), "{l:?}");
+        // a member's own config directory is looked at too
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().into(), dir.path().join("sock"));
+        std::fs::create_dir_all(paths.data.join("env")).unwrap();
+        std::fs::write(paths.data.join("env").join("ann"), format!("CLAUDE_CONFIG_DIR={}\n", config.path().display())).unwrap();
+        assert!(claude::session_env::configs(&paths).contains(&config.path().to_owned()));
     }
 
     #[test]

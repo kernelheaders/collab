@@ -1,0 +1,7 @@
+# e2big.txt on the terminal screen (UI=terminal)
+type "@ann run the tests"
+key Return
+settle 3
+split down
+run "sleep 12" done
+shot e2bigterm

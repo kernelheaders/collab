@@ -19,10 +19,12 @@ fn ran(file: &Path) -> String {
 
 #[test]
 fn the_last_line_of_each_name_stays_in_their_order() {
-    let text = b"export A='1'\nexport B=x\nexport A='2'\nexport C=''\nexport B=y\n";
+    let text = b"export A='1'\nexport B=x\nexport A='2'\nexport C=''\nexport B=x\nexport B=y\n";
     assert_eq!(shorten(text).unwrap(), b"export A='2'\nexport C=''\nexport B=y\n");
     // no line goes: the file stays
     assert_eq!(shorten(b"export A='1'\nexport B=x\n"), None);
+    // distinct lines stay, of one name too: no line came again
+    assert_eq!(shorten(b"export A=1\nexport A=2\n"), None);
 }
 
 #[test]
@@ -73,7 +75,7 @@ fn five_hundred_starts_keep_the_file_small_and_a_command_runs() {
         hook(&whole, start);
     }
     assert_eq!(ran(&whole), ran(&file));
-    assert!(!dir.join("sessionstart-hook-0.sh.collab").exists());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 }
 
 #[cfg(unix)]
@@ -88,7 +90,7 @@ fn a_file_collab_cannot_shorten_stays_and_is_large() {
     fs::write(&file, &text).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(tidy(&dir).unwrap() > LARGE);
-    assert!(stuck(&dir));
+    assert!(after(&dir).unwrap() > LARGE);
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
     // a file it shortens keeps its permissions
     let plain = dir.join("sessionstart-hook-1.sh");
@@ -117,6 +119,36 @@ fn a_link_is_not_followed() {
     symlink(outside.join("x.sh"), dir.join("y.sh")).unwrap();
     assert_eq!(tidy(&dir), Some(0));
     assert_eq!(fs::read_to_string(outside.join("x.sh")).unwrap(), text);
+    // a session-env directory that is a link: its sessions are outside
+    let out_env = home.path().join("out-env");
+    fs::create_dir_all(out_env.join("s-1")).unwrap();
+    fs::write(out_env.join("s-1").join("x.sh"), text).unwrap();
+    let config = home.path().join("config");
+    fs::create_dir(&config).unwrap();
+    symlink(&out_env, config.join("session-env")).unwrap();
+    let session = config.join("session-env").join("s-1");
+    assert_eq!((tidy(&session), after(&session), size(&session)), (None, None, None));
+    assert_eq!(fs::read_to_string(out_env.join("s-1").join("x.sh")).unwrap(), text);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_beside_it_that_collab_did_not_make_stays() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("session-env").join("s-1");
+    fs::create_dir_all(&dir).unwrap();
+    let text = "export A='1'\nexport A='1'\n";
+    fs::write(dir.join("x.sh"), text).unwrap();
+    // a file of the name collab would write first, not its own
+    let other = dir.join(format!("x.sh.collab-{}", std::process::id()));
+    fs::write(&other, "mine").unwrap();
+    tidy(&dir);
+    assert_eq!(fs::read_to_string(&other).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(dir.join("x.sh")).unwrap(), text);
+    // once it is gone, the file is shortened and nothing is left beside it
+    fs::remove_file(&other).unwrap();
+    assert_eq!(tidy(&dir), Some(13));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 }
 
 #[test]

@@ -272,14 +272,32 @@ pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Res
     Ok(Started { proc: Box::new(proc), prompt: Some(prompt), resuming: l.session.is_some() })
 }
 
-/// The events of member `name`'s process, its lines one by one. A shell
-/// that did not start for its command line's size: the person hears it
-/// once a process, with `env`, its session's env files.
+/// The events of member `name`'s process, its lines one by one. A Bash
+/// call whose shell did not start for its command line's size: the person
+/// hears it once a process, with `env`, its session's env files.
 fn process_events(name: String, mcp: Option<std::path::PathBuf>, env: Option<std::path::PathBuf>) -> impl FnMut(Value) -> Vec<AgentEvent> {
     let mut told = false;
+    // the Bash calls with no result yet
+    let mut bash: Vec<String> = Vec::new();
     move |m| {
         let mut out = member_events(&name, mcp.as_deref(), m);
-        if !told && out.iter().any(|e| matches!(e, AgentEvent::ToolResult { is_error, text, .. } if session_env::too_long(*is_error, text))) {
+        if told {
+            return out;
+        }
+        let mut refused = false;
+        for e in &out {
+            match e {
+                AgentEvent::ToolUse { id, name, .. } if name == "Bash" => bash.push(id.clone()),
+                AgentEvent::ToolResult { id, is_error, text } => {
+                    if let Some(i) = bash.iter().position(|b| b == id) {
+                        bash.swap_remove(i);
+                        refused |= session_env::too_long(*is_error, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if refused {
             told = true;
             out.push(AgentEvent::Notice(session_env::not_started(&name, env.as_deref())));
         }
@@ -812,39 +830,51 @@ mod tests {
     #[test]
     fn a_shell_too_long_to_start_is_told_once_a_process() {
         let refused = "Could not start /usr/bin/zsh: the command line plus environment exceed the OS exec argument limit (E2BIG). At spawn: command line 128.8KB across 3 args.";
-        let result =
-            |text: &str| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": text}]}});
+        let call = |id: &str, tool: &str| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": tool, "input": {}}]}});
+        let result = |id: &str, text: &str| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": true, "content": text}]}});
         let notices = |events: Vec<AgentEvent>| events.iter().filter(|e| matches!(e, AgentEvent::Notice(_))).count();
         let mut events = process_events("ann".into(), None, None);
-        assert_eq!(notices(events(result("Exit code 1\n(E2BIG)"))), 0);
-        let first = events(result(refused));
+        events(call("t1", "Bash"));
+        assert_eq!(notices(events(result("t1", "Exit code 1\n(E2BIG)"))), 0);
+        // the same text from another tool is not a shell that did not start
+        events(call("t2", "mcp__x__run"));
+        assert_eq!(notices(events(result("t2", refused))), 0);
+        // nor a result of no Bash call
+        assert_eq!(notices(events(result("t9", refused))), 0);
+        events(call("t3", "Bash"));
+        let first = events(result("t3", refused));
         assert!(matches!(first.last(), Some(AgentEvent::Notice(n)) if n.contains("E2BIG") && n.contains("Cause: unknown")));
-        assert_eq!(notices(events(result(refused))), 0);
+        events(call("t4", "Bash"));
+        assert_eq!(notices(events(result("t4", refused))), 0);
         // a new process tells it again
-        assert_eq!(notices(process_events("ann".into(), None, None)(result(refused))), 1);
+        let mut again = process_events("ann".into(), None, None);
+        again(call("t1", "Bash"));
+        assert_eq!(notices(again(result("t1", refused))), 1);
     }
 
-    /// Per line of the process: member_events alone (before) and with the
-    /// E2BIG check (after), on the same tool results, one passing and one
-    /// failed. `taskset -c 2 cargo nextest run --cargo-quiet -E 'test(event_cost)' --run-ignored only --no-capture`
+    /// Per Bash call and its result, two lines of the process: member_events
+    /// alone (before) and with the E2BIG check (after), the same lines, a
+    /// passing and a failed result. `taskset -c 2 cargo nextest run --cargo-quiet -E 'test(event_cost)' --run-ignored only --no-capture`
     #[test]
     #[ignore]
     fn event_cost() {
         use std::sync::atomic::Ordering::Relaxed;
         let n = 20000u32;
+        let call = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}});
         for (case, is_error) in [("passing result", false), ("failed result", true)] {
             let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": is_error, "content": "Exit code 1\nerror: x ".repeat(40)}]}});
             let mut after = process_events("ann".into(), None, None);
             let run = |label: &str, f: &mut dyn FnMut(Value) -> Vec<AgentEvent>| {
                 let (mut took, mut allocs) = (Duration::ZERO, 0);
                 for _ in 0..n {
-                    let m = line.clone();
+                    let (c, m) = (call.clone(), line.clone());
                     let (a, t) = (crate::ALLOCS.load(Relaxed), std::time::Instant::now());
+                    std::hint::black_box(f(c));
                     std::hint::black_box(f(m));
                     took += t.elapsed();
                     allocs += crate::ALLOCS.load(Relaxed) - a;
                 }
-                println!("{case}, {label}: {:?}, {} allocs per line", took / n, allocs / u64::from(n));
+                println!("{case}, {label}: {:?}, {} allocs per call", took / n, allocs / u64::from(n));
             };
             run("before", &mut |m| member_events("ann", None, m));
             run("after", &mut after);
