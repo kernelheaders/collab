@@ -1339,15 +1339,15 @@ impl Agent {
             .map_or_else(String::new, |b| {
                 format!(
                     " It was made from {b}, the main checkout's branch: compare with {b}. Before asking for \
-                     review, rebase your branch on {b} and resolve any conflicts yourself; once a reviewer \
-                     approves, call the `ready` tool: collab fast-forwards {b} to that commit."
+                     review, rebase your branch on {b} and resolve any conflicts yourself. After approval, \
+                     skip `ready` for a PR or a task with no commit. Skip it if collab announces a merge \
+                     now or after checks. Otherwise rebase on {b} and call `ready`."
                 )
             });
         who + &format!(
             "You work in your own git worktree, on the branch collab/{name}.{base} Every member has one \
-             next to yours: ../<name> is theirs. Commit finished work on your branch so the others can \
-             review it, and read their work in their worktree. The main checkout is {root}: do not change \
-             it unless the user asks. {data}/main is the main checkout's last commit, kept by collab: \
+             next to yours: ../<name> is theirs. Read their work in their worktree. The main checkout \
+             is {root}: do not change it unless the user asks. {data}/main is the main checkout's last commit, kept by collab: \
              build, measure or try the main branch there (a before, a review's compare), never change it. \
              Each merge moves it, even mid-build, and a pull made outside collab reaches it only at collab's next \
              merge or start: `git -C {data}/main log -1` shows where it is.",

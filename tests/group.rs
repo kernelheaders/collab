@@ -471,7 +471,7 @@ fn a_decision_the_person_keeps_is_in_every_brief_after() {
     // what the person keeps; one collab runs has its brief elsewhere
     let longest = collab::runtime::mcp::joined_brief(&"n".repeat(32));
     assert!(!b.brief.contains("move_lines"), "{}", b.brief);
-    assert!(longest.chars().count() + 600 <= collab::runtime::mcp::INSTRUCTIONS_MAX, "{}", longest.chars().count());
+    assert!(longest.chars().count() + 610 <= collab::runtime::mcp::INSTRUCTIONS_MAX, "{}", longest.chars().count());
     let (t, _) = a.call("query", json!({"sql": "SELECT id FROM messages WHERE kept = true"}));
     assert_eq!(t, format!("id\n{old}"));
     // kept past the room: each cut to its first line, the rest counted, the brief whole
@@ -1296,6 +1296,14 @@ fn serve_merges_a_branch_marked_ready() {
     assert_eq!(g.hub.ready_at("alice"), None);
 }
 
+// The branch instructions in Agent::place must work with the owner's read.
+// It omits APPROVED_END, so only the four exceptions have a signal.
+fn check_ready_rule(read: &str, needs_ready: bool) {
+    assert!(read.contains("approved task ") && !read.contains("its owner marks the branch ready"), "{read}");
+    let skip = ["collab merges it now", "merges it once that passes", "merges on GitHub", "it made no commit"];
+    assert_eq!(skip.iter().filter(|s| read.contains(**s)).count(), usize::from(!needs_ready), "{read}");
+}
+
 #[test]
 fn ready_marks_a_branch_that_fast_forwards() {
     let g = group();
@@ -1340,6 +1348,7 @@ fn ready_marks_a_branch_that_fast_forwards() {
     assert_eq!(g.hub.ready_at("alice").as_deref(), Some(&*approved));
     let (t, _) = a.call("read", json!({}));
     assert!(t.contains("collab merges it now"), "{t}");
+    check_ready_rule(&t, false);
     // done again on an unchanged branch: nothing to review
     let (t, err) = a.call("done", json!({"id": 1, "note": "again"}));
     assert!(err && t.contains("has not changed since its approval: call ready"), "{t}");
@@ -1742,6 +1751,7 @@ fn a_task_done_with_no_commit_is_approved_with_nothing_to_merge() {
     let (t, _) = a.call("read", json!({}));
     assert!(t.contains("It is done; it made no commit, so nothing of it merges."), "{t}");
     assert!(!t.contains("ready") && !t.contains("merges it now") && !t.contains("collab/alice"), "{t}");
+    check_ready_rule(&t, false);
     assert_eq!(g.hub.approved_at("alice"), None);
     assert_eq!(git(&["rev-parse", "main"]), base);
     let (t, err) = a.call("done", json!({"id": 2, "note": "again", "no_commit": true}));
@@ -2133,6 +2143,7 @@ fn an_approved_branch_main_moved_past_is_rebased_by_collab_when_clean() {
     }
     let (t, _) = a.call("read", json!({}));
     assert!(t.contains("collab runs its check on the rebase and merges it once that passes"), "{t}");
+    check_ready_rule(&t, false);
     waited(&mut a, "its approval carries over the rebase, collab merges @alice's branch now");
     git(&["merge", "-q", "--ff-only", "collab/alice"]);
     // a rebase with a conflict is left to alice, her branch as it was
@@ -2148,6 +2159,7 @@ fn an_approved_branch_main_moved_past_is_rebased_by_collab_when_clean() {
     assert!(!b.call("review", json!({"id": 3, "approve": true, "note": "ok"})).1);
     let (t, _) = a.call("read", json!({}));
     assert!(t.contains("approved task 3") && !t.contains("collab rebased"), "{t}");
+    check_ready_rule(&t, true);
     assert_eq!(git(&["rev-parse", "collab/alice"]), before);
     assert!(git(&["worktree", "list"]).lines().count() == 1);
 }
@@ -2405,6 +2417,7 @@ fn a_task_done_as_a_pull_request_is_reviewed_at_its_head() {
     b.call("review", json!({"id": 1, "approve": true, "note": "ok"}));
     let (t, _) = a.call("read", json!({}));
     assert!(t.contains("It is done; PR #7 merges on GitHub, not with ready."), "{t}");
+    check_ready_rule(&t, false);
     assert_eq!(g.hub.approved_at("alice"), None);
     git(&["branch", "collab/alice"]);
     let (t, err) = a.call("ready", json!({}));

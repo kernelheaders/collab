@@ -177,6 +177,10 @@ fn a_joined_member_runs_in_the_root_and_changes_its_worktree_unasked() {
     assert_eq!(add_dir(&a), Some(w.to_string_lossy().into_owned()));
     let place = a.place(&paths, "semih");
     assert!(place.contains(&format!("your worktree is {}", w.display())) && place.contains("on the branch collab/ann"), "{place}");
+    assert!(place.contains("Before asking for review, rebase your branch on main and resolve any conflicts yourself"));
+    assert!(place.contains("After approval, skip `ready` for a PR or a task with no commit. Skip it if collab announces a merge now or after checks."));
+    assert!(place.contains("Otherwise rebase on main and call `ready`."));
+    assert!(place.contains("Read their work in their worktree.") && !place.contains("Commit finished work"));
     // a member of its own is not given one
     assert_eq!(add_dir(&Agent::new("bob", tmp.path().to_owned(), None, None)), None);
 }
@@ -397,8 +401,11 @@ fn members_start_with_the_commands_they_did_before_the_split() {
     let mut a = Agent::new("ann", root.clone(), None, None);
     a.effort = Some("high".into());
     let exe = crate::platform::paths::exe().unwrap().to_string_lossy().into_owned();
+    // Check the exact brief in each command without storing it three times.
+    // mcp::tests pins its bytes for this member.
+    let brief = crate::runtime::mcp::BRIEF.replace("{name}", "ann").replace("{idle}", crate::runtime::mcp::IDLE_MANAGED);
     let shown = |cmd: &Command| {
-        let mut args: Vec<String> = cmd.get_args().map(|s| s.to_string_lossy().replace(&exe, "<exe>")).collect();
+        let mut args: Vec<String> = cmd.get_args().map(|s| s.to_string_lossy().replace(&exe, "<exe>").replace(&brief, "<brief>")).collect();
         if let Some(i) = args.iter().position(|s| s == "--tools") {
             args.drain(i..i + 2);
         }

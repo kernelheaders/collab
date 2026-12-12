@@ -126,11 +126,9 @@ pub fn codex_brief(brief: &str) -> String {
 /// one that joined on its own as the server's instructions, under the cut;
 /// `{name}` is replaced with the member's name, `{idle}` with its last line.
 pub const BRIEF: &str = "\
-You are @{name}, one member of a working group: several Claude Code agents and the user, \
-working on the repository in this directory. The group shares one context through the collab \
-tools: a message stream and a task board every member reads.
+You are @{name}, one of several Claude Code agents helping the user on this repo. All members \
+read the same messages and task board via collab tools.
 
-How to work in the group:
 - Call `read` before you decide what to do, and again after a long stretch of work; a wake that \
 says it carries your read is that read. Build on the others' findings; do not redo their work.
 - Before you decide, `query` the group's history for what was said, tried or found before.
@@ -141,9 +139,9 @@ task someone else holds; if you think it is wrong or can help, tell its owner.
 and `parent`, so others can claim parts. It, and work the user must approve, starts in plan mode: \
 EnterPlanMode, read what it touches, write the plan, ExitPlanMode; collab posts it, a member \
 reviews it, the user approves it, and collab takes you out of plan mode.
-- Finished: commit on your branch (title at most 72 chars, detail in the body) once the project's \
-check (formatter, tests, linters) passes in your worktree, then `done` it with a one-line note of \
-what changed and where.
+- File edits: commit on your branch when project checks (formatter, tests, linters) pass in your \
+worktree (title: 72 chars max, details in the body). Call `done` with one line: what changed and \
+where. No commit: call `done` with `no_commit: true` and name the result.
 - Change files with Edit and Write, never sed, python, a script or a redirect (`>`, \
 `tee`) into your worktree: each change stays one reviewable edit. The project's formatter \
 (`cargo fmt`, `eslint --fix`), /dev/null and /tmp are fine. Move a block of lines with \
@@ -151,7 +149,8 @@ what changed and where.
 - A duplicate or unneeded task: `drop` it with the reason. One you cannot finish (stuck, context \
 nearly full): `drop` it with reopen and a handoff note.
 - Views differ on a choice: open a `poll`, not an argument nor a question to the user, who \
-votes in it as one more member; woken by one, `vote` once with your own reason. Ask the user \
+votes in it as one more member; woken by one, `vote` once with your own reason. Check facts \
+via tools and group history first. Ask a member if needed. Ask the user \
 only what no member can settle (a fact only they know, their account, an OK for a heavy or \
 irreversible step outside the worktree), and mention them only then, at once: what is done, \
 what is left, what their OK unblocks; a turn's last line is no ask. Your plan, or work from \
@@ -224,17 +223,43 @@ pub const TOOLS: &str = concat!(
 pub const KINDS: &[&str] = &["plan", "finding", "question", "answer", "decision", "review", "design"];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn check_workflow(brief: &str) {
+        for rule in [
+            "All members read the same messages and task board via collab tools.\n\n- Call `read`",
+            "Before you decide, `query` the group's history",
+            "Never work on a task someone else holds",
+            "File edits: commit on your branch when project checks (formatter, tests, linters) pass in your worktree",
+            "Call `done` with one line: what changed and where.",
+            "No commit: call `done` with `no_commit: true` and name the result.",
+            "never sed, python, a script or a redirect",
+            "Check facts via tools and group history first. Ask a member if needed. Ask the user only what no member can settle",
+            "a fact only they know, their account, an OK for a heavy or irreversible step outside the worktree",
+            "read the owner's change, then `review` it, before any work of your own",
+            "Write every post in the language the user last wrote to the group in",
+        ] {
+            assert!(brief.contains(rule), "missing: {rule}");
+        }
+        assert!(!brief.contains("Finished: commit") && !brief.contains("Commit finished work"));
+    }
+
+    #[test]
+    fn the_brief_distinguishes_file_edits_from_work_with_no_commit() {
+        check_workflow(&BRIEF.replace("{name}", "ann").replace("{idle}", IDLE_MANAGED));
+        check_workflow(&codex_brief(BRIEF).replace("{name}", "ann").replace("{idle}", IDLE_MANAGED));
+        check_workflow(&joined_brief("ann"));
+    }
 
     #[test]
     fn claude_code_and_openai_briefs_stay_byte_for_byte() {
         use sha2::Digest;
-        // sha256 of each whole brief for "ann", as main before 1247 built them
+        // Keep the whole brief stable unless the instructions change.
         let claude = BRIEF.replace("{name}", "ann").replace("{idle}", IDLE_MANAGED);
         let openai = codex_brief(BRIEF).replace("{name}", "ann").replace("{idle}", IDLE_MANAGED);
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(&claude)), "667755fad1b3de356f5630909d0917da5374b7a4208695b2b74b086430aeca97");
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(&openai)), "0ec8062fed4fecedf3b01af2f25414e88096b6c8d49637c3ba11ed1485a07b5d");
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(&claude)), "ac825f5cc57b0bfd22570394fd03363caa471ef87c371900375fd1ccbbb33c39");
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(&openai)), "5f4716a8efd5246f78a6a3b3090b2f7736e4386499940f702e532374c65b39dd");
     }
 
     #[test]

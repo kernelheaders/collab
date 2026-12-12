@@ -39,6 +39,7 @@ fn an_antigravity_member_s_brief_names_only_what_it_can_call() {
     }
     assert!(IDLE_MANAGED.contains(FULL_SET));
     let b = brief("gem");
+    crate::runtime::mcp::tests::check_workflow(&b);
     for gone in ["EnterPlanMode", "ExitPlanMode", "Edit and Write", "Claude Code agents", "move_lines", "COLLAB_TOOLS", "{name}", "{idle}"] {
         assert!(!b.contains(gone), "{gone}");
     }
@@ -54,7 +55,7 @@ fn an_antigravity_member_s_brief_names_only_what_it_can_call() {
     }
     // Keep the whole brief stable unless the instructions change.
     use sha2::Digest;
-    assert_eq!(format!("{:x}", sha2::Sha256::digest(brief("ann"))), "3dceb606c851f0079c29e8f44f6840038590f56da1578255b04c0703720b1bef");
+    assert_eq!(format!("{:x}", sha2::Sha256::digest(brief("ann"))), "78998b0d4ac18f7900a2ca6b7671112f8d983770661829a0e14d5a2cc2a9a01f");
     for tool in [tools::EDIT, tools::WRITE] {
         assert!(tools::policy(tool).is_some_and(|p| matches!(p, tools::Policy::Change(_))), "{tool}");
     }
