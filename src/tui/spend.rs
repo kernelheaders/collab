@@ -49,12 +49,11 @@ pub(super) struct AntigravityUsage {
 }
 
 fn recorded_tokens(hub: &Hub, names: Vec<String>, stop: &AtomicBool) -> Vec<(String, [u64; 4])> {
-    let Some(provider) = harness::Kind::Antigravity.provider() else { return Vec::new() };
     let deadline = Instant::now() + Duration::from_millis(500);
     let mut usage = Vec::new();
     for name in names {
         while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
-            if let Some(tokens) = hub.try_read(|s| s.provider_tokens(&name, provider)) {
+            if let Some(tokens) = hub.try_read(|s| s.kept_tokens(&name)) {
                 if let Ok(tokens) = tokens {
                     usage.push((name, tokens));
                 }
@@ -268,10 +267,7 @@ pub(super) fn requests(a: &Agent) -> Option<String> {
 /// Whether a member's Spend row opens with ▸ on its token line: an
 /// Antigravity member has no request count, only the tokens of its turns.
 pub(super) fn spend_detail_available(a: &Agent) -> bool {
-    match a.harness {
-        harness::Kind::Antigravity => a.tokens[1..].iter().any(|&n| n > 0),
-        _ => a.tokens[0] > 0,
-    }
+    if a.harness.features().turn_tokens { a.tokens[1..].iter().any(|&n| n > 0) } else { a.tokens[0] > 0 }
 }
 
 /// A member's token line under its opened Spend row. An Antigravity
@@ -281,7 +277,7 @@ pub(super) fn spend_tokens(a: &Agent, expanded: bool) -> Option<String> {
     if !expanded || !spend_detail_available(a) {
         return None;
     }
-    if a.harness == harness::Kind::Antigravity {
+    if a.harness.features().turn_tokens {
         let [_, input, cached, output] = a.tokens;
         Some(format!("{} in, {} cached, {} out in all recorded turns", count(input), count(cached), count(output)))
     } else {
@@ -291,11 +287,8 @@ pub(super) fn spend_tokens(a: &Agent, expanded: bool) -> Option<String> {
 
 pub(super) fn spend_total(members: &[&Agent]) -> Option<(&'static str, f64)> {
     let total: f64 = members.iter().map(|a| a.cost()).sum();
-    if members.iter().any(|a| a.harness == harness::Kind::Antigravity) {
-        (total > 0.0 || members.iter().any(|a| a.harness != harness::Kind::Antigravity)).then_some(("Recorded spend", total))
-    } else {
-        Some(("Spent", total))
-    }
+    let quota = |a: &&Agent| a.harness.features().billing == harness::Billing::Quota;
+    if members.iter().any(quota) { (total > 0.0 || !members.iter().all(quota)).then_some(("Recorded spend", total)) } else { Some(("Spent", total)) }
 }
 
 /// How an OpenAI member's usage limit's name starts, for tests that make
@@ -327,7 +320,7 @@ pub(super) fn shown_limits(limits: &[agents::Limit]) -> impl Iterator<Item = &ag
 /// a OpenAI answer's head said it; none until one says it. A
 /// Codex member's limits are not its: they can be another account's.
 pub(super) fn plan_words(a: &Agent, limits: &[agents::Limit]) -> Option<String> {
-    if a.harness != harness::Kind::OpenAi {
+    if a.harness.features().billing != harness::Billing::Collab {
         return None;
     }
     let mut words = String::new();
@@ -481,10 +474,10 @@ pub(super) fn claude_paid(a: &Agent) -> Paid {
 /// OpenAI login only when it picks a member. A Claude member before its
 /// init, and a wrapper member, are not on a plan.
 pub(super) fn pays(a: &Agent) -> hub::Pays {
-    match a.harness {
-        harness::Kind::Claude if claude_paid(a) == Paid::Plan => hub::Pays::Plan,
-        harness::Kind::OpenAi => hub::Pays::OpenAi,
-        harness::Kind::Claude | harness::Kind::Wrapper | harness::Kind::Antigravity => hub::Pays::Other,
+    match a.harness.features().billing {
+        harness::Billing::Login if claude_paid(a) == Paid::Plan => hub::Pays::Plan,
+        harness::Billing::Collab => hub::Pays::OpenAi,
+        harness::Billing::Login | harness::Billing::Unknown | harness::Billing::Quota => hub::Pays::Other,
     }
 }
 
@@ -505,7 +498,7 @@ pub(super) const SPEND_ROUTE_UNKNOWN: &str = "login not known";
 /// Spend's line of the dollars the Claude members spent on the API, from
 /// their turns kept since `turns.api` was added.
 pub(super) fn claude_api_line(members: &[&Agent]) -> String {
-    let api: f64 = members.iter().filter(|a| a.harness == harness::Kind::Claude).map(|a| a.api_spent).sum();
+    let api: f64 = members.iter().filter(|a| a.harness.features().billing == harness::Billing::Login).map(|a| a.api_spent).sum();
     format!("Claude API · ${api:.2}")
 }
 
@@ -513,7 +506,7 @@ pub(super) fn claude_api_line(members: &[&Agent]) -> String {
 /// with no Claude member; Unknown until a started one said it, and when
 /// the started ones differ.
 pub(super) fn claude_route(members: &[&Agent]) -> Option<Paid> {
-    let mut claude = members.iter().filter(|a| a.harness == harness::Kind::Claude).peekable();
+    let mut claude = members.iter().filter(|a| a.harness.features().billing == harness::Billing::Login).peekable();
     claude.peek()?;
     let mut paid = claude.filter(|a| a.init.is_some()).map(|a| claude_paid(a));
     let first = paid.next().unwrap_or(Paid::Unknown);
@@ -554,7 +547,8 @@ impl App {
             return;
         }
         let Some(tx) = self.tx.clone() else { return };
-        let names: Vec<String> = self.agents.iter().filter(|a| !a.removed && a.harness == harness::Kind::Antigravity).map(|a| a.name.clone()).collect();
+        let names: Vec<String> =
+            self.agents.iter().filter(|a| !a.removed && a.harness.features().billing == harness::Billing::Quota).map(|a| a.name.clone()).collect();
         if names.is_empty() {
             return;
         }
@@ -598,7 +592,7 @@ impl App {
         }
         self.spend.antigravity_read = None;
         for (name, tokens) in usage.tokens {
-            if let Some(a) = self.agents.iter_mut().find(|a| a.name == name && !a.removed && a.harness == harness::Kind::Antigravity) {
+            if let Some(a) = self.agents.iter_mut().find(|a| a.name == name && !a.removed && a.harness.features().turn_tokens) {
                 a.tokens = tokens;
             }
         }
@@ -617,7 +611,7 @@ impl App {
     }
 
     pub(super) fn uses_api(&self, a: &Agent) -> bool {
-        a.harness == harness::Kind::OpenAi && self.hub.api_spend.is_api()
+        a.harness.features().billing == harness::Billing::Collab && self.hub.api_spend.is_api()
     }
 
     pub(super) fn route(&self, a: &Agent) -> Route {
@@ -723,7 +717,7 @@ impl App {
         } else if self.spend_plan_active(members) {
             openai.push(text("plan-usage", PLAN_USAGE.into(), false));
             openai.extend(limits("OpenAI"));
-        } else if members.iter().any(|a| a.harness == harness::Kind::OpenAi) {
+        } else if members.iter().any(|a| a.harness.features().billing == harness::Billing::Collab) {
             openai.push(text("signed-out", OPENAI_SIGNED_OUT.into(), true));
         }
         let mut claude = Vec::new();
@@ -739,7 +733,7 @@ impl App {
             Some(_) => claude.push(text("claude-route", CLAUDE_ROUTE_UNKNOWN.into(), true)),
             None => {}
         }
-        let antigravity = if members.iter().any(|a| a.harness == harness::Kind::Antigravity) {
+        let antigravity = if members.iter().any(|a| a.harness.features().billing == harness::Billing::Quota) {
             let status = |words: &str| vec![text("quota-status", words.into(), true)];
             match &self.spend.quota {
                 Quota::Ready { rows, stamp } => {
@@ -762,8 +756,8 @@ impl App {
     /// "at least $1.20 API · 1 unpriced"; a route not known says neither.
     /// An earlier route's dollars stay kept and come back with it.
     pub(super) fn spend_member_value(&self, a: &Agent) -> String {
-        match a.harness {
-            harness::Kind::Claude => {
+        match a.harness.features().billing {
+            harness::Billing::Login => {
                 return match claude_paid(a) {
                     // what its turns kept since `turns.api` was added paid the API
                     Paid::Api => format!("${:.2} API", a.api_spent),
@@ -771,12 +765,12 @@ impl App {
                     _ => SPEND_ROUTE_UNKNOWN.into(),
                 };
             }
-            harness::Kind::Wrapper => return SPEND_ROUTE_UNKNOWN.into(),
-            harness::Kind::Antigravity => return "Antigravity quota".into(),
-            harness::Kind::OpenAi if !self.uses_api(a) => {
+            harness::Billing::Unknown => return SPEND_ROUTE_UNKNOWN.into(),
+            harness::Billing::Quota => return "Antigravity quota".into(),
+            harness::Billing::Collab if !self.uses_api(a) => {
                 return if self.plan_signed_in() { "ChatGPT plan" } else { SPEND_SIGNED_OUT }.into();
             }
-            harness::Kind::OpenAi => {}
+            harness::Billing::Collab => {}
         }
         let api = self.hub.api_spend.member(&a.name).api;
         let cents = api.whole_cents();
@@ -805,7 +799,7 @@ impl App {
 
     /// Whether an OpenAI member is on the ChatGPT plan now, signed in.
     pub(super) fn spend_plan_active(&self, members: &[&Agent]) -> bool {
-        self.plan_signed_in() && members.iter().any(|a| a.harness == harness::Kind::OpenAi)
+        self.plan_signed_in() && members.iter().any(|a| a.harness.features().billing == harness::Billing::Collab)
     }
 
     pub(super) fn spend_members(&self) -> Vec<(usize, &Agent)> {

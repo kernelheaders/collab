@@ -59,6 +59,8 @@ pub(super) const FEATURES: Features = Features {
     mcp_news: super::McpNews::OnSession,
     move_lines_asks: false,
     always_allow: false,
+    billing: super::Billing::Quota,
+    turn_tokens: true,
 };
 
 pub(crate) const PROGRAM: &str = "agy";

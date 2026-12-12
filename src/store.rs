@@ -1098,7 +1098,8 @@ impl Session {
     /// it: its cost less its turn before, none for its first turn or a
     /// cost that fell. With `api`, a Claude member's: whether
     /// the turn paid the API, which adds its spend to the member's API
-    /// spend in all, returned with it; none keeps none.
+    /// spend in all, returned with it; none keeps none. `keep_tokens`: its
+    /// tokens are also added to the member's totals (`kept_tokens`).
     #[allow(clippy::too_many_arguments)]
     pub fn add_turn(
         &self,
@@ -1109,6 +1110,7 @@ impl Session {
         used: [u64; 4],
         api: Option<bool>,
         provider: Option<&str>,
+        keep_tokens: bool,
     ) -> Result<(f64, Option<f64>)> {
         let before = self.turns(name, 1)?.first().map_or(cost, |t| t.0);
         let turn = if cost < before { 0.0 } else { cost - before };
@@ -1129,7 +1131,7 @@ impl Session {
             api.map_or_else(Value::null_unknown, Value::Float),
             provider.map_or_else(Value::null_unknown, Value::text),
         ];
-        if provider == crate::harness::Kind::Antigravity.provider() && (input > 0 || cached > 0 || output > 0) {
+        if keep_tokens && (input > 0 || cached > 0 || output > 0) {
             self.db.execute("BEGIN", ())?;
             let kept = self.turn_add.execute(row).and_then(|_| self.antigravity_tokens_add.execute((name, input, cached, output)));
             match kept {
@@ -1213,12 +1215,10 @@ impl Session {
         sums(self.turns_between.query((name, from, to))?)
     }
 
-    /// Cumulative tokens recorded on `agents` for member `name` on `provider`
-    /// (`[0, input, cached, output]`); `[0; 4]` when none are recorded.
-    pub fn provider_tokens(&self, name: &str, provider: &str) -> Result<[u64; 4]> {
-        if Some(provider) != crate::harness::Kind::Antigravity.provider() {
-            return Ok([0; 4]);
-        }
+    /// Cumulative tokens recorded on `agents` for member `name` by turns
+    /// that kept them (`[0, input, cached, output]`); `[0; 4]` when none
+    /// are recorded.
+    pub fn kept_tokens(&self, name: &str) -> Result<[u64; 4]> {
         let mut rows = self.antigravity_tokens_of.query((name,))?;
         let mut out = [0; 4];
         if rows.advance() {

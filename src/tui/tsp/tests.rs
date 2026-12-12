@@ -5481,7 +5481,7 @@ fn antigravity_spend_reuses_recent_quota_and_shares_quota_and_tokens() {
     app.panel = None;
     app.agents[0].harness = crate::harness::Kind::Antigravity;
     (app.agents[0].context, app.agents[0].window) = (12_000, 1_000_000);
-    app.hub.write(|s| s.add_turn("gemini", 0.0, 0.0, 0, [0, 12000, 7000, 900], None, crate::harness::Kind::Antigravity.provider())).unwrap();
+    app.hub.write(|s| s.add_turn("gemini", 0.0, 0.0, 0, [0, 12000, 7000, 900], None, crate::harness::Kind::Antigravity.provider(), true)).unwrap();
     app.submit("/spend");
     app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     app.on_msg(Msg::SpendDetail(0));
@@ -5700,9 +5700,9 @@ fn antigravity_spend_isolates_platforms_and_omits_empty_tokens() {
     // must not be counted as Antigravity tokens after switching @alex to Antigravity.
     app.hub
         .write(|s| {
-            s.add_turn("alex", 1.2, 0.0, 40_000, [4, 200_000, 190_000, 8_000], None, None)?;
-            s.add_turn("alex", 2.5, 0.0, 80_000, [2, 80_000, 75_000, 3_000], Some(false), Kind::Claude.provider())?;
-            s.add_turn("alex", 2.5, 0.0, 30_000, [1, 40_000, 35_000, 1_500], None, Kind::OpenAi.provider())
+            s.add_turn("alex", 1.2, 0.0, 40_000, [4, 200_000, 190_000, 8_000], None, None, false)?;
+            s.add_turn("alex", 2.5, 0.0, 80_000, [2, 80_000, 75_000, 3_000], Some(false), Kind::Claude.provider(), false)?;
+            s.add_turn("alex", 2.5, 0.0, 30_000, [1, 40_000, 35_000, 1_500], None, Kind::OpenAi.provider(), false)
         })
         .unwrap();
     for a in &mut app.agents {
@@ -5928,7 +5928,7 @@ fn antigravity_spend_frame() {
     a.harness = crate::harness::Kind::Antigravity;
     a.model = Some("google/gemini-fixture".into());
     (a.context, a.window) = (12_000, 1_000_000);
-    app.hub.write(|s| s.add_turn("gemini", 0.0, 0.0, 0, [0, 12_000, 7_000, 900], None, crate::harness::Kind::Antigravity.provider())).unwrap();
+    app.hub.write(|s| s.add_turn("gemini", 0.0, 0.0, 0, [0, 12_000, 7_000, 900], None, crate::harness::Kind::Antigravity.provider(), true)).unwrap();
     let dir = tempfile::tempdir().unwrap();
     fake_agy(&mut app, dir.path(), "cat quota.json");
     std::fs::write(

@@ -364,6 +364,8 @@ pub(super) const FEATURES: super::Features = super::Features {
     mcp_news: super::McpNews::OnInit,
     move_lines_asks: true,
     always_allow: true,
+    billing: super::Billing::Login,
+    turn_tokens: false,
 };
 
 pub fn btw_result(out: &[u8]) -> Option<Value> {

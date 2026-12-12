@@ -521,11 +521,11 @@ impl App {
     /// known before them.
     pub(super) fn paid_now(&mut self, who: &str) -> (Paid, u32) {
         let Some(a) = self.agents.iter().find(|a| a.name == who) else { return (Paid::Unknown, 0) };
-        let now = match a.harness {
-            harness::Kind::OpenAi if self.uses_api(a) => Paid::Api,
-            harness::Kind::OpenAi => Paid::Plan,
-            harness::Kind::Claude => spend::claude_paid(a),
-            harness::Kind::Wrapper | harness::Kind::Antigravity => Paid::Unknown,
+        let now = match a.harness.features().billing {
+            harness::Billing::Collab if self.uses_api(a) => Paid::Api,
+            harness::Billing::Collab => Paid::Plan,
+            harness::Billing::Login => spend::claude_paid(a),
+            harness::Billing::Unknown | harness::Billing::Quota => Paid::Unknown,
         };
         match self.delivery.paying.get_mut(who) {
             Some(seen) => {
@@ -668,7 +668,7 @@ impl App {
     /// next turn.
     pub(super) fn turn_paid_api(&mut self, i: usize) -> Option<bool> {
         let a = &mut self.agents[i];
-        if a.harness != harness::Kind::Claude {
+        if a.harness.features().billing != harness::Billing::Login {
             return None;
         }
         Some(a.paid_from.take() == Some(Paid::Api) && a.paid() == Paid::Api)
@@ -684,9 +684,9 @@ impl App {
     pub(super) fn keep_turn(&mut self, i: usize, api: Option<bool>) {
         let a = &mut self.agents[i];
         let (spent, base, context, used, provider) = (a.cost(), a.base(), a.context, std::mem::take(&mut a.used), a.harness.provider());
-        let name = &a.name;
+        let (name, keep_tokens) = (&a.name, a.harness.features().turn_tokens);
         let paid_api = api == Some(true);
-        match self.hub.write(|s| s.add_turn(name, spent, base, context, used, api, provider)) {
+        match self.hub.write(|s| s.add_turn(name, spent, base, context, used, api, provider, keep_tokens)) {
             Ok((turn, api)) => {
                 if paid_api {
                     self.close_screen.claude_api += turn;

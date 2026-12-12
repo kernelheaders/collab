@@ -255,7 +255,7 @@ impl App {
             if limits.peek().is_none() { "limits not reported".into() } else { limits.collect::<Vec<_>>().join(" · ") }
         };
         let mut usage = Vec::new();
-        if members.iter().any(|a| a.harness == harness::Kind::OpenAi) {
+        if members.iter().any(|a| a.harness.features().billing == harness::Billing::Collab) {
             let api = &self.hub.api_spend;
             let words = if api.is_api() {
                 let spent = api.group().api.since(self.close_screen.openai_before);
@@ -275,7 +275,7 @@ impl App {
             };
             push_usage(&mut usage, "Claude", &words);
         }
-        if members.iter().any(|a| a.harness == harness::Kind::Antigravity) {
+        if members.iter().any(|a| a.harness.features().billing == harness::Billing::Quota) {
             push_usage(&mut usage, "Antigravity", &plan("Antigravity"));
         }
         Summary { working, usage }

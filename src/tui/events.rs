@@ -711,9 +711,9 @@ impl App {
             AgentEvent::Window(window) => self.agents[i].window = window,
             AgentEvent::TurnEnd { is_error, cost, window, error } => {
                 let a = &mut self.agents[i];
-                let read_quota = a.harness == harness::Kind::Antigravity && !a.stopped && !self.waiting && !self.paused;
+                let read_quota = a.harness.features().billing == harness::Billing::Quota && !a.stopped && !self.waiting && !self.paused;
                 let reported = std::mem::take(&mut a.compaction_usage_reported);
-                let record = a.harness != harness::Kind::Antigravity || !a.compacting || reported;
+                let record = !a.harness.features().turn_tokens || !a.compacting || reported;
                 if a.remember_antigravity_plan(&self.paths) && !is_error && !a.stopped {
                     a.queue.push((0, harness::antigravity::PLAN_TURN.into()));
                 }

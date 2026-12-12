@@ -586,7 +586,7 @@ impl App {
         for i in 0..self.agents.len() {
             if all || named.contains(&self.agents[i].name) {
                 crate::runtime::grant::revoke(&self.agents[i].name);
-                if !all && self.agents[i].harness == harness::Kind::Antigravity {
+                if !all && self.agents[i].harness.features().billing == harness::Billing::Quota {
                     self.stop_antigravity_quota();
                 }
                 if let Err(e) = self.agents[i].interrupt() {

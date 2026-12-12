@@ -123,6 +123,8 @@ const WRAPPER: Features = Features {
     mcp_news: McpNews::Own,
     move_lines_asks: false,
     always_allow: true,
+    billing: Billing::Unknown,
+    turn_tokens: false,
 };
 
 /// What collab does with an ask of a person's MCP tool before a card.
@@ -300,6 +302,26 @@ pub struct Features {
     /// An ordinary permission ask offers Always; else a yes allows that
     /// one call only.
     pub always_allow: bool,
+    /// Who pays for its turns, as Spend and the close screen say.
+    pub billing: Billing,
+    /// Its turns report tokens, not requests: collab keeps their totals
+    /// per member, also of a compaction's turn once its use is reported,
+    /// and Spend shows them.
+    pub turn_tokens: bool,
+}
+
+/// Who pays for a member's turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Billing {
+    /// As its login says: a Claude plan or the API, kept per turn.
+    Login,
+    /// Collab's own requests: the ChatGPT plan, or the API key when set.
+    Collab,
+    /// Its program's quota, read after its turns and stopped with them;
+    /// Spend has only the dollars its turns recorded.
+    Quota,
+    /// Not known: the retired wrapper.
+    Unknown,
 }
 
 /// When the screen gives a member news of the person's MCP tools, read

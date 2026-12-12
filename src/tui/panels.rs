@@ -686,7 +686,7 @@ impl App {
             }
         } else {
             facts.push(vec![Span::styled(format!("spent {}", spent(a)), dim)]);
-            if a.harness == harness::Kind::OpenAi {
+            if a.harness.features().billing == harness::Billing::Collab {
                 let (label, url) = harness::provider::Provider::Codex.manage_usage();
                 facts.push(vec![Span::styled(format!("{label}: {url}"), dim)]);
             }
@@ -975,7 +975,7 @@ impl App {
         let Some(&(i, a)) = members.get(picked) else { return };
         let model = a.model.as_deref().unwrap_or("default");
         let effort = a.effort.as_deref().unwrap_or("default");
-        let route = if a.harness != harness::Kind::OpenAi {
+        let route = if a.harness.features().billing != harness::Billing::Collab {
             ""
         } else if self.uses_api(a) {
             " · API"

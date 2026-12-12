@@ -71,6 +71,8 @@ pub(crate) const FEATURES: Features = Features {
     mcp_news: crate::harness::McpNews::Own,
     move_lines_asks: false,
     always_allow: true,
+    billing: crate::harness::Billing::Collab,
+    turn_tokens: false,
 };
 
 /// The name a request's `model` field carries: a kept model without its

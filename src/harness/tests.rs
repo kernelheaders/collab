@@ -61,5 +61,18 @@ fn each_capability_decides_as_the_program_check_did() {
         assert_eq!(f.move_lines_asks, claude, "{k:?} move_lines_asks");
         // panels.rs answers
         assert_eq!(f.always_allow, !agy, "{k:?} always_allow");
+        // spend.rs, delivery.rs paid_now and turn_paid_api, close_screen.rs,
+        // panels.rs and tsp/members.rs routes, events.rs and commands.rs
+        // quota reads
+        let billing = match k {
+            Kind::Claude => Billing::Login,
+            Kind::OpenAi => Billing::Collab,
+            Kind::Antigravity => Billing::Quota,
+            Kind::Wrapper => Billing::Unknown,
+        };
+        assert_eq!(f.billing, billing, "{k:?} billing");
+        // store.rs add_turn's kept tokens, spend.rs token rows, events.rs
+        // a compaction's turn
+        assert_eq!(f.turn_tokens, agy, "{k:?} turn_tokens");
     }
 }

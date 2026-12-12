@@ -528,7 +528,7 @@ impl App {
             .child(ui::col().key("role-group").child(role_head).child(roles));
         let mut board = String::new();
         let _ = self.hub.board(&mut board);
-        let route = if a.harness != crate::harness::Kind::OpenAi {
+        let route = if a.harness.features().billing != crate::harness::Billing::Collab {
             ""
         } else if self.uses_api(a) {
             " · API"
