@@ -714,7 +714,20 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
                 // The card ID is unique even if the agent reuses its JSON-RPC ID.
                 self.next += 1;
                 let key = self.next.to_string();
-                let (request_id, tool, input) = (key.clone(), tool_name(call).into(), tool_input(call).clone());
+                // A title is agent text, not a tool key. Do not let it select a known action on the card.
+                let tool = match call["name"].as_str().filter(|name| !name.is_empty()) {
+                    Some(name) => name.to_owned(),
+                    None => {
+                        let mut label = "Unnamed tool: ".to_owned();
+                        let mut title = call["title"].as_str().unwrap_or_default().chars();
+                        label.extend(title.by_ref().take(80));
+                        if title.next().is_some() {
+                            label.push('…');
+                        }
+                        label
+                    }
+                };
+                let (request_id, input) = (key.clone(), tool_input(call).clone());
                 let event = match decision {
                     Permission::AskRule(rule) => AgentEvent::RuleAsk { request_id, tool, input, rule },
                     Permission::AskGroupCommands => AgentEvent::GroupCommandAsk { request_id, tool, input },

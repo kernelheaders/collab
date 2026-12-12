@@ -116,7 +116,12 @@ fn fake_agent(case: &str, verified: &impl Fn()) {
     } else if case == "running" {
         put(&mut stdout, samples[6].clone());
     }
-    put(&mut stdout, samples[7].clone());
+    let mut permission = samples[7].clone();
+    if case == "unnamed" {
+        permission["params"]["toolCall"].as_object_mut().unwrap().remove("name");
+        permission["params"]["toolCall"]["title"] = json!(format!("Read a file\n{}", "x".repeat(100)));
+    }
+    put(&mut stdout, permission);
     if matches!(case, "stop" | "stuck") {
         let stop = read(&mut stdin);
         assert_eq!(stop, json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "session-fake"}}));
@@ -396,6 +401,20 @@ fn acp_ends_even_if_permission_denial_yields_no_text() {
     let (mut client, rx, probe) = launch("deny", Permission::Deny, None);
     client.send("a prompt", &TURN).unwrap();
     assert!(matches!(event(&rx), AgentEvent::Session(_)));
+    assert!(matches!(event(&rx), AgentEvent::TurnEnd { is_error: false, .. }));
+    exited(client, rx, probe);
+}
+
+#[test]
+fn an_acp_title_is_not_a_tool_key() {
+    let (mut client, rx, probe) = launch("unnamed", Permission::Ask, None);
+    client.send("a prompt", &TURN).unwrap();
+    assert!(matches!(event(&rx), AgentEvent::Session(_)));
+    let AgentEvent::Ask { request_id, tool, input, suggestions } = event(&rx) else { panic!("no permission card") };
+    assert!(tool.starts_with("Unnamed tool: Read a file\n"));
+    assert!(tool.chars().count() <= "Unnamed tool: ".len() + 81, "{tool}");
+    assert_eq!(input, json!({"Path":"/fake/work/example.txt", "Content":"x"}));
+    client.answer(&request_id, Answer::Allow { input: &input, suggestions: &suggestions, always: false }).unwrap();
     assert!(matches!(event(&rx), AgentEvent::TurnEnd { is_error: false, .. }));
     exited(client, rx, probe);
 }

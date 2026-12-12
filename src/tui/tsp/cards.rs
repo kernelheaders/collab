@@ -504,12 +504,33 @@ pub(super) fn sub_card(a: &Agent, id: &str, e: &Entry) -> Node<Msg> {
 /// shows the failure), and "+N" for the calls of the run it stands for.
 pub(super) fn tool_card(who: &str, text: &str, status: &str, run: usize, note: bool) -> Node<Msg> {
     // its time is tern's timer, from the numbers the caller sets
-    let ToolLine { name, target, size, why } = tool_line(text);
+    tool_card_parts(who, tool_line(text), status, run, note)
+}
+
+pub(super) fn approval_card(who: &str, text: &str, status: &str) -> Node<Msg> {
+    let line = match text.split_once('\n') {
+        Some((name, target)) => ToolLine { name, target, size: "", why: "" },
+        None => tool_line(text),
+    };
+    tool_card_parts(who, line, status, 0, true)
+}
+
+fn tool_card_parts(who: &str, ToolLine { name, target, size, why }: ToolLine<'_>, status: &str, run: usize, note: bool) -> Node<Msg> {
     let kind = match name {
-        "Bash" => "command",
-        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "path",
-        "Grep" | "Glob" => "pattern",
-        "WebSearch" => "query",
+        "Bash" | "Run a command" => "command",
+        "Read"
+        | "Write"
+        | "Edit"
+        | "MultiEdit"
+        | "NotebookEdit"
+        | "Read a file"
+        | "Write a file"
+        | "Edit a file"
+        | "Edit a file in several places"
+        | "Edit a notebook"
+        | "Change files" => "path",
+        "Grep" | "Glob" | "Search file contents" | "Find files" => "pattern",
+        "WebSearch" | "Search the web" => "query",
         _ => "text",
     };
     let mut meta = vec![format!("@{who}")];

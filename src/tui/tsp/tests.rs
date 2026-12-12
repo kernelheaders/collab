@@ -27,6 +27,150 @@ fn message_copy_fixture() {
 }
 
 #[test]
+#[ignore = "measure one renderer at a time on a quiet core"]
+fn permission_frame_cost() {
+    use crate::tui::{AgentEvent, Value};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let mut app = App::offline(&["alice"]);
+    app.tern = std::env::var_os("APPROVAL_TERN").is_some();
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "1".into(), tool: "Bash".into(), input: serde_json::json!({"command":"cargo fmt --check"}), suggestions: Value::Null },
+    );
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    let mut frame = || {
+        if app.tern {
+            std::hint::black_box(app.view());
+        } else {
+            std::hint::black_box(terminal.draw(|f| app.draw(f)).unwrap());
+        }
+    };
+    frame();
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = std::time::Instant::now();
+    let n = 3_000;
+    for _ in 0..n {
+        frame();
+    }
+    let elapsed = start.elapsed();
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed) - allocs, crate::ALLOC_BYTES.load(Relaxed) - bytes);
+    eprintln!(
+        "{:.1} us / {:.1} allocations / {:.1} bytes per frame",
+        elapsed.as_secs_f64() * 1e6 / n as f64,
+        allocs as f64 / n as f64,
+        bytes as f64 / n as f64
+    );
+}
+
+type ApprovalCase = (crate::harness::Kind, &'static str, &'static str, &'static str, serde_json::Value);
+
+fn approval_cases() -> Vec<ApprovalCase> {
+    use crate::harness::Kind::{Antigravity as A, Claude as C, OpenAi as O};
+    use serde_json::{Value, json};
+
+    vec![
+        (C, "Bash", "Run a command", "cargo fmt --check", json!({"command":"cargo fmt --check"})),
+        (O, "Bash", "Run a command", "git status --short", json!({"command":"git status --short"})),
+        (A, "run_command", "Run a command", "cargo check", json!({"CommandLine":"cargo check"})),
+        (C, "Read", "Read a file", "notes.txt", json!({"file_path":"notes.txt"})),
+        (O, "Read", "Read a file", "outside.png", json!({"file_path":"outside.png"})),
+        (A, "read_file", "Read a file", "example.rs:2-4", json!({"Path":"example.rs", "StartLine":2,"EndLine":4})),
+        (A, "view_file", "Read a file", "", Value::Null),
+        (C, "Write", "Write a file", "notes.txt", json!({"file_path":"notes.txt","content":"A note"})),
+        (A, "write_file", "Write a file", "notes.txt", json!({"Path":"notes.txt","Content":"A note"})),
+        (C, "Edit", "Edit a file", "notes.txt", json!({"file_path":"notes.txt","old_string":"a","new_string":"b"})),
+        (A, "edit_file", "Edit a file", "example.rs", json!({"Path":"example.rs"})),
+        (O, "Write", "Change files", "add notes.txt, delete old.txt", json!({"changes":["add notes.txt","delete old.txt"],"patch":"fixture"})),
+        (O, "Edit", "Change files", "move a.rs to b.rs", json!({"changes":["move a.rs to b.rs"],"patch":"fixture"})),
+        (C, "MultiEdit", "Edit a file in several places", "notes.txt", json!({"file_path":"notes.txt"})),
+        (C, "NotebookEdit", "Edit a notebook", "", json!({"notebook_path":"notes.ipynb"})),
+        (C, "Grep", "Search file contents", "needle", json!({"pattern":"needle"})),
+        (A, "grep_search", "Search file contents", "", Value::Null),
+        (C, "Glob", "Find files", "*.rs", json!({"pattern":"*.rs"})),
+        (A, "find_by_name", "Find files", "", Value::Null),
+        (A, "glob_search", "Find files", "", Value::Null),
+        (A, "list_directory", "List a directory", "", Value::Null),
+        (C, "WebFetch", "Fetch a web page", "https://example.test/docs", json!({"url":"https://example.test/docs"})),
+        (A, "read_url_content", "Fetch a web page", "", Value::Null),
+        (C, "WebSearch", "Search the web", "official Rust docs", json!({"query":"official Rust docs"})),
+        (A, "search_web", "Search the web", "official Rust docs", json!({"query":"official Rust docs"})),
+        (C, "Agent", "Start a subagent", "Inspect tests", json!({"description":"Inspect tests"})),
+        (C, "Task", "Start a subagent", "Inspect tests", json!({"description":"Inspect tests"})),
+        (C, "TodoWrite", "Update the task list", "", json!({"todos":[]})),
+        (A, "update_steps", "Update the task list", "0 steps", json!({"steps":[]})),
+        (A, "call_mcp_tool", "Call an MCP tool", "fixture lookup", json!({"ServerName":"fixture","ToolName":"lookup"})),
+        (A, "list_resources", "List MCP resources", "fixture", json!({"ServerName":"fixture"})),
+        (A, "read_resource", "Read an MCP resource", "fixture doc://notes", json!({"ServerName":"fixture","Uri":"doc://notes"})),
+        (A, "Unnamed tool: Read a file\nOther text", r#""Unnamed tool: Read a file\nOther text""#, "", json!({})),
+        (C, "unlisted\u{202e}\u{1b}", r#""unlisted\u{202e}\u{1b}""#, "", json!({})),
+    ]
+}
+
+fn show_approval(app: &mut App, (harness, tool, _, _, input): &ApprovalCase) {
+    use crate::tui::{AgentEvent, Value};
+    app.agents[0].harness = *harness;
+    let events = if *harness == crate::harness::Kind::Claude {
+        crate::harness::claude::events(serde_json::json!({"type":"control_request","request_id":"r1",
+            "request":{"subtype":"can_use_tool","tool_name":tool,"input":input}}))
+    } else {
+        vec![AgentEvent::Ask { request_id: "r1".into(), tool: (*tool).into(), input: input.clone(), suggestions: Value::Null }]
+    };
+    for event in events {
+        app.agent_event(0, event);
+    }
+}
+
+#[test]
+fn approval_titles_and_targets_match_across_both_front_ends() {
+    let mut app = App::offline(&["alice"]);
+    for case in approval_cases() {
+        let (harness, tool, title, target, input) = &case;
+        show_approval(&mut app, &case);
+        let ix = *app.asks.front().unwrap();
+        assert_eq!(&app.entries[ix].ask.as_ref().unwrap().input, input);
+        let view = app.view();
+        let card = view.regions()[1].unwrap().child_nodes().iter().find(|n| n.kind() == "tool").unwrap();
+        assert_eq!(card.props()["title"], *title, "{harness:?}/{tool}");
+        assert_eq!(card.props()["target"], *target, "{harness:?}/{tool}");
+        let lines = app.ask_lines(100).iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>().join("\n");
+        assert!(lines.contains(title) && lines.contains(target), "{harness:?}/{tool}: {lines}");
+        app.answer(false, false);
+    }
+    let old = approval_card("alice", "Bash git status", "cancelled");
+    assert_eq!(old.props()["title"], "Bash");
+    assert_eq!(old.props()["target"], "git status");
+}
+
+#[test]
+#[ignore = "run in a Tern pane"]
+fn approval_card_shot_fixture() {
+    use std::io::Write as _;
+
+    let n = std::env::var("APPROVAL_CASE").unwrap().parse::<usize>().unwrap();
+    let mut app = App::offline(&["alice"]);
+    app.tern = std::env::var_os("APPROVAL_TERN").is_some();
+    show_approval(&mut app, &approval_cases()[n]);
+    let _surface = if app.tern {
+        let mut session = connect().unwrap();
+        let sf = session.open(SurfaceOptions::inline().title("Approval request").role("omp.session")).unwrap();
+        session.stylesheet(sf, "collab", Some(SHEET)).unwrap();
+        session.render(sf, app.view()).unwrap();
+        Some(session)
+    } else {
+        let (cols, rows) = crossterm::terminal::size().unwrap();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let text = super::super::buffer_text(terminal.backend().buffer(), true);
+        let mut stdout = std::io::stdout().lock();
+        write!(stdout, "\x1b[2J\x1b[H{}", text.trim_end_matches('\n')).unwrap();
+        stdout.flush().unwrap();
+        None
+    };
+    std::thread::sleep(Duration::from_secs(5));
+}
+
+#[test]
 fn a_collab_permission_uses_the_same_plain_action_in_tern() {
     let mut app = app();
     app.tern = true;
@@ -1507,6 +1651,7 @@ fn antigravity_command_card_states_the_scope_of_saved_approval() {
     let card = dock.child_nodes().iter().find(|n| n.kind() == "tool").unwrap();
     assert_eq!(card.props()["ask"]["always"], AGY_COMMAND_ANSWERS[1].0);
     assert_eq!(card.props()["ask"]["text"], AGY_COMMAND_WARNING);
+    assert!(AGY_COMMAND_ANSWERS[1].0.contains(card.props()["title"].as_str().unwrap()));
 }
 
 #[test]
@@ -4279,11 +4424,15 @@ fn the_members_are_tern_tray_over_the_composer() {
     // a permission it waits on is a span too, open until answered; its
     // spend is the lane's meta
     assert!(tape(&app)["c"][0]["p"].get("meta").is_none());
-    let ix = app.entry("alice", Some(0), Kind::Ask(AskState::Pending), "Bash git push".into(), String::new());
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "r".into(), tool: "Bash".into(), input: serde_json::json!({"command":"git push"}), suggestions: serde_json::Value::Null },
+    );
+    let ix = *app.asks.front().unwrap();
     app.agents[0].on_turn_end(1.2, 0);
     let lane = tape(&app)["c"][0].clone();
     let span = lane["c"][1]["p"].clone();
-    assert!(span["state"] == "run" && span.get("t1").is_none() && span["label"] == "asks: Bash git push" && span["tool"] == "ask", "{span}");
+    assert!(span["state"] == "run" && span.get("t1").is_none() && span["label"] == "asks: Run a command: git push" && span["tool"] == "ask", "{span}");
     assert_eq!(lane["p"]["meta"], "$1.20");
     app.settle(ix, AskState::Denied);
     let span = tape(&app)["c"][0]["c"][1]["p"].clone();

@@ -111,7 +111,7 @@ impl App {
                 0 | 1 => String::new(),
                 n => format!("+{} more · ", n - 1),
             };
-            let mut ask = tool_card(&e.who, &e.text, "ask", 0, true);
+            let mut ask = approval_card(&e.who, &e.text, "ask");
             if let Some(body) = e.detail.strip_prefix(&format!("{}\n\n", e.text)) {
                 if e.ask.as_ref().is_some_and(|a| a.mcp) {
                     let mut literal = ui::col().key("body");

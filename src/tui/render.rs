@@ -832,8 +832,53 @@ pub(super) fn name_color(name: &str) -> Color {
 /// label, and whether it allows and allows always.
 pub(super) const ANSWERS: [(&str, bool, bool); 3] = [("Allow", true, false), ("Always allow, every member", true, true), ("Deny", false, false)];
 pub(super) const AGY_COMMAND_ANSWERS: [(&str, bool, bool); 3] =
-    [("Allow once", true, false), ("Always allow rule-approved Antigravity commands in this group", true, true), ("Deny", false, false)];
+    [("Allow once", true, false), ("Always allow “Run a command” (rule-approved Antigravity, this group)", true, true), ("Deny", false, false)];
 pub(super) const AGY_COMMAND_WARNING: &str = "Scripts can write to paths that collab cannot check.";
+
+/// The title and the previous target summary, separated when the ask arrives.
+/// Keep the wire key out of the title of known actions, but show unknown keys.
+pub(super) fn approval_text(tool: &str, input: &Value, dir: &std::path::Path) -> String {
+    use std::borrow::Cow;
+
+    let summary = super::agents::summary(tool, input, dir);
+    // Built-in Collab tools already describe the specific action and arguments.
+    if tool.starts_with("mcp__collab__") && summary != "Use collab tool" {
+        return super::secrets::mask(&summary);
+    }
+    let title = match tool {
+        "Bash" | "run_command" => "Run a command",
+        "Read" | "read_file" | "view_file" => "Read a file",
+        "Write" | "write_file" => "Write a file",
+        "Edit" | "edit_file" => "Edit a file",
+        "MultiEdit" => "Edit a file in several places",
+        "NotebookEdit" => "Edit a notebook",
+        "Grep" | "grep_search" => "Search file contents",
+        "Glob" | "find_by_name" | "glob_search" => "Find files",
+        "list_directory" => "List a directory",
+        "WebFetch" | "read_url_content" => "Fetch a web page",
+        "WebSearch" | "search_web" => "Search the web",
+        "Task" | "Agent" => "Start a subagent",
+        "TodoWrite" | "update_steps" => "Update the task list",
+        "call_mcp_tool" => "Call an MCP tool",
+        "list_resources" => "List MCP resources",
+        "read_resource" => "Read an MCP resource",
+        _ => "",
+    };
+    // A local OpenAI patch can create, update, move, or delete files.
+    let title = if matches!(tool, "Write" | "Edit") && input["changes"].is_array() && input["patch"].is_string() {
+        Cow::Borrowed("Change files")
+    } else if title.is_empty() {
+        Cow::Owned(format!("{tool:?}"))
+    } else {
+        Cow::Borrowed(title)
+    };
+    let target = match summary.strip_prefix(tool) {
+        Some(rest) => rest.strip_prefix(' ').unwrap_or(rest),
+        None if summary == "Use collab tool" => "",
+        None => &summary,
+    };
+    super::secrets::mask(&format!("{title}\n{}", target.replace('\r', "\\r").replace('\n', "\\n")))
+}
 
 /// A rule's ask's answers (`rules::asked`): a yes allows that one call
 /// only, so it offers no always.

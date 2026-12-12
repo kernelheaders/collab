@@ -282,7 +282,7 @@ impl App {
                     AskState::Denied => "error",
                     AskState::Withdrawn => "cancelled",
                 };
-                let mut card = tool_card(&e.who, &e.text, status, 0, true).key(i);
+                let mut card = approval_card(&e.who, &e.text, status).key(i);
                 if let Some(body) = e.detail.strip_prefix(&format!("{}\n\n", e.text)) {
                     card = card.child(ui::md(body.to_owned()).key("body"));
                 }

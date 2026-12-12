@@ -3358,11 +3358,11 @@ fn antigravity_permission_headings_show_the_action_not_raw_input() {
     let mut app = app();
     app.agents[0].harness = harness::Kind::Antigravity;
     for (tool, input, text) in [
-        ("read_file", serde_json::json!({"Path":"../main/src/lib.rs","EndLine":160}), "read_file ../main/src/lib.rs"),
+        ("read_file", serde_json::json!({"Path":"../main/src/lib.rs","EndLine":160}), "Read a file\n../main/src/lib.rs"),
         (
             "run_command",
             serde_json::json!({"CommandLine":"git status --short","toolSummary":"Inspect status","WaitMsBeforeAsync":1000}),
-            "run_command git status --short",
+            "Run a command\ngit status --short",
         ),
     ] {
         app.agent_event(0, AgentEvent::Ask { request_id: tool.into(), tool: tool.into(), input: input.clone(), suggestions: Value::Null });
@@ -3374,7 +3374,7 @@ fn antigravity_permission_headings_show_the_action_not_raw_input() {
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
     term.draw(|f| app.draw(f)).unwrap();
     let frame = buffer_text(term.backend().buffer(), false);
-    assert!(frame.contains("read_file ../main/src/lib.rs"), "{frame}");
+    assert!(frame.contains("Read a file") && frame.contains("../main/src/lib.rs"), "{frame}");
     assert!(!frame.contains("EndLine"), "{frame}");
 }
 
@@ -4519,7 +4519,7 @@ fn the_dock_says_who_works_and_no_toast_says_again_what_came() {
     // with nothing written, a card in the composer's place
     let text = draw(&app);
     assert!(
-            text.contains("@alice asks (+1 more)\n Bash ls\n\n ❯ 1. Allow\n   2. Always allow, every member\n   3. Deny\n\n ↑↓ or 1–3 move · Enter or a click answers · Esc denies\n─"),
+            text.contains("@alice asks (+1 more)\n Run a command\n ls\n\n ❯ 1. Allow\n   2. Always allow, every member\n   3. Deny\n\n ↑↓ or 1–3 move · Enter or a click answers · Esc denies\n─"),
             "{text}"
         );
     assert!(!text.lines().any(|l| l.starts_with('>')), "{text}");
@@ -4527,7 +4527,7 @@ fn the_dock_says_who_works_and_no_toast_says_again_what_came() {
     let y = text.lines().position(|l| l.contains("3. Deny")).unwrap_or_else(|| panic!("{text}"));
     app.handle(Ev::Click(40, y as u16));
     assert_eq!(app.asks.len(), 1);
-    assert!(app.entries.iter().any(|e| e.text == "Bash ls" && e.kind == Kind::Ask(AskState::Denied)));
+    assert!(app.entries.iter().any(|e| e.text == "Run a command\nls" && e.kind == Kind::Ask(AskState::Denied)));
     // ↓ and a number move the ❯ and do not answer; Enter answers with it
     let press = |app: &mut App, code| app.key(KeyEvent::from(code));
     press(&mut app, KeyCode::Down);
@@ -4537,7 +4537,7 @@ fn the_dock_says_who_works_and_no_toast_says_again_what_came() {
     press(&mut app, KeyCode::Up);
     press(&mut app, KeyCode::Up);
     press(&mut app, KeyCode::Enter);
-    assert!(app.asks.is_empty() && app.entries.iter().any(|e| e.text == "Bash pwd" && e.kind == Kind::Ask(AskState::Allowed)));
+    assert!(app.asks.is_empty() && app.entries.iter().any(|e| e.text == "Run a command\npwd" && e.kind == Kind::Ask(AskState::Allowed)));
     // Esc denies; but with the stream lifted or an entry picked it
     // returns the stream to its end first
     ask(&mut app, "date");
@@ -4547,7 +4547,7 @@ fn the_dock_says_who_works_and_no_toast_says_again_what_came() {
     press(&mut app, KeyCode::Esc);
     assert!(app.asks.len() == 1 && app.lift.get() == 0 && app.sel.is_none());
     press(&mut app, KeyCode::Esc);
-    assert!(app.asks.is_empty() && app.entries.iter().any(|e| e.text == "Bash date" && e.kind == Kind::Ask(AskState::Denied)));
+    assert!(app.asks.is_empty() && app.entries.iter().any(|e| e.text == "Run a command\ndate" && e.kind == Kind::Ask(AskState::Denied)));
     // with something written the keys are the message's, Ctrl's answer
     ask(&mut app, "id");
     press(&mut app, KeyCode::Char('h'));

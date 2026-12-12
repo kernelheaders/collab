@@ -284,7 +284,15 @@ impl App {
                 };
                 let line = tool_line(&e.text);
                 let ask = matches!(e.kind, Kind::Ask(_));
-                let (label, tool) = if ask { (format!("asks: {}", cut(&e.text, 74)), "ask".to_owned()) } else { (cut(&e.text, 80), line.name.to_lowercase()) };
+                let (label, tool) = if ask {
+                    let mut label = cut(e.text.trim_end_matches('\n'), 74);
+                    if let Some(i) = label.find('\n') {
+                        label.replace_range(i..i + 1, ": ");
+                    }
+                    (format!("asks: {label}"), "ask".to_owned())
+                } else {
+                    (cut(&e.text, 80), line.name.to_lowercase())
+                };
                 let file = (!ask && matches!(line.name, "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit") && !line.target.is_empty())
                     .then(|| line.target.to_owned());
                 spans.push(TapeSpan { key: n, t0, t1: e.took.map(|took| t0 + took.as_millis() as u64), state, label, tool: Some(tool), file });

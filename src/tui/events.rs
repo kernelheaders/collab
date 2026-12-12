@@ -599,7 +599,7 @@ impl App {
                     }
                     _ => unreachable!(),
                 };
-                let s = title.unwrap_or_else(|| secrets::mask(&agents::summary(&tool, &input, &self.agents[i].dir)));
+                let s = title.unwrap_or_else(|| approval_text(&tool, &input, &self.agents[i].dir));
                 // Keep the destination before the arguments so it stays
                 // visible even when the terminal cuts a long card short.
                 let detail = if let Some(target) = &target {
@@ -629,7 +629,7 @@ impl App {
             // an edit of a file of the person's: the card shows the rule and
             // the change itself, as the person decides on what it writes
             AgentEvent::RuleAsk { request_id, tool, input, rule } => {
-                let s = secrets::mask(&agents::summary(&tool, &input, &self.agents[i].dir));
+                let s = approval_text(&tool, &input, &self.agents[i].dir);
                 let detail = format!("{s}\n\n{}\n\n{}", secrets::mask(&rule), rule_change(&tool, &input));
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
                 self.entries[ix].ask =
