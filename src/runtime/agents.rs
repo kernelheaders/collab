@@ -167,6 +167,8 @@ pub enum ApiAttempt {
 
 pub enum AgentEvent {
     Text(String),
+    /// An MCP recovery notice written with this member's ACP prompt.
+    McpNotice(String),
     /// A piece of text as it is written; the whole of it comes as `Text`.
     Delta(String),
     ApiAttempt(ApiAttempt),

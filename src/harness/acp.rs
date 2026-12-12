@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use super::{Answer, Harness, Turn};
 use crate::platform::proc;
 use crate::runtime::agents::AgentEvent;
+use crate::runtime::forward::AcpNotices;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -107,13 +108,14 @@ enum Setting {
 /// Starts the process on a worker so the UI never waits for a pipe or handshake.
 /// The caller supplies a command and its stderr destination.
 pub fn start(cmd: Command, opts: Options, ix: usize, events: Sender<(usize, AgentEvent)>) -> io::Result<Client> {
-    start_with_probe(cmd, opts, None, ix, events)
+    start_with_probe(cmd, opts, None, None, ix, events)
 }
 
 pub(crate) fn start_with_probe(
     mut cmd: Command,
     mut opts: Options,
     probe: Option<StartupProbe>,
+    notices: Option<(stoolap::Database, String)>,
     ix: usize,
     events: Sender<(usize, AgentEvent)>,
 ) -> io::Result<Client> {
@@ -125,6 +127,7 @@ pub(crate) fn start_with_probe(
     }
     let model_config = opts.model_config.take();
     let effort_config = opts.effort_config.take();
+    let notices = notices.map(|(db, name)| NoticeSource { db, name, ix, events: events.clone() });
     let (tx, rx) = mpsc::channel();
     let incoming = tx.clone();
     let worker = thread::Builder::new().name("acp".into()).spawn(move || {
@@ -133,7 +136,7 @@ pub(crate) fn start_with_probe(
             verified |= matches!(&event, AgentEvent::Session(_) | AgentEvent::SessionAt(_, _));
             events.send((ix, event)).is_ok()
         };
-        let run = run_child(&mut cmd, opts, probe, &incoming, rx, &mut emit);
+        let run = run_child(&mut cmd, opts, probe, notices, &incoming, rx, &mut emit);
         if let Err(e) = run {
             if !verified {
                 let _ = events.send((ix, AgentEvent::LaunchFailed(e.to_string())));
@@ -214,10 +217,18 @@ impl Drop for Client {
     }
 }
 
+struct NoticeSource {
+    db: stoolap::Database,
+    name: String,
+    ix: usize,
+    events: Sender<(usize, AgentEvent)>,
+}
+
 fn run_child(
     cmd: &mut Command,
     opts: Options,
     probe: Option<StartupProbe>,
+    source: Option<NoticeSource>,
     incoming: &Sender<Input>,
     rx: Receiver<Input>,
     emit: &mut impl FnMut(AgentEvent) -> bool,
@@ -230,12 +241,25 @@ fn run_child(
     let run = (|| {
         let stdin = child.stdin.take().ok_or_else(|| io::Error::other("ACP stdin is missing"))?;
         let stdout = child.stdout.take().ok_or_else(|| io::Error::other("ACP stdout is missing"))?;
-        let (write, outgoing) = mpsc::channel::<Value>();
+        let (write, outgoing) = mpsc::channel::<Outgoing>();
         let tx = incoming.clone();
         thread::Builder::new().name("acp-write".into()).spawn(move || {
             let mut stdin = BufWriter::new(stdin);
+            let mut notices = source.and_then(|NoticeSource { db, name, ix, events }| match crate::store::Session::new(db) {
+                Ok(store) => Some((AcpNotices::new(store, &name), ix, events)),
+                Err(e) => {
+                    crate::log!("collab: could not open @{name}'s MCP notices: {e}");
+                    None
+                }
+            });
             for frame in outgoing {
-                if serde_json::to_writer(&mut stdin, &frame).is_err() || stdin.write_all(b"\n").and_then(|()| stdin.flush()).is_err() {
+                let sent = match &mut notices {
+                    Some((notices, ix, events)) => write_frame(&mut stdin, frame, Some(notices), |text| {
+                        let _ = events.send((*ix, AgentEvent::McpNotice(text)));
+                    }),
+                    None => write_json(&mut stdin, &frame.value),
+                };
+                if sent.is_err() {
                     let _ = tx.send(Input::Eof);
                     break;
                 }
@@ -253,6 +277,46 @@ fn run_child(
     let _ = child.wait();
     proc::ended(pid);
     run
+}
+
+struct Outgoing {
+    value: Value,
+    user_prompt: bool,
+}
+
+fn write_frame(mut writer: impl Write, mut frame: Outgoing, notices: Option<&mut AcpNotices>, mut report: impl FnMut(String)) -> io::Result<()> {
+    let Some(notices) = notices.filter(|_| frame.user_prompt) else { return write_json(writer, &frame.value) };
+    let pending = match notices.pending() {
+        Ok(pending) => pending,
+        Err(e) => {
+            crate::log!("collab: could not read MCP notices: {e}");
+            return write_json(writer, &frame.value);
+        }
+    };
+    if !pending.is_empty() {
+        if let Value::String(text) = &mut frame.value["params"]["prompt"][0]["text"] {
+            for (_, note) in &pending {
+                text.push_str("\n\n");
+                text.push_str(note);
+            }
+        } else {
+            return Err(io::Error::other("ACP user prompt has no text"));
+        }
+    }
+    write_json(&mut writer, &frame.value)?;
+    for (id, note) in pending {
+        if let Err(e) = notices.delivered(&id) {
+            crate::log!("collab: could not mark an MCP notice sent: {e}");
+        }
+        report(note);
+    }
+    Ok(())
+}
+
+fn write_json(mut writer: impl Write, value: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut writer, value)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
 }
 
 fn read_frames(stdout: impl io::Read, tx: &Sender<Input>) {
@@ -289,7 +353,7 @@ struct Ask {
 
 struct Protocol<'a, E> {
     opts: Options,
-    write: Sender<Value>,
+    write: Sender<Outgoing>,
     emit: &'a mut E,
     next: u64,
     requests: HashMap<u64, Request>,
@@ -314,7 +378,7 @@ struct Protocol<'a, E> {
 }
 
 impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
-    fn new(opts: Options, write: Sender<Value>, emit: &'a mut E) -> Self {
+    fn new(opts: Options, write: Sender<Outgoing>, emit: &'a mut E) -> Self {
         Self {
             opts,
             write,
@@ -418,13 +482,18 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
     }
 
     fn send(&self, frame: Value) -> io::Result<()> {
+        self.write(Outgoing { value: frame, user_prompt: false })
+    }
+
+    fn write(&self, frame: Outgoing) -> io::Result<()> {
         self.write.send(frame).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "ACP stdin closed"))
     }
 
     fn request(&mut self, kind: Request, method: &str, params: Value) -> io::Result<()> {
         self.next += 1;
+        let user_prompt = kind == Request::Prompt;
         self.requests.insert(self.next, kind);
-        self.send(json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}))
+        self.write(Outgoing { value: json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}), user_prompt })
     }
 
     fn prompt(&mut self, kind: Request, text: String) -> io::Result<()> {

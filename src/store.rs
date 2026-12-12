@@ -463,6 +463,10 @@ pub enum Refusal {
 }
 
 impl Session {
+    pub(crate) fn database(&self) -> Database {
+        self.db.clone()
+    }
+
     pub fn new(db: Database) -> Result<Session> {
         Ok(Session {
             api_spend: None,

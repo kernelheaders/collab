@@ -238,8 +238,11 @@ fn acp_stop_after_send_ends_it_and_leaves_an_undelivered_notice() {
         assert_eq!(running.join().unwrap(), (UNCERTAIN.into(), true, true));
     });
     drop(call);
-    assert_eq!(unknown_acp_take(&s, member).unwrap(), [format!("{FULL}: {UNCERTAIN}")]);
-    assert!(unknown_acp_take(&s, member).unwrap().is_empty());
+    let mut notices = AcpNotices::new(Session::new(s.database()).unwrap(), member);
+    let pending = notices.pending().unwrap();
+    assert_eq!(pending[0].1, format!("[collab] {FULL}: {UNCERTAIN}"));
+    notices.delivered(&pending[0].0).unwrap();
+    assert!(notices.pending().unwrap().is_empty());
     assert_eq!(requests(&log, "tools/call"), 1);
 }
 
@@ -269,7 +272,8 @@ fn acp_deadline_returns_uncertainty_but_does_not_send_twice() {
     assert!(s.calls_started_in(&mcp_calls(member)).unwrap().is_empty());
     call.delivered(&s);
     drop(call);
-    assert!(unknown_acp_take(&s, member).unwrap().is_empty(), "the delivered result must not be sent twice");
+    let mut notices = AcpNotices::new(Session::new(s.database()).unwrap(), member);
+    assert!(notices.pending().unwrap().is_empty(), "the delivered result must not be sent twice");
     let again = AcpCall::begin(member, FULL, &args, Arc::default()).unwrap();
     let now = Instant::now();
     std::thread::scope(|scope| {
@@ -319,8 +323,13 @@ fn acp_effect_cut_between_send_and_reply_is_not_retried() {
     child.kill().unwrap();
     child.wait().unwrap();
     let s = store_in(disk.path());
-    assert_eq!(unknown_take(&s, MEMBER).unwrap(), [format!("{FULL}: {UNCERTAIN}")]);
-    assert!(unknown_take(&s, MEMBER).unwrap().is_empty());
+    assert!(cut(&s, MEMBER).unwrap().is_empty(), "Claude recovery does not claim an ACP call");
+    let mut notices = AcpNotices::new(Session::new(s.database()).unwrap(), MEMBER);
+    let pending = notices.pending().unwrap();
+    assert_eq!(pending[0].1, format!("[collab] {FULL}: {UNCERTAIN}"));
+    assert_eq!(notices.pending().unwrap(), pending, "a read cannot mark the notice sent");
+    notices.delivered(&pending[0].0).unwrap();
+    assert!(notices.pending().unwrap().is_empty());
     let key = AcpKey::new(FULL, &input).unwrap();
     assert!(s.mcp_has_unknown(&mcp_calls(MEMBER), key.prefix()).unwrap());
     assert!(!s.mcp_has_unknown(&mcp_calls("other"), key.prefix()).unwrap());

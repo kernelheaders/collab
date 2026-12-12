@@ -279,33 +279,40 @@ pub(crate) fn told(store: &Session, name: &str, cut: &[(String, String)]) -> sto
     Ok(())
 }
 
-pub(crate) fn unknown_take(store: &Session, name: &str) -> stoolap::Result<Vec<String>> {
-    let session = mcp_calls(name);
-    let mut open = store.calls_started_in(&session)?;
-    open.retain(|(id, _)| !grants().is_running(name, id));
-    for (call, full) in &open {
-        if AcpKey::is_acp(call) {
-            store.mcp_unknown(&session, call, UNCERTAIN)?;
-        } else {
-            store.call_done(&session, call, &unknown(full), true)?;
-        }
-    }
-    let mut notes: Vec<_> = open.into_iter().filter(|(id, _)| !AcpKey::is_acp(id)).map(|(_, full)| unknown(&full)).collect();
-    notes.extend(unknown_acp_take(store, name)?);
-    Ok(notes)
+/// Notices on the actual ACP prompt, not on the UI's queue of wakes.
+pub(crate) struct AcpNotices {
+    store: Session,
+    name: String,
+    session: String,
+    recovered: bool,
 }
 
-pub(crate) fn unknown_acp_take(store: &Session, name: &str) -> stoolap::Result<Vec<String>> {
-    let session = mcp_calls(name);
-    let mut notes = Vec::new();
-    for (id, full) in store.mcp_unknown_pending(&session)? {
-        if grants().is_running(name, &id) {
-            continue;
-        }
-        store.mcp_unknown_notified(&session, &id)?;
-        notes.push(format!("{full}: {UNCERTAIN}"));
+impl AcpNotices {
+    pub(crate) fn new(store: Session, name: &str) -> Self {
+        Self { store, name: name.into(), session: mcp_calls(name), recovered: false }
     }
-    Ok(notes)
+
+    pub(crate) fn pending(&mut self) -> stoolap::Result<Vec<(String, String)>> {
+        let running = |id: &str| grants().is_running(&self.name, id);
+        if !self.recovered {
+            for (id, _) in self.store.calls_started_in(&self.session)? {
+                if AcpKey::is_acp(&id) && !running(&id) {
+                    self.store.mcp_unknown(&self.session, &id, UNCERTAIN)?;
+                }
+            }
+            self.recovered = true;
+        }
+        let mut notes = self.store.mcp_unknown_pending(&self.session)?;
+        notes.retain(|(id, _)| !running(id));
+        for (_, text) in &mut notes {
+            *text = format!("[collab] {text}: {UNCERTAIN}");
+        }
+        Ok(notes)
+    }
+
+    pub(crate) fn delivered(&self, id: &str) -> stoolap::Result<()> {
+        self.store.mcp_unknown_notified(&self.session, id)
+    }
 }
 
 pub(crate) const EXPIRED: &str = "The person did not answer in 170 seconds. No request was sent. Call the tool again only if you still need it.";

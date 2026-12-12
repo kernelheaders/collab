@@ -89,11 +89,6 @@ impl App {
         if self.agents[i].clear_due && self.agents[i].status == Status::Idle {
             return self.clear_member(i);
         }
-        if self.agents[i].status == Status::Idle && !self.agents[i].queue.is_empty() {
-            for note in self.forwarded_outcomes(i).into_iter().rev() {
-                self.agents[i].queue.insert(0, (0, note));
-            }
-        }
         let a = &mut self.agents[i];
         let name = a.name.clone();
         let by_command = a.harness.features().diff_by_command;
@@ -117,21 +112,6 @@ impl App {
             }
             Ok(()) => {}
             Err(e) => self.error(format!("could not reach @{name}: {e}")),
-        }
-    }
-
-    pub(super) fn forwarded_outcomes(&mut self, i: usize) -> Vec<String> {
-        if self.agents[i].harness != harness::Kind::Antigravity {
-            return Vec::new();
-        }
-        let name = self.agents[i].name.clone();
-        let starting = matches!(self.agents[i].status, Status::NotStarted | Status::Exited);
-        match self.hub.write(|s| if starting { crate::runtime::forward::unknown_take(s, &name) } else { crate::runtime::forward::unknown_acp_take(s, &name) }) {
-            Ok(notes) => notes.into_iter().map(|note| format!("[collab] {note}")).collect(),
-            Err(e) => {
-                self.error(format!("could not read @{name}'s MCP calls: {e}"));
-                Vec::new()
-            }
         }
     }
 

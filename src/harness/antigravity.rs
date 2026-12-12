@@ -136,7 +136,15 @@ fn start_with(mut cmd: Command, l: &Launch, exe: &Path, old_dir: Option<PathBuf>
             let _ = usage.send((ix, AgentEvent::Used(tokens(v))));
         })),
     };
-    let mut client = acp::start_with_probe(cmd, opts, Some(probe), ix, events.clone())?;
+    let notices = l
+        .hub
+        .map(|hub| {
+            hub.try_read(crate::store::Session::database)
+                .ok_or_else(|| io::Error::other("The session record is busy. Send the member another message to try again."))
+                .map(|db| (db, l.name.to_owned()))
+        })
+        .transpose()?;
+    let mut client = acp::start_with_probe(cmd, opts, Some(probe), notices, ix, events.clone())?;
     client.set_mode(mode(l.mode))?;
     if let Some(model) = l.model.and_then(|m| m.strip_prefix(FEATURES.prefix)).filter(|m| !m.is_empty()) {
         client.set_model(Some(model))?;

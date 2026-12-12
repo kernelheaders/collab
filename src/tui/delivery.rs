@@ -1095,13 +1095,6 @@ impl App {
         if now {
             a.read_due = false;
         }
-        let text = if now || matches!(a.status, Status::NotStarted | Status::Exited) {
-            let notes = self.forwarded_outcomes(i);
-            if notes.is_empty() { text } else { format!("{}\n\n{text}", notes.join("\n")) }
-        } else {
-            text
-        };
-        let a = &mut self.agents[i];
         let waited = a.joining;
         if let Err(e) = a.tell(about, text, &self.paths, &self.opts, i, &self.delivery.agent_tx) {
             if let Some(&blocked) = e.get_ref().and_then(|e| e.downcast_ref::<crate::trust::Blocked>()) {

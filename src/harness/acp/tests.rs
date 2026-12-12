@@ -447,7 +447,7 @@ fn acp_stops_setup_without_writing_a_prompt_after_a_late_reply() {
         drop(incoming);
         Protocol::new(opts, output, &mut |_| true).run(input, None).unwrap();
         let messages: Vec<_> = wire.into_iter().collect();
-        assert_eq!(messages.iter().map(|msg| msg["method"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+        assert_eq!(messages.iter().map(|msg| msg.value["method"].as_str().unwrap()).collect::<Vec<_>>(), expected);
     }
 }
 
@@ -463,7 +463,9 @@ fn acp_probe_timeout_does_not_send_a_waiting_turn() {
     protocol.prompt(Request::Probe, "probe only".into()).unwrap();
     protocol.deadline = Some(Instant::now());
     assert_eq!(protocol.read(input).unwrap_err().kind(), io::ErrorKind::TimedOut);
-    assert_eq!(wire.try_recv().unwrap()["params"]["prompt"][0]["text"], "probe only");
+    let probe = wire.try_recv().unwrap();
+    assert!(!probe.user_prompt);
+    assert_eq!(probe.value["params"]["prompt"][0]["text"], "probe only");
     assert!(wire.try_recv().is_err());
 }
 
@@ -479,10 +481,51 @@ fn acp_plan_setting_timeout_does_not_send_the_waiting_prompt() {
     protocol.setting(Setting::Mode("plan".into())).unwrap();
     protocol.deadline = Some(Instant::now());
     assert_eq!(protocol.read(input).unwrap_err().kind(), io::ErrorKind::TimedOut);
-    let mode = wire.try_recv().unwrap();
+    let mode = wire.try_recv().unwrap().value;
     assert_eq!(mode["method"], "session/set_mode");
     assert_eq!(mode["params"]["modeId"], "plan");
     assert!(wire.try_recv().is_err());
+}
+
+#[test]
+fn acp_recovery_notice_survives_a_failed_prompt_write() {
+    use crate::store::{Session, mcp_calls};
+    struct Pipe(Vec<u8>);
+    impl Write for Pipe {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    let db = stoolap::Database::open("memory://").unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let store = Session::new(db.clone()).unwrap();
+    let session = mcp_calls("member");
+    store.call_started(&session, "agy:fixture", "docs__search").unwrap();
+    let mut notices = AcpNotices::new(Session::new(db.clone()).unwrap(), "member");
+    let prompt = |user_prompt| Outgoing { value: json!({"params":{"prompt":[{"text":"next wake"}]}}), user_prompt };
+    let mut display = Vec::new();
+    let mut report = |note| display.push(note);
+    let mut buffer = Vec::new();
+    write_frame(&mut buffer, prompt(false), Some(&mut notices), &mut report).unwrap();
+    assert_eq!(store.calls_started_in(&session).unwrap().len(), 1, "startup probes cannot consume a notice");
+    let mut broken = Pipe(Vec::new());
+    assert_eq!(write_frame(&mut broken, prompt(true), Some(&mut notices), &mut report).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(store.mcp_unknown_pending(&session).unwrap().len(), 1);
+    let mut notices = AcpNotices::new(Session::new(db).unwrap(), "member");
+    buffer.clear();
+    write_frame(&mut buffer, prompt(true), Some(&mut notices), &mut report).unwrap();
+    assert_eq!(buffer, broken.0, "an unconfirmed flush may repeat a notice; it must not lose it");
+    let text = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap()["params"]["prompt"][0]["text"].as_str().unwrap().to_owned();
+    let sent = text(&buffer);
+    buffer.clear();
+    write_frame(&mut buffer, prompt(true), Some(&mut notices), &mut report).unwrap();
+    assert_eq!(text(&buffer), "next wake");
+    assert_eq!(display.len(), 1);
+    assert_eq!(sent, format!("next wake\n\n{}", display[0]));
+    assert!(display[0].starts_with("[collab] docs__search: "));
 }
 
 #[test]
