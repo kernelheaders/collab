@@ -3536,7 +3536,7 @@ fn an_mcp_card_of_a_local_server_shows_its_command_as_pinned() {
         },
     );
     let card = &app.entries[*app.asks.front().unwrap()];
-    assert_eq!(card.detail, "mcp__local__peek\n\nSend to MCP server local, command \"/opt/bin/server\" \"a b\" \"x\\u{200b}\", tool peek\nArguments: {}");
+    assert_eq!(card.detail, "local · peek\n\nSend to MCP server local, command \"/opt/bin/server\" \"a b\" \"x\\u{200b}\", tool peek\nArguments: {}");
 }
 
 /// An MCP call's card names where it goes as the member pinned it, and
@@ -3558,7 +3558,7 @@ fn an_mcp_card_shows_its_pinned_target_and_arguments() {
     );
     let ix = *app.asks.front().unwrap();
     let card = &app.entries[ix];
-    assert_eq!(card.detail, "mcp__docs__search\n\nSend to MCP server docs at https://mcp.example.invalid:443/v1, tool search\nArguments: {\"text\":\"hello\"}");
+    assert_eq!(card.detail, "docs · search\n\nSend to MCP server docs at https://mcp.example.invalid:443/v1, tool search\nArguments: {\"text\":\"hello\"}");
     let ask = card.ask.as_ref().unwrap();
     assert_eq!((ask.request_id.as_str(), &ask.input, &ask.suggestions), ("c1", &input, &Value::Null));
     let shown = app.ask_lines(100).iter().map(|(line, _)| line.to_string()).collect::<Vec<_>>().join("\n");
@@ -3566,6 +3566,53 @@ fn an_mcp_card_shows_its_pinned_target_and_arguments() {
     // Ctrl+A leaves a one-call card open
     app.answer(true, true);
     assert_eq!(app.asks.len(), 1);
+}
+
+/// An MCP card names the server as the person added it and the tool as
+/// the server lists it, escaped as at add, on every platform: never the
+/// full name the model calls. An OpenAI member's line of the call takes
+/// the same names.
+#[test]
+fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
+    let ask = |request_id: &str, tool: &str, name: &str| AgentEvent::McpAsk {
+        request_id: request_id.into(),
+        tool: tool.into(),
+        input: serde_json::json!({}),
+        server: "stoolap".into(),
+        address: "https://mcp.example.invalid/v1".into(),
+        name: name.into(),
+    };
+    // OpenAI's full name, then Claude Code's and Antigravity's: both call through collab's server
+    for (harness, full) in [
+        (harness::Kind::OpenAi, "mcp__stoolap__version"),
+        (harness::Kind::Claude, "mcp__collab__stoolap__version"),
+        (harness::Kind::Antigravity, "mcp__collab__stoolap__version"),
+    ] {
+        let mut app = App::offline(&["alice"]);
+        app.agents[0].harness = harness;
+        app.agent_event(0, ask("c1", full, "version"));
+        let card = &app.entries[*app.asks.front().unwrap()];
+        assert_eq!(card.text, "stoolap · version", "{harness:?}");
+        assert!(card.detail.starts_with("stoolap · version\n\nSend to MCP server stoolap at https://mcp.example.invalid:443/v1, tool version\n"));
+        let shown = app.ask_lines(100).iter().map(|(line, _)| line.to_string()).collect::<Vec<_>>().join("\n");
+        assert!(shown.contains("stoolap · version") && !shown.contains("mcp__"), "{shown}");
+    }
+
+    // a tool's name as the server lists it is escaped, as add shows it
+    let mut app = App::offline(&["alice"]);
+    app.agent_event(0, ask("c1", "mcp__stoolap__ver\u{200b}sion", "ver\u{200b}sion"));
+    assert_eq!(app.entries[*app.asks.front().unwrap()].text, "stoolap · ver\\u{200b}sion");
+
+    // an OpenAI member's line of the call, named as the model called it
+    let mut app = App::offline(&["alice"]);
+    app.agents[0].harness = harness::Kind::OpenAi;
+    app.agent_event(0, AgentEvent::ToolUse { id: "c1".into(), name: "mcp__stoolap__version".into(), input: serde_json::json!({"x": 1}) });
+    app.agent_event(0, ask("c1", "mcp__stoolap__version", "version"));
+    app.answer(true, false);
+    app.agent_event(0, AgentEvent::ToolResult { id: "c1".into(), is_error: false, text: "1.0".into() });
+    let lines: Vec<&str> = app.entries.iter().map(|e| e.text.as_str()).collect();
+    assert!(lines.contains(&"stoolap · version {\"x\":1}") && lines.contains(&"stoolap · version"), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("mcp__")), "{lines:?}");
 }
 
 #[test]

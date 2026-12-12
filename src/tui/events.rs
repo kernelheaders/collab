@@ -569,10 +569,10 @@ impl App {
                 }
             }
             event @ (AgentEvent::Ask { .. } | AgentEvent::GroupCommandAsk { .. } | AgentEvent::McpAsk { .. }) => {
-                let (request_id, tool, input, suggestions, group_commands, target) = match event {
-                    AgentEvent::Ask { request_id, tool, input, suggestions } => (request_id, tool, input, suggestions, false, None),
+                let (request_id, tool, input, suggestions, group_commands, target, title) = match event {
+                    AgentEvent::Ask { request_id, tool, input, suggestions } => (request_id, tool, input, suggestions, false, None, None),
                     AgentEvent::GroupCommandAsk { request_id, tool, input } => {
-                        (request_id, tool, input, Value::Null, self.agents[i].harness == harness::Kind::Antigravity, None)
+                        (request_id, tool, input, Value::Null, self.agents[i].harness == harness::Kind::Antigravity, None, None)
                     }
                     // where the call goes, as pinned for it: not read again from the settings
                     AgentEvent::McpAsk { request_id, tool, input, server, address, name } => {
@@ -588,11 +588,20 @@ impl App {
                             Err(_) if address.starts_with('"') => format!("Send to MCP server {server}, command {address}, tool {name}"),
                             Err(_) => format!("Send to MCP server {server} at {}, tool {name}", address.escape_debug()),
                         };
-                        (request_id, tool, input, Value::Null, false, Some(secrets::mask(&target)))
+                        let title = crate::mcp_tools::title(&server, &name);
+                        // an OpenAI member's line of this call, named as it was
+                        // called, takes the card's names
+                        if let Some(&ix) = self.tools.get(&request_id)
+                            && self.entries[ix].agent == Some(i)
+                            && let Some(rest) = self.entries[ix].text.strip_prefix(&tool)
+                        {
+                            self.entries[ix].text = format!("{title}{rest}");
+                        }
+                        (request_id, tool, input, Value::Null, false, Some(secrets::mask(&target)), Some(title))
                     }
                     _ => unreachable!(),
                 };
-                let s = if target.is_some() { tool.clone() } else { secrets::mask(&agents::summary(&tool, &input, &self.agents[i].dir)) };
+                let s = title.unwrap_or_else(|| secrets::mask(&agents::summary(&tool, &input, &self.agents[i].dir)));
                 // Keep the destination before the arguments so it stays
                 // visible even when the terminal cuts a long card short.
                 let detail = if let Some(target) = &target {

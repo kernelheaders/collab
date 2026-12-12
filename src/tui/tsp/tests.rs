@@ -45,6 +45,27 @@ fn a_collab_permission_uses_the_same_plain_action_in_tern() {
     );
 }
 
+/// Tern's MCP card names the server and the tool, not the full name
+/// the model calls.
+#[test]
+fn an_mcp_card_names_the_server_and_the_tool_in_tern() {
+    let mut app = app();
+    app.tern = true;
+    app.agent_event(
+        0,
+        crate::runtime::agents::AgentEvent::McpAsk {
+            request_id: "c1".into(),
+            tool: "mcp__collab__stoolap__version".into(),
+            input: serde_json::json!({}),
+            server: "stoolap".into(),
+            address: "https://mcp.example.invalid/v1".into(),
+            name: "version".into(),
+        },
+    );
+    let screen = app.view().regions().iter().flatten().map(|n| n.to_json().to_string()).collect::<String>();
+    assert!(screen.contains("\"title\":\"stoolap\"") && screen.contains("· version") && !screen.contains("mcp__"), "{screen}");
+}
+
 /// A compaction late in a long turn times the
 /// card from its own start, as the Online line does; its end gives the
 /// turn's age back.

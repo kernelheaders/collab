@@ -41,6 +41,13 @@ pub fn full_name(ns: &str, server: &str, tool: &str) -> String {
     format!("{ns}{server}__{tool}")
 }
 
+/// How the screens name `tool` of `server`: by the person's name for the
+/// server and the server's name for the tool, escaped as at add, not by
+/// the platform's full name. `server` is a valid name: it needs no escape.
+pub fn title(server: &str, tool: &str) -> String {
+    format!("{server} · {}", tool.escape_debug())
+}
+
 /// What a new session offers: each tool by its full name, and why each
 /// other is not offered.
 #[derive(Debug, Default)]
