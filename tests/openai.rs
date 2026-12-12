@@ -415,6 +415,8 @@ fn an_openai_member_runs_with_the_hub_a_fake_service_and_a_restart() {
     let before = fake.body(n - 1);
     // one kept since changes neither the instructions nor the kept items
     keep(90_002, "commit with -F");
+    let rule = "Write a test for each fix.";
+    std::fs::write(root.join("AGENTS.md"), rule).unwrap();
     a.kill();
     a.status = Status::Exited;
     let n = fake.requests();
@@ -451,9 +453,11 @@ fn an_openai_member_runs_with_the_hub_a_fake_service_and_a_restart() {
     assert!(failed.is_none(), "cleared: {text:?} {failed:?}");
     let fresh = a.session.clone().expect("no new session");
     assert_ne!(fresh, session);
-    let items = input(&fake.body(n));
+    let cleared = fake.body(n);
+    let items = input(&cleared);
     assert!(items.iter().all(|i| !i.contains("Which file was it?") && !i.contains("Reply with PONG.")), "old items after /clear: {items:?}");
-    assert_eq!(fields(&fake.body(n))["prompt_cache_key"].get(), format!("\"{fresh}\""));
+    assert!(instructions(&cleared).contains(rule));
+    assert_eq!(fields(&cleared)["prompt_cache_key"].get(), format!("\"{fresh}\""));
 
     // the plan's refusals, as the errors page says to meet them
     let error = |code: &str, param: &str| serde_json::json!({"error": {"code": code, "message": "m", "param": param}});
@@ -599,6 +603,7 @@ fn an_openai_member_runs_with_the_hub_a_fake_service_and_a_restart() {
     assert!(after[standing + 1].contains("the work so far"), "{after:?}");
     let renewed = instructions(&fake.body(n));
     assert!(renewed.contains("You are @ann") && renewed.contains("Run the check first."), "{renewed}");
+    assert!(!renewed.contains(rule), "{renewed}");
     assert!(!instructions(&renamed).contains("You are @ann"));
     // and a restart after it keeps the new ones
     a.kill();
