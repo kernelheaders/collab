@@ -235,7 +235,7 @@ example:
     (
         "Tools",
         "mcp-server",
-        "manage remote MCP servers for new local OpenAI sessions",
+        "manage MCP servers for new member sessions",
         "\
 usage: collab mcp-server add NAME URL
        collab mcp-server add NAME [--env VAR]... -- COMMAND [ARG]...

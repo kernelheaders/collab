@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use super::update;
 use crate::harness::{antigravity, claude, provider};
 use crate::platform::paths::Paths;
-use crate::{mcp, mcp_config, trust};
+use crate::{mcp, mcp_config, mcp_tools, trust};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mark {
@@ -110,26 +110,42 @@ fn mcp_checks(dir: Result<&Path, &io::Error>, stop: &AtomicBool, limit: Duration
     };
     names
         .iter()
-        .map(|name| {
+        .flat_map(|name| {
             let status = match mcp_config::read(dir, name) {
                 Err(_) => "cannot read settings",
                 Ok(None) => "removed",
                 // no process starts here: the saved path only, not PATH
                 Ok(Some(server)) if server.command().is_some() => match server.command().is_some_and(|(program, _)| mcp::stdio::runnable(Path::new(program))) {
-                    true => return line(Mark::Ok, format!("MCP {name}: program present"), ""),
+                    true => return checked(name, "program present", server.definitions()),
                     false => "program gone or cannot run; remove the server and add it again",
                 },
                 Ok(Some(server)) => match mcp_config::token(dir, name, &server) {
                     Err(_) => "cannot read credential",
                     Ok(token) => match mcp::discover_within(name, &server.address, token.as_deref(), stop, limit) {
-                        Ok(list) if server.same_tools(&list.tools) => return line(Mark::Ok, format!("MCP {name}: tools unchanged"), ""),
+                        Ok(list) if server.same_tools(&list.tools) => return checked(name, "tools unchanged", &list.tools),
                         Ok(_) => "tools changed; reapproval required",
                         Err(_) => "could not check tools",
                     },
                 },
             };
-            line(Mark::Warn, format!("MCP {name}: {status}"), "")
+            vec![line(Mark::Warn, format!("MCP {name}: {status}"), "")]
         })
+        .collect()
+}
+
+/// A server that passed its check, then each of its approved tools that
+/// the `collab` server does not offer to Claude Code and Antigravity
+/// members: its full name there is longer than `mcp::NAME_MAX`.
+fn checked(name: &str, status: &str, tools: &[mcp::Tool]) -> Vec<Line> {
+    let long = tools.iter().filter(|t| mcp_tools::full_name(mcp_tools::COLLAB, name, &t.name).len() > mcp::NAME_MAX);
+    std::iter::once(line(Mark::Ok, format!("MCP {name}: {status}"), ""))
+        .chain(long.map(|t| {
+            line(
+                Mark::Warn,
+                format!("MCP {name}: tool {} is not offered to Claude Code or Antigravity members", t.name),
+                "its full name is longer than 64 characters",
+            )
+        }))
         .collect()
 }
 
@@ -549,11 +565,22 @@ mod tests {
         std::fs::copy("/bin/sh", &gone).unwrap();
         mcp_config::save_stdio(&f.dir, "removed", gone.to_str().unwrap(), &args, &[], &[peek()]).unwrap();
         std::fs::remove_file(&gone).unwrap();
+        // fits mcp__long__<tool> (57) for OpenAI members, not
+        // mcp__collab__long__<tool> (65)
+        let long = mcp::Tool { name: "p".repeat(46), ..peek() };
+        mcp_config::save_stdio(&f.dir, "long", "/bin/sh", &args, &[], &[peek(), long]).unwrap();
 
         let lines = mcp_checks(Ok(&f.dir), &AtomicBool::new(false), Duration::from_secs(5));
+        let too_long =
+            format!("! MCP long: tool {} is not offered to Claude Code or Antigravity members → its full name is longer than 64 characters", "p".repeat(46));
         assert_eq!(
             lines.iter().map(shown).collect::<Vec<_>>(),
-            ["✓ MCP local: program present", "! MCP removed: program gone or cannot run; remove the server and add it again"]
+            [
+                "✓ MCP local: program present",
+                "✓ MCP long: program present",
+                too_long.as_str(),
+                "! MCP removed: program gone or cannot run; remove the server and add it again",
+            ]
         );
         assert!(f.pids().is_empty());
     }

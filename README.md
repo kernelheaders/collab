@@ -314,7 +314,7 @@ An OpenAI member cannot edit these files.
 
 ### MCP servers
 
-For an OpenAI member, add a server from your terminal, outside collab:
+Add a server for all members from your terminal, outside collab:
 
 ```sh
 collab mcp-server add docs https://docs.example.com/mcp
@@ -325,7 +325,7 @@ collab mcp-server remove docs
 `add` prompts for an optional bearer token without echoing it. It connects
 and lists tools without sending your conversation or worktree contents.
 Review the tool names and descriptions before you confirm. The settings are personal;
-files in a repository cannot add servers to an OpenAI member. The supported
+files in a repository cannot add servers. The supported
 transport is Streamable HTTP (MCP `2025-11-25`). Use HTTPS, or HTTP with a
 numeric loopback address for local tests. No stdio or OAuth is supported.
 
@@ -337,16 +337,27 @@ calling tools. It reports each server by name and tells you when definitions
 have changed. To review and approve them again, remove the server and add it
 back.
 
+An OpenAI member calls a tool as `mcp__<server>__<tool>`. Claude Code and
+Antigravity members get the tools from collab's own MCP server, so Claude
+Code shows `mcp__collab__<server>__<tool>`. The server address and token stay
+in collab: collab sends every request itself. A member does not get a tool
+whose full name is longer than 64 characters. `collab doctor` names each
+such tool.
+
 Every call needs your approval, even in `auto`. The card shows the full
 destination and the data to send. It controls whether collab sends the data,
-not what the server does after it receives it. Plan mode and `/btw` do not
-call MCP tools. The member rules that protect your settings are not an
-operating system sandbox.
+not what the server does after it receives it. Each yes allows one call. On
+an Antigravity member, a card that you do not answer in 170 seconds closes,
+and collab sends nothing. Plan mode, subagents and `/btw` do not call these
+tools. If collab stops while a call runs, it does not send the call again:
+the member reads the result or that the result is unknown. The member rules
+that protect your settings are not an operating system sandbox.
 
-Claude Code and Antigravity use their own MCP settings, not these commands.
-Collab also checks repository launch files before it starts either kind
-of member. This check does not apply to the OpenAI member's personal MCP
-settings or replace its per-call approval card.
+Claude Code and Antigravity members also keep the MCP servers in their own
+settings. Collab does not change those servers or show a card for them.
+Collab checks repository launch files before it starts either kind of
+member. This check does not apply to the servers added here or replace
+the per-call approval card.
 
 ### Repository trust
 
