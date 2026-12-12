@@ -175,7 +175,7 @@ pub fn add_command(
         return Err(io::Error::other(format!("Remove MCP server {name} before adding it again.")));
     }
     let work = mcp_config::work_dir(dir, name);
-    if mcp_config::work_dir_used(&work) {
+    if mcp_config::work_dir_used(&work)? {
         return Err(io::Error::other(format!(
             "{} holds the files of an earlier server {name}. Delete it, or add the server under another name.",
             work.display()

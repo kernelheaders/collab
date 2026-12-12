@@ -340,8 +340,8 @@ of the file. Collab starts no shell. On Windows, `add` refuses a `.cmd` or
 `.bat` file: name the program it runs. The process works in the server's
 own directory of collab's, `NAME.run`, not in the repository. Every process
 of the server uses this one directory, at `add` and for every member, and
-its files stay between processes. The directory must be yours with mode
-0700. `remove` deletes it only when it is empty, and otherwise says where
+its files stay between processes. On Unix, the directory must be yours with
+mode 0700. `remove` deletes it only when it is empty, and otherwise says where
 the files are. `add` refuses a name whose directory holds files. It gets only a short list of
 variables from collab's environment (on Unix: `PATH`, `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `TERM`, `LANG`, `TMPDIR`) and each `--env` variable. Collab

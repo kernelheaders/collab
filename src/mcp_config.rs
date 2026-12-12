@@ -384,9 +384,14 @@ pub fn work_dir(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.run"))
 }
 
-/// Whether `work` holds files.
-pub fn work_dir_used(work: &Path) -> bool {
-    fs::read_dir(work).is_ok_and(|mut entries| entries.next().is_some())
+/// Whether `work` holds files. A directory collab cannot list may hold
+/// some: that is an error.
+pub fn work_dir_used(work: &Path) -> io::Result<bool> {
+    match fs::read_dir(work) {
+        Ok(mut entries) => Ok(entries.next().is_some()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io::Error::other(format!("Cannot list {}: {e}", work.display()))),
+    }
 }
 
 /// Makes `work`, a server's working directory, if it is missing. Refuses
@@ -408,7 +413,7 @@ pub fn work_dir_ready(work: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o777 != 0o700 {
             return Err(refused());
         }
     }
@@ -668,8 +673,14 @@ mod tests {
         let work = home.path().join("local.run");
         work_dir_ready(&work).unwrap();
         assert_eq!(fs::metadata(&work).unwrap().permissions().mode() & 0o777, 0o700);
-        fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(work_dir_ready(&work).unwrap_err().to_string().contains("mode 0700"));
+        for mode in [0o755, 0o300] {
+            fs::set_permissions(&work, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(work_dir_ready(&work).unwrap_err().to_string().contains("mode 0700"), "{mode:o}");
+        }
+        // one collab cannot list may hold files
+        assert!(work_dir_used(&work).is_err());
+        fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!work_dir_used(&work).unwrap());
         let link = home.path().join("link.run");
         std::os::unix::fs::symlink(&work, &link).unwrap();
         assert!(work_dir_ready(&link).is_err());
