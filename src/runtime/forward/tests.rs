@@ -443,7 +443,7 @@ fn a_stop_while_the_call_runs_ends_it() {
         }
         revoke("ann");
         let (text, is_error) = running.join().unwrap();
-        assert!(is_error && text.starts_with(&format!("{FULL} failed: ")), "{text}");
+        assert!(is_error && text.starts_with(&format!("{FULL} result unknown: the call went to the server")), "{text}");
     });
     assert_eq!(requests(&log, "tools/call"), 1);
 }
@@ -608,6 +608,47 @@ fn a_claude_members_calls_to_a_local_server_keep_one_process() {
         assert_eq!(text, format!("{}call {n} of {}", mcp_tools::OUTPUT_HEAD, f.pids()[0]));
     }
     assert_eq!(f.pids().len(), 1);
+}
+
+/// A Claude Code member's and an Antigravity member's calls to the real
+/// `stoolap-mcp` on `memory://` (`fake::stoolap`): each member's calls go
+/// to its own process, and read the row its earlier call wrote.
+#[cfg(unix)]
+#[test]
+fn claude_and_antigravity_members_read_what_their_earlier_call_wrote_to_a_real_local_server() {
+    use crate::mcp::fake::{STOOLAP_CALLS, stoolap};
+    let Some((_disk, dir, _)) = stoolap() else { return };
+    let full = |tool: &str| format!("{COLLAB}stoolap__{tool}");
+    let s = store();
+    let hub = Hub::new(store()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    hub.set_forwarded(tx, false);
+    let (claude, acp) = ("ann", "acp-stoolap");
+    list(&s, Some(&dir), claude, &AtomicBool::new(false));
+    list(&s, Some(&dir), acp, &AtomicBool::new(false));
+    let (mut by_claude, mut by_acp) = (String::new(), String::new());
+    for (n, (tool, sql)) in STOOLAP_CALLS.into_iter().enumerate() {
+        let (full, args, id) = (full(tool), json!({"sql": sql}), format!("toolu_{n}"));
+        asked(claude, Some(&dir), &id, &id, &full, &args).unwrap();
+        answered(claude, &id, Some(&args));
+        let is_error;
+        (by_claude, is_error) = call(&s, Some(&dir), claude, &id, &full, &args, Arc::default(), &AtomicBool::new(false));
+        assert!(!is_error, "{by_claude}");
+
+        let acp_call = AcpCall::begin(acp, &full, &args, Arc::default()).unwrap();
+        let now = Instant::now();
+        let uncertain;
+        (by_acp, _, uncertain) = std::thread::scope(|scope| {
+            let running =
+                scope.spawn(|| acp_call.run(&hub, &s, Some(&dir), &full, args.clone(), now + Duration::from_secs(10), now + Duration::from_secs(20), || false));
+            let (_, Card::Ask { answer, .. }) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("expected a card") };
+            answer.send(true).unwrap();
+            running.join().unwrap()
+        });
+        assert!(by_acp.starts_with(mcp_tools::OUTPUT_HEAD) && !uncertain, "{by_acp}");
+    }
+    assert!(by_claude.contains("kept") && by_acp.contains("kept"), "{by_claude}\n{by_acp}");
+    assert_eq!((crate::mcp::procs::running(claude), crate::mcp::procs::running(acp)), (1, 1));
 }
 
 /// An Antigravity member and a local server: a call past the deadline

@@ -206,14 +206,17 @@ fn sweep(dir: &Path) {
 /// before the body goes, `last` runs: the person may remove or replace
 /// the server while the server lists its tools. `earlier` tells whether
 /// the conversation called the server before; a local server's process
-/// asks it as it starts.
+/// asks it as it starts, and checks the server again before it starts:
+/// a call waits its turn after its check.
 pub fn send(dir: &Path, pinned: &Pinned, reach: &Reach, last: &mcp::Last, stop: &AtomicBool, total: Duration, earlier: &dyn Fn() -> bool) -> mcp::Called {
+    let fresh = || check(dir, pinned).map(drop);
     let target = match reach.server.command() {
         Some((program, args)) => mcp::Target::Command {
             launch: stdio::Launch { program, args, env: &reach.env, base: dir, stderr: false },
             member: &pinned.member,
             registration: &pinned.registration,
             earlier,
+            fresh: &fresh,
         },
         None => mcp::Target::Http { url: &reach.server.address, token: reach.token.as_deref() },
     };
@@ -246,8 +249,14 @@ pub fn run(
     if let Err(e) = started() {
         return (format!("{full} not run: collab cannot keep the call: {e}"), true);
     }
-    let last = || check(dir, pinned).map(drop);
-    output(full, send(dir, pinned, &reach, &last, stop, mcp::TOTAL, earlier))
+    let sent = std::cell::Cell::new(false);
+    let last = || {
+        check(dir, pinned)?;
+        sent.set(true);
+        Ok(())
+    };
+    let called = send(dir, pinned, &reach, &last, stop, mcp::TOTAL, earlier);
+    output(full, called, sent.get())
 }
 
 /// Call within a provider's deadline. Keep a record immediately before the
@@ -277,16 +286,20 @@ pub(crate) fn run_until(
     };
     let called = send(dir, pinned, &reach, &last, stop, deadline.saturating_duration_since(Instant::now()), earlier);
     let uncertain = sent.get() && matches!(&called.result, Err(e) if !matches!(e.why, mcp::Why::Rpc { .. }));
-    let (text, is_error) = output(full, called);
+    let (text, is_error) = output(full, called, sent.get());
     (text, is_error, uncertain)
 }
 
-fn output(full: &str, called: mcp::Called) -> (String, bool) {
+/// `called` as the model reads it; `sent` tells whether the call's body
+/// went to the server.
+fn output(full: &str, called: mcp::Called, sent: bool) -> (String, bool) {
     let (text, is_error) = match called.result {
         Ok(r) => (format!("{OUTPUT_HEAD}{}", r.text), r.is_error),
         Err(mcp::Error { why: mcp::Why::Refused(why), .. }) => (format!("{full} not run: {why}."), true),
         // the message is the server's text
         Err(e @ mcp::Error { why: mcp::Why::Rpc { .. }, .. }) => (format!("{OUTPUT_HEAD}{full} failed: {e}"), true),
+        Err(e) if sent => (format!("{full} result unknown: the call went to the server, but its result did not come ({e}). The server may have run it."), true),
+        Err(e @ mcp::Error { why: mcp::Why::Stopped | mcp::Why::TooLong, .. }) => (format!("{full} not run: the call ended before it was sent ({e})."), true),
         Err(e) => (format!("{full} failed: {e}"), true),
     };
     match called.restarted {

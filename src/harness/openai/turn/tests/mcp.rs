@@ -254,3 +254,26 @@ fn an_openai_members_calls_to_a_local_server_keep_one_process() {
     }
     assert_eq!(f.pids().len(), 1);
 }
+
+/// An OpenAI member's calls to the real `stoolap-mcp` on `memory://`
+/// (`fake::stoolap`) go to one process: the row one turn writes, a later
+/// turn reads.
+#[cfg(unix)]
+#[test]
+fn an_openai_member_reads_what_its_earlier_call_wrote_to_a_real_local_server() {
+    use crate::mcp::fake::{STOOLAP_CALLS, stoolap};
+    let Some((_disk, dir, tools)) = stoolap() else { return };
+    let full = |tool: &str| mcp_tools::full_name(mcp_tools::OPENAI, "stoolap", tool);
+    let offered = || specs(&tools.iter().map(|t| mcp_spec(&full(&t.name), t)).collect::<Vec<_>>(), true, false);
+    let store = db();
+    let mut out = String::new();
+    for (n, (tool, sql)) in STOOLAP_CALLS.into_iter().enumerate() {
+        let id = format!("c{n}");
+        let (url, got) = server(vec![Some(calls(&id, &full(tool), serde_json::json!({"sql": sql}))), Some(answer("ok"))]);
+        mcp_turn(&url, &store, "auto", &dir, &mut offered(), &AtomicBool::new(false), |_| Some(None));
+        out = output(&got.lock().unwrap()[1], &id);
+        assert!(out.starts_with(mcp_tools::OUTPUT_HEAD), "{out}");
+    }
+    assert!(out.contains("kept"), "{out}");
+    assert_eq!(crate::mcp::procs::running("ann"), 1);
+}

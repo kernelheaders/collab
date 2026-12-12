@@ -116,9 +116,10 @@ fn gone() -> Why {
 /// Sends `body`, a `call_body` of `tool`, to `key`'s process, started if
 /// there is none: the tools are listed first, and unless the server
 /// offers `tool` as it was approved nothing is sent (`Why::Changed`);
-/// `last` runs just before the body goes. The result, and whether a
-/// process started again after the conversation called the server before
-/// (`earlier`).
+/// `last` runs just before the body goes, and `fresh` before a process
+/// starts: the server may have been removed while the call waited its
+/// turn. The result, and whether a process started again after the
+/// conversation called the server before (`earlier`).
 ///
 /// A call that /stop or `limits` ends while a request waits for its
 /// answer returns at once: the server is told that the request is
@@ -133,6 +134,7 @@ pub(crate) fn call(
     tool: &Tool,
     body: &[u8],
     last: &Last,
+    fresh: &Last,
     limits: &Limits,
     earlier: &dyn Fn() -> bool,
 ) -> (Result<CallResult, Why>, bool) {
@@ -146,6 +148,9 @@ pub(crate) fn call(
         Some(live) => live,
         None if turn.0.gone.load(Ordering::SeqCst) => return (Err(gone()), false),
         None => {
+            if let Err(why) = fresh() {
+                return (Err(Why::Refused(why)), false);
+            }
             restarted = turn.0.started.swap(true, Ordering::SeqCst) || earlier();
             match start(&turn.0, launch, limits) {
                 Ok(live) => live,
@@ -281,7 +286,7 @@ pub(crate) fn end_all() {
     end_where(|_| true);
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn running(member: &str) -> usize {
     lock(&SLOTS).iter().filter(|s| s.key.member == member && lock(&s.live).is_some()).count()
 }

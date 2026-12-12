@@ -266,12 +266,15 @@ pub enum Target<'a> {
     },
     /// A local server, in the process kept for `member`'s calls to this
     /// registration. `earlier` tells whether the member's conversation
-    /// called the server before: asked only when a process starts.
+    /// called the server before: asked only when a process starts. `fresh`
+    /// tells whether the server is still the one the call is for: asked
+    /// after the call's turn comes, before a process starts.
     Command {
         launch: stdio::Launch<'a>,
         member: &'a str,
         registration: &'a str,
         earlier: &'a dyn Fn() -> bool,
+        fresh: &'a Last<'a>,
     },
 }
 
@@ -288,10 +291,10 @@ pub struct Called {
 pub fn call_to(server: &str, target: &Target, tool: &Tool, body: &[u8], last: &Last, stop: &AtomicBool, total: Duration) -> Called {
     match target {
         Target::Http { url, token } => Called { result: call_within(server, url, *token, tool, body, last, stop, total), restarted: false },
-        Target::Command { launch, member, registration, earlier } => {
+        Target::Command { launch, member, registration, earlier, fresh } => {
             let limits = stdio::Limits { stop, idle: IDLE, until: Instant::now() + total };
             let key = procs::Key { dir: launch.base.to_owned(), member: (*member).to_owned(), registration: (*registration).to_owned() };
-            let (result, restarted) = procs::call(key, launch, server, tool, body, last, &limits, *earlier);
+            let (result, restarted) = procs::call(key, launch, server, tool, body, last, *fresh, &limits, *earlier);
             Called { result: result.map_err(|why| Error { server: server.to_owned(), why }), restarted }
         }
     }

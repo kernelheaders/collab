@@ -15,15 +15,21 @@
 //! A fake MCP server on loopback for tests, answering as the recorded
 //! exchanges (task 1376) or as a test says.
 
-use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+    time::Instant,
+};
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 
 use super::Tool;
 
@@ -152,11 +158,14 @@ pub(crate) fn echo() -> Tool {
 // A fake local server: an `sh -c` script that keeps each line it reads in
 // `$1/in` and the pid of each of its processes in `$1/pids`.
 
+#[cfg(unix)]
 const PEEK: &str = r#"{"name":"peek","description":"Look","inputSchema":{"type":"object"}}"#;
 /// A call's answer: its count in this process, and the process.
+#[cfg(unix)]
 pub(crate) const ANSWER: &str = r#"say "{\"content\":[{\"type\":\"text\",\"text\":\"call $n of $$\"}]}""#;
 
 /// The fake local server's one tool.
+#[cfg(unix)]
 pub(crate) fn peek() -> Tool {
     Tool { name: "peek".into(), description: "Look".into(), input_schema: json!({"type": "object"}) }
 }
@@ -225,6 +234,29 @@ impl Local {
         fs::read_to_string(self.seen.path().join("pids")).unwrap_or_default().lines().map(str::to_owned).collect()
     }
 }
+
+/// The real `stoolap-mcp` on `memory://` (the one real server the person
+/// allowed), approved as `stoolap` in a new settings directory, with its
+/// tools; when COLLAB_TEST_STOOLAP_MCP names its `build/index.js`.
+#[cfg(unix)]
+pub(crate) fn stoolap() -> Option<(tempfile::TempDir, PathBuf, Vec<Tool>)> {
+    let index = std::env::var("COLLAB_TEST_STOOLAP_MCP").ok()?;
+    let node = super::stdio::resolve("node", std::env::var_os("PATH").as_deref()).unwrap();
+    let args = vec![index, "--path".to_owned(), "memory://".to_owned()];
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    crate::mcp_config::private_dir(&dir).unwrap();
+    let launch = super::stdio::Launch { program: &node, args: &args, env: &[], base: &dir, stderr: false };
+    let tools = super::discover_stdio("stoolap", &launch, &std::sync::atomic::AtomicBool::new(false)).unwrap().tools;
+    crate::mcp_config::save_stdio(&dir, "stoolap", &node, &args, &[], &tools).unwrap();
+    Some((disk, dir, tools))
+}
+
+/// `stoolap`'s calls a member's test makes, each a tool and its `sql`: a
+/// table, a row in it, and the row read; the last's result has "kept".
+#[cfg(unix)]
+pub(crate) const STOOLAP_CALLS: [(&str, &str); 3] =
+    [("execute", "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"), ("execute", "INSERT INTO t VALUES (1, 'kept')"), ("query", "SELECT v FROM t")];
 
 #[cfg(unix)]
 fn alive(pid: &str) -> bool {

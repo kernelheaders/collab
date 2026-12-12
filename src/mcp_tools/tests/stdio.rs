@@ -39,6 +39,9 @@ impl Local {
     }
 }
 
+/// How a call that was sent and got no result begins.
+const UNKNOWN: &str = "mcp__local__peek result unknown: the call went to the server, but its result did not come";
+
 fn answer(n: u32, pid: &str) -> (String, bool) {
     (format!("{OUTPUT_HEAD}call {n} of {pid}"), false)
 }
@@ -109,7 +112,7 @@ fn a_local_server_whose_tool_changed_gets_no_call() {
 fn a_crash_in_a_call_is_not_retried_and_the_next_call_says_the_process_started_again() {
     let f = fake("", &format!(r#"if [ ! -e "$1/died" ]; then : > "$1/died"; kill -9 $$; fi; {ANSWER}"#));
     let (text, is_error) = f.call("ann", &no_stop(), false);
-    assert!(is_error && text.starts_with("mcp__local__peek failed: "), "{text}");
+    assert!(is_error && text.starts_with(UNKNOWN), "{text}");
     assert_eq!(f.sent("tools/call").len(), 1);
     let (text, _) = f.call("ann", &no_stop(), true);
     assert_eq!(text, format!("{RESTARTED}{OUTPUT_HEAD}call 1 of {}", f.pids()[1]));
@@ -156,9 +159,9 @@ fn stop_while_a_call_waits_its_turn_sends_nothing_and_the_running_call_goes_on()
     assert!(f.sent("notifications/cancelled").is_empty());
 }
 
-/// /stop in a call returns at once and tells the server; the answer that
-/// comes late keeps the process, and the next call gets its own answer
-/// on it.
+/// /stop in a call returns at once, says the result is unknown, and tells
+/// the server; the answer that comes late keeps the process, and the next
+/// call gets its own answer on it. The stopped call is not sent again.
 #[test]
 fn stop_in_a_call_cancels_it_and_its_late_answer_reaches_no_other_call() {
     let f = fake("", &format!("sleep 1; {ANSWER}"));
@@ -170,12 +173,65 @@ fn stop_in_a_call_cancels_it_and_its_late_answer_reaches_no_other_call() {
         let stopped = Instant::now();
         let (text, is_error) = running.join().unwrap();
         assert!(stopped.elapsed() < Duration::from_millis(500));
-        assert_eq!((text.as_str(), is_error), ("mcp__local__peek failed: local: stopped", true));
+        assert_eq!((text, is_error), (format!("{UNKNOWN} (local: stopped). The server may have run it."), true));
     });
     let id = f.sent("tools/call")[0]["id"].clone();
     assert_eq!(f.call("ann", &no_stop(), true), answer(2, &f.pids()[0]));
     assert_eq!(f.sent("notifications/cancelled")[0]["params"]["requestId"], id);
     assert_eq!(f.sent("tools/call").len(), 2);
+}
+
+/// /stop while the tools are listed before a call: the call was not
+/// sent, and says so; the list is cancelled as a call is, and the next
+/// call is the process's first.
+#[test]
+fn stop_while_the_tools_are_listed_says_the_call_was_not_sent() {
+    // the server answers a call, then reads nothing for a second
+    let f = fake("", &format!("{ANSWER}; sleep 1"));
+    assert_eq!(f.call("ann", &no_stop(), false), answer(1, &f.pids()[0]));
+    let stop = AtomicBool::new(false);
+    thread::scope(|s| {
+        let listing = s.spawn(|| f.call("ann", &stop, true));
+        thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::SeqCst);
+        let stopped = Instant::now();
+        let (text, is_error) = listing.join().unwrap();
+        assert!(stopped.elapsed() < Duration::from_millis(500));
+        assert_eq!((text.as_str(), is_error), ("mcp__local__peek not run: the call ended before it was sent (local: stopped).", true));
+    });
+    assert_eq!(f.call("ann", &no_stop(), true), answer(2, &f.pids()[0]));
+    let lists = f.sent("tools/list");
+    assert_eq!(f.sent("notifications/cancelled")[0]["params"]["requestId"], lists[1]["id"]);
+    assert_eq!((f.sent("tools/call").len(), f.pids().len()), (2, 1));
+}
+
+/// The person removes or replaces a server while a call waits its turn
+/// behind one that ignores its cancellation: once that one's process
+/// ends, the waiting call starts no process and is not sent.
+#[test]
+fn a_server_removed_while_a_call_waits_its_turn_starts_no_process() {
+    for replace in [false, true] {
+        let f = fake("", &format!(r#"if [ ! -e "$1/slept" ]; then : > "$1/slept"; sleep 30; fi; {ANSWER}"#));
+        let stop = AtomicBool::new(false);
+        let text = thread::scope(|s| {
+            let first = s.spawn(|| f.call("ann", &stop, false));
+            f.wait_for("tools/call", 1);
+            let waiting = s.spawn(|| f.call("ann", &no_stop(), true));
+            thread::sleep(Duration::from_millis(100));
+            stop.store(true, Ordering::SeqCst);
+            first.join().unwrap();
+            let args = script(f.seen.path(), "", ANSWER);
+            mcp_config::remove(&f.dir, "local").unwrap();
+            if replace {
+                mcp_config::save_stdio(&f.dir, "local", "/bin/sh", &args, &[], &[peek()]).unwrap();
+            }
+            waiting.join().unwrap().0
+        });
+        let why = if replace { "replaced" } else { "removed" };
+        assert_eq!(text, format!("mcp__local__peek not run: MCP server local was {why}."));
+        assert!(gone(&f.pids()[0]));
+        assert_eq!((f.pids().len(), f.sent("tools/call").len()), (1, 1));
+    }
 }
 
 /// A server that ignores the cancellation is ended once `CANCEL` passes;
@@ -220,7 +276,7 @@ fn a_server_that_reads_no_stdin_ends_a_stopped_or_late_call_in_bounded_time() {
             run_until(&f.dir, FULL, &pinned, &stop, end_by, || Ok(()), &|| false).0
         });
         assert!(started.elapsed() < Duration::from_secs(1), "{text}");
-        assert!(text.starts_with("mcp__local__peek failed: "), "{text}");
+        assert!(text.starts_with(UNKNOWN), "{text}");
         assert!(gone(&f.pids()[0]), "deadline {deadline}");
     }
 }
@@ -261,7 +317,7 @@ fn ending_a_member_or_collab_ends_its_process_while_a_call_runs() {
         procs::end_member("ann");
         let (text, is_error) = ann.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(is_error && text.starts_with("mcp__local__peek failed: "), "{text}");
+        assert!(is_error && text.starts_with(UNKNOWN), "{text}");
         assert!(!bob.is_finished());
         procs::end_all();
         bob.join().unwrap();
@@ -303,21 +359,15 @@ fn a_call_runs_the_saved_program_and_is_refused_once_it_is_gone() {
     assert_eq!(text, "mcp__local__peek not run: the program of MCP server local is gone or cannot run; remove the server and add it again.");
 }
 
-/// The real `stoolap-mcp` on `memory://` (the one real server the person
-/// allowed): a table one call makes is there at the next. Runs when
-/// COLLAB_TEST_STOOLAP_MCP names its `build/index.js`; prints the first
-/// call's time and, on a kept process, a `tools/list`'s and a call's.
+/// The real `stoolap-mcp` on `memory://` (`fake::stoolap`): a table one
+/// call makes is there at the next. Prints the first call's time and, on
+/// a kept process, a `tools/list`'s and a call's.
 #[test]
 fn a_real_stoolap_mcp_keeps_its_memory_database_between_calls() {
-    let Some(index) = std::env::var("COLLAB_TEST_STOOLAP_MCP").ok() else { return };
-    let node = crate::mcp::stdio::resolve("node", std::env::var_os("PATH").as_deref()).unwrap();
-    let args = vec![index, "--path".to_owned(), "memory://".to_owned()];
-    let disk = tempfile::tempdir().unwrap();
-    let dir = disk.path().join("mcp");
-    mcp_config::private_dir(&dir).unwrap();
-    let launch = crate::mcp::stdio::Launch { program: &node, args: &args, env: &[], base: &dir, stderr: false };
-    let tools = mcp::discover_stdio("stoolap", &launch, &no_stop()).unwrap().tools;
-    mcp_config::save_stdio(&dir, "stoolap", &node, &args, &[], &tools).unwrap();
+    let Some((_disk, dir, tools)) = crate::mcp::fake::stoolap() else { return };
+    let server = mcp_config::read(&dir, "stoolap").unwrap().unwrap();
+    let (node, args) = server.command().unwrap();
+    let launch = crate::mcp::stdio::Launch { program: node, args, env: &[], base: &dir, stderr: false };
     let call = |tool: &str, sql: &str| {
         let t = tools.iter().find(|t| t.name == tool).unwrap();
         let full = format!("mcp__stoolap__{tool}");
