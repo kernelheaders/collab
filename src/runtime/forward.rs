@@ -88,6 +88,8 @@ fn listing() -> MutexGuard<'static, Vec<(String, Arc<AtomicBool>)>> {
 /// `dir` nothing is asked. The member's revoke, `closing` set or
 /// `stop_all` end the servers' answers.
 pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &AtomicBool) -> Vec<Value> {
+    // a new offer's titles come with it; a kept one's are read below
+    let mut titles = None;
     let tools: Vec<Tool> = match store.mcp_offered(name) {
         Ok(Offered::Kept { tools, .. }) => serde_json::from_str(&tools).unwrap_or_else(|e| {
             crate::log!("collab: @{name}'s kept MCP tools do not read: {e}");
@@ -108,7 +110,10 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &At
                 let stopped = stop.load(Ordering::SeqCst);
                 let tools: Vec<Tool> = match stopped {
                     true => Vec::new(),
-                    false => offer.tools.into_iter().map(|(full, tool)| Tool { name: full, ..tool }).collect(),
+                    false => {
+                        titles = Some(offer.tools.iter().filter_map(|(full, tool)| new_title(full, &tool.name)).collect());
+                        offer.tools.into_iter().map(|(full, tool)| Tool { name: full, ..tool }).collect()
+                    }
                 };
                 // nothing to keep: a resume then gets none, as it began
                 if !stopped && (!tools.is_empty() || !offer.notes.is_empty()) {
@@ -132,8 +137,9 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &At
         .iter()
         .map(|t| serde_json::json!({"name": t.name.strip_prefix(COLLAB).unwrap_or(&t.name), "description": t.description, "inputSchema": t.input_schema}))
         .collect();
-    let titles = match dir {
-        Some(dir) if !tools.is_empty() => titles(dir, &tools),
+    let titles = match (titles, dir) {
+        (Some(titles), _) => titles,
+        (None, Some(dir)) if !tools.is_empty() => kept_titles(dir, &tools),
         _ => Vec::new(),
     };
     let mut o = offers();
@@ -142,10 +148,18 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &At
     listed
 }
 
-/// How the screens name each of `tools` whose server in `dir` is known,
-/// as its card would: read once as the conversation begins, not at each
-/// line.
-fn titles(dir: &Path, tools: &[Tool]) -> Vec<(String, String)> {
+/// How the screens name tool `tool` of a new offer, by its full name
+/// `full`: `offer` made it of the server's name and `tool`, and offers no
+/// full name two servers have, so the server is what lies between.
+fn new_title(full: &str, tool: &str) -> Option<(String, String)> {
+    let server = full.strip_prefix(COLLAB)?.strip_suffix(tool)?.strip_suffix("__")?;
+    Some((full.to_owned(), mcp_tools::title(server, tool)))
+}
+
+/// How the screens name each of a kept offer's `tools` whose server in
+/// `dir` is known, as its card would: read once as the conversation
+/// goes on, not at each line.
+fn kept_titles(dir: &Path, tools: &[Tool]) -> Vec<(String, String)> {
     let Ok(servers) = crate::mcp_config::list(dir) else { return Vec::new() };
     let title = |t: &Tool| {
         let (server, _, tool) = mcp_tools::server_of(&servers, COLLAB, &t.name, &t.description, &t.input_schema).ok()?;

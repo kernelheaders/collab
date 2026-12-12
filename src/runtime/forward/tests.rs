@@ -145,9 +145,26 @@ fn an_antigravity_line_names_the_server_whose_tool_it_is() {
     }
 }
 
+/// A new conversation's line names come with its offer, a server's name
+/// with `__` too; the resumed conversation names it the same.
+#[test]
+fn a_new_offer_names_its_lines_as_a_kept_one_does() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (url, _log) = serve(recorded("call_json"));
+    mcp_config::save(&dir, "x__y", &url, None, &[echo()]).unwrap();
+    let s = store();
+    let input = json!({"ServerName": "collab", "ToolName": "x__y__fixture_echo", "Arguments": {}});
+    let new = list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    assert_eq!(acp_line("ann", "call_mcp_tool".into(), input.clone()).0, "x__y · fixture_echo");
+    s.save_session("ann", "session-1", None).unwrap();
+    assert_eq!(list(&s, Some(&dir), "ann", &AtomicBool::new(false)), new);
+    assert_eq!(acp_line("ann", "call_mcp_tool".into(), input).0, "x__y · fixture_echo");
+}
+
 /// What naming an Antigravity line of a person's tool costs the screen,
 /// per line: one HTTP server listed.
-/// `cargo test --lib acp_line_cost -- --ignored --nocapture`.
+/// `cargo nextest run --run-ignored only acp_line_cost --no-capture`.
 #[test]
 #[ignore]
 fn acp_line_cost() {
@@ -209,7 +226,7 @@ fn a_conversation_s_tools_are_asked_once_and_kept() {
 /// What `list` adds to a Claude Code member's start, per call: with no
 /// settings, no server, one server asked (a new conversation) and one
 /// kept (a resume).
-/// `cargo test --lib list_cost -- --ignored --nocapture`.
+/// `cargo nextest run --run-ignored only list_cost --no-capture`.
 #[test]
 #[ignore]
 fn list_cost() {
