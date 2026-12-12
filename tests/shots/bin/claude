@@ -30,8 +30,15 @@ if [ -n "$mcp" ] && [ ! -f "$SHOTS_PLAYS/$COLLAB_MEMBER.scripted" ]; then
   args=$(printf '%s' "$mcp" | sed 's/.*"args":\[\([^]]*\)\].*/\1/' | tr -d '"' | tr ',' ' ')
   trap 'pkill -P $$' EXIT
   trap 'exit' TERM INT HUP
+  # $COLLAB_MEMBER.list, if there: it lists the server's tools first, as
+  # Claude Code does, so the person's MCP tools are offered to it
+  list=
+  if [ -f "$SHOTS_PLAYS/$COLLAB_MEMBER.list" ]; then
+    list='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"shot","version":"1"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  fi
   # shellcheck disable=SC2086
-  sleep 100000 | "$exe" $args > /dev/null 2>&1 &
+  { [ -n "$list" ] && printf '%s\n' "$list"; sleep 100000; } | "$exe" $args > /dev/null 2>&1 &
 fi
 read -r first
 play="$SHOTS_PLAYS/$COLLAB_MEMBER.jsonl"

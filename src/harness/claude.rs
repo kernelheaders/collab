@@ -693,6 +693,23 @@ impl Harness for Claude {
 mod tests {
     use super::*;
 
+    /// A permission request for a person's MCP tool that collab's server
+    /// lists goes to `forward`: one it cannot pin shows as an ask that
+    /// the card refuses with why. Any other request reads as before.
+    #[test]
+    fn a_forwarded_mcp_request_is_pinned_or_refused() {
+        let request = |tool: &str| {
+            json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": tool,
+                "input": {"text": "hi"}, "decision_reason": "collab asks the person of each MCP call; mode auto", "tool_use_id": "toolu_1"}})
+        };
+        let events = member_events("ann", None, request("mcp__collab__fixture__echo"));
+        assert!(matches!(&events[..], [AgentEvent::Ask { request_id, tool, .. }] if request_id == "r1" && tool == "mcp__collab__fixture__echo"));
+        assert_eq!(crate::runtime::forward::refusal("r1").as_deref(), Some("this member has no MCP server settings."));
+        let events = member_events("ann", None, request("mcp__collab__post"));
+        assert!(matches!(&events[..], [AgentEvent::Ask { tool, .. }] if tool == "mcp__collab__post"));
+        assert_eq!(crate::runtime::forward::refusal("r1").as_deref(), Some("this member has no MCP server settings."), "unchanged");
+    }
+
     /// What collab wrote to Claude Code before the harness split, byte for
     /// byte: a changed message would be a changed prompt.
     #[test]

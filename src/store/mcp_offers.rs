@@ -39,15 +39,13 @@ impl Session {
     /// What member `name`'s conversation is offered: as kept; due when
     /// none is kept and the member has no conversation to go on with.
     pub fn mcp_offered(&self, name: &str) -> Result<Offered> {
-        let mut rows = self.db.query("SELECT due, tools, notes FROM mcp_offers WHERE name = $1", (name,))?;
+        let mut rows = self.db.query("SELECT tools, notes FROM mcp_offers WHERE name = $1", (name,))?;
         if rows.advance() {
             let r = rows.current_row();
-            if r.get(0).and_then(Value::as_boolean).unwrap_or(true) {
-                return Ok(Offered::Due);
-            }
-            return Ok(Offered::Kept { tools: text(r, 1).to_owned(), notes: text(r, 2).to_owned() });
+            return Ok(Offered::Kept { tools: text(r, 0).to_owned(), notes: text(r, 1).to_owned() });
         }
         rows.error().map_or(Ok(()), Err)?;
+        drop(rows);
         Ok(if self.saved_session(name)?.is_some() { Offered::None } else { Offered::Due })
     }
 
@@ -55,8 +53,7 @@ impl Session {
     /// the screen shows them.
     pub fn mcp_offer_set(&self, name: &str, tools: &str, notes: &str) -> Result<()> {
         self.db.execute(
-            "INSERT INTO mcp_offers (name, due, tools, notes) VALUES ($1, false, $2, $3) \
-             ON CONFLICT (name) DO UPDATE SET due = false, tools = $2, notes = $3",
+            "INSERT INTO mcp_offers (name, tools, notes) VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE SET tools = $2, notes = $3",
             (name, tools, notes),
         )?;
         Ok(())
@@ -65,7 +62,7 @@ impl Session {
     /// The notes of member `name`'s offer the screen has not shown, now
     /// marked shown.
     pub fn mcp_notes_take(&self, name: &str) -> Result<String> {
-        let mut rows = self.db.query("SELECT notes FROM mcp_offers WHERE name = $1 AND due = false", (name,))?;
+        let mut rows = self.db.query("SELECT notes FROM mcp_offers WHERE name = $1", (name,))?;
         if !rows.advance() {
             return rows.error().map_or(Ok(String::new()), Err);
         }
@@ -88,15 +85,26 @@ impl Session {
         rows.error().map_or(Ok(out), Err)
     }
 
-    /// Member `name` begins a new conversation: its offer is due again,
-    /// and its forwarded calls' records go.
-    pub(super) fn mcp_offer_due(&self, name: &str) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO mcp_offers (name, due, tools, notes) VALUES ($1, true, '[]', '') \
-             ON CONFLICT (name) DO UPDATE SET due = true, tools = '[]', notes = ''",
-            (name,),
-        )?;
+    /// Member `name` begins a new conversation: its offer and its
+    /// forwarded calls' records go, so its next list asks the servers.
+    pub(super) fn mcp_offer_drop(&self, name: &str) -> Result<()> {
+        self.db.execute("DELETE FROM mcp_offers WHERE name = $1", (name,))?;
         self.db.execute("DELETE FROM calls WHERE session = $1", (mcp_calls(name),))?;
         Ok(())
     }
+}
+
+/// Each read of an offer takes the one row by its member's unique name;
+/// the calls a restart cut take the calls key.
+#[cfg(test)]
+#[test]
+fn offer_reads_take_their_indexes() {
+    let db = Database::open("memory://").unwrap();
+    init_schema(&db).unwrap();
+    db.execute("INSERT INTO mcp_offers (name, tools, notes) VALUES ('ann', '[]', '')", ()).unwrap();
+    db.execute("INSERT INTO calls (session, call, tool, status) VALUES ('mcp:ann', 'c1', 't', 'started')", ()).unwrap();
+    let check = super::openai_plans::check;
+    check(&db, "offered", "SELECT tools, notes FROM mcp_offers WHERE name = $1", ("ann",), "Index", false);
+    check(&db, "dropped", "DELETE FROM mcp_offers WHERE name = $1", ("ann",), "Index", false);
+    check(&db, "started", "SELECT call, tool FROM calls WHERE session = $1 AND status = 'started'", ("mcp:ann",), "calls_key", false);
 }

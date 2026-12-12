@@ -76,10 +76,13 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, stop: &Atomi
             Some(dir) => {
                 let offer = mcp_tools::offer(dir, COLLAB, stop);
                 let tools: Vec<Tool> = offer.tools.into_iter().map(|(full, tool)| Tool { name: full, ..tool }).collect();
-                // a Vec of Tool always writes as JSON
-                let json = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
-                if let Err(e) = store.mcp_offer_set(name, &json, &offer.notes.join("\n")) {
-                    crate::log!("collab: keeping @{name}'s MCP tools: {e}");
+                // nothing to keep: a resume then gets none, as it began
+                if !tools.is_empty() || !offer.notes.is_empty() {
+                    // a Vec of Tool always writes as JSON
+                    let json = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
+                    if let Err(e) = store.mcp_offer_set(name, &json, &offer.notes.join("\n")) {
+                        crate::log!("collab: keeping @{name}'s MCP tools: {e}");
+                    }
                 }
                 tools
             }

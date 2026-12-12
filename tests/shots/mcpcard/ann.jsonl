@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"shot-ann","permissionMode":"auto"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"I check the fixture server's echo tool with a short text."}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_mcp1","name":"mcp__collab__fixture__echo","input":{"text":"hello from ann"}}]}}
+{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"mcp__collab__fixture__echo","display_name":"fixture__echo","input":{"text":"hello from ann"},"decision_reason":"collab asks the person of each MCP call; mode auto","decision_reason_type":"hook","decision_reason_hook_event":"PreToolUse","decision_reason_hook_source":"settings","tool_use_id":"toolu_mcp1"}}

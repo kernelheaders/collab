@@ -1,0 +1,10 @@
+# A Claude Code member's call of a person's MCP tool that collab's own
+# server lists: the card shows where it goes, as pinned, and the arguments.
+type "@ann check the fixture server"
+key Return
+settle 1
+split down
+run "sleep 3" done
+close
+settle 2
+shot mcpcard

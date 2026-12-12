@@ -1022,10 +1022,10 @@ impl Session {
     }
 
     /// Member `name` begins a new conversation: the old one is not resumed,
-    /// and its MCP offer is due again.
+    /// and its MCP offer goes with it.
     pub fn forget_session(&self, name: &str) -> Result<()> {
         self.session_drop.execute((name,))?;
-        self.mcp_offer_due(name)
+        self.mcp_offer_drop(name)
     }
 
     /// Gives `each` the messages after `since` (id, author, kind, body), at

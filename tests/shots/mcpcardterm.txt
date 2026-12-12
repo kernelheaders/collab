@@ -1,0 +1,10 @@
+# The terminal screen's card for a Claude Code member's call of a person's
+# MCP tool: where it goes, as pinned, and the arguments. Run with
+# UI=terminal. The split makes tern draw the screen; to the right, so the
+# card keeps its height.
+type "@ann check the fixture server"
+key Return
+settle 3
+split right
+run "sleep 3" done
+shot mcpcardterm

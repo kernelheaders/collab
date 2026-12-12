@@ -88,6 +88,34 @@ fn a_conversation_s_tools_are_asked_once_and_kept() {
     assert_eq!(requests(&log, "tools/list"), 2);
 }
 
+/// What `list` adds to a Claude Code member's start, per call: with no
+/// settings, no server, one server asked (a new conversation) and one
+/// kept (a resume).
+/// `cargo test --lib list_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn list_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let disk = tempfile::tempdir().unwrap();
+    let (empty, dir) = (disk.path().join("empty"), disk.path().join("mcp"));
+    fixture(&dir);
+    let s = store();
+    let stop = AtomicBool::new(false);
+    let measure = |label: &str, rounds: u32, f: &dyn Fn(u32)| {
+        let (allocs, bytes, at) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), std::time::Instant::now());
+        for n in 0..rounds {
+            f(n);
+        }
+        let took = at.elapsed() / rounds;
+        let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / u64::from(rounds), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / u64::from(rounds));
+        println!("{label}: {took:?}, {allocs} allocations, {bytes} bytes per call");
+    };
+    measure("no settings", 200, &|n| drop(list(&s, None, &format!("a{n}"), &stop)));
+    measure("no server", 200, &|n| drop(list(&s, Some(&empty), &format!("b{n}"), &stop)));
+    measure("one server, asked", 50, &|n| drop(list(&s, Some(&dir), &format!("c{n}"), &stop)));
+    measure("one server, kept", 200, &|_| drop(list(&s, Some(&dir), "c0", &stop)));
+}
+
 /// With no MCP server the list is empty and nothing is asked.
 #[test]
 fn no_server_lists_nothing() {
