@@ -21,7 +21,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -375,7 +375,7 @@ static CALLS: Mutex<Grants<Option<String>, serde_json::Value>> = Mutex::new(Gran
 /// Member `name`'s Claude calls are rows of the `calls` table under this
 /// session: every call's id stays, read by its unique index.
 fn session(name: &str) -> String {
-    format!("move:{name}")
+    crate::store::move_calls(name)
 }
 
 const TOOL: &str = "move_lines";
@@ -441,16 +441,22 @@ fn calls() -> MutexGuard<'static, Grants<Option<String>, serde_json::Value>> {
     CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Claude Code asks collab about Move Lines call `call` (its
-/// `tool_use_id`) with permission request `request_id`; `mode` is the
-/// one its hook saw.
-pub(crate) fn asked(request_id: &str, call: &str, mode: Option<&str>) {
-    calls().ask(request_id, call, mode.map(str::to_owned));
+/// Member `name`'s Claude Code asks collab about Move Lines call `call`
+/// (its `tool_use_id`) with permission request `request_id`; `mode` is
+/// the one its hook saw.
+pub(crate) fn asked(name: &str, request_id: &str, call: &str, mode: Option<&str>) {
+    calls().ask(name, request_id, call, mode.map(str::to_owned));
 }
 
-/// The mode the hook saw for permission request `request_id`.
-pub(crate) fn hook_mode(request_id: &str) -> Option<String> {
-    calls().asked(request_id).cloned().flatten()
+/// The mode the hook saw for member `name`'s permission request
+/// `request_id`.
+pub(crate) fn hook_mode(name: &str, request_id: &str) -> Option<String> {
+    calls().asked(name, request_id).cloned().flatten()
+}
+
+/// Member `name`'s Claude Code withdrew request `request_id`.
+pub(crate) fn unask(name: &str, request_id: &str) {
+    calls().unask(name, request_id);
 }
 
 /// Member `name`'s answer to permission request `request_id`: allowed
@@ -479,7 +485,8 @@ pub(crate) fn revoke(name: &str) {
 pub(crate) fn call_allowed(store: &Session, data: &Path, name: &str, call: &str, input: &serde_json::Value, args: &str) -> Result<String, String> {
     // In memory only, under `calls()`: the call is running from here on, so a
     // `revoke` sets its stop while it waits for the edit lock below.
-    let Some((given, stop)) = calls().begin(name, call) else {
+    let stop = Arc::default();
+    let Some(given) = calls().begin(name, call, Arc::clone(&stop)) else {
         return Err("This call is running already. Read both files before you move again.".into());
     };
     let allowed = given.is_some_and(|given| given == *input);

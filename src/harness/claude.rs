@@ -413,18 +413,29 @@ fn answer(request_id: &str, answer: &Answer) -> Value {
 /// A line of member `name`'s stream-json, read: a permission request for
 /// a person's MCP tool that collab's server lists is pinned for its card
 /// (runtime::forward), with the MCP servers' settings in `mcp`; it
-/// shows as an ask the card refuses if it cannot be pinned.
+/// shows as an ask the card refuses if it cannot be pinned. A Move Lines
+/// request's answer is kept for that one call, which the server checks;
+/// a request withdrawn allows nothing.
 pub(crate) fn member_events(name: &str, mcp: Option<&std::path::Path>, m: Value) -> Vec<AgentEvent> {
+    let request_id = m["request_id"].as_str().unwrap_or_default().to_owned();
+    if m["type"] == "control_cancel_request" {
+        crate::runtime::grant::unask(name, &request_id);
+    }
     let r = &m["request"];
     let (Some("control_request"), Some("can_use_tool"), Some(tool), Some(call)) =
         (m["type"].as_str(), r["subtype"].as_str(), r["tool_name"].as_str(), r["tool_use_id"].as_str())
     else {
         return events(m);
     };
+    // as `events` reads it: a rule's ask of the person is not Move Lines'
+    let rule = r["decision_reason_type"] == "hook" && r["decision_reason"].as_str().is_some_and(|w| w.starts_with(crate::rules::RULE_ASK));
+    if tool == "mcp__collab__move_lines" && !rule {
+        let mode = r["decision_reason"].as_str().and_then(|w| w.strip_prefix(crate::rules::MOVE_ASK));
+        crate::runtime::move_lines::asked(name, &request_id, call, mode);
+    }
     if !crate::runtime::forward::is_forwarded(tool) {
         return events(m);
     }
-    let request_id = m["request_id"].as_str().unwrap_or_default().to_owned();
     let (tool, input) = (tool.to_owned(), r["input"].clone());
     vec![match crate::runtime::forward::asked(name, mcp, &request_id, call, &tool, &input) {
         Ok((server, address, name)) => AgentEvent::McpAsk { request_id, tool, input, server, address, name },
@@ -514,13 +525,6 @@ pub(crate) fn events(m: Value) -> Vec<AgentEvent> {
         }
         Some("control_request") if m["request"]["subtype"] == "can_use_tool" => {
             let r = &m["request"];
-            // its answer is kept for this one call, which the server checks
-            if r["tool_name"] == "mcp__collab__move_lines"
-                && let Some(call) = r["tool_use_id"].as_str()
-            {
-                let mode = r["decision_reason"].as_str().and_then(|w| w.strip_prefix(crate::rules::MOVE_ASK));
-                crate::runtime::move_lines::asked(&s(&m["request_id"]), call, mode);
-            }
             out.push(AgentEvent::Ask {
                 request_id: s(&m["request_id"]),
                 tool: s(&r["tool_name"]),
@@ -704,10 +708,14 @@ mod tests {
         };
         let events = member_events("ann", None, request("mcp__collab__fixture__echo"));
         assert!(matches!(&events[..], [AgentEvent::Ask { request_id, tool, .. }] if request_id == "r1" && tool == "mcp__collab__fixture__echo"));
-        assert_eq!(crate::runtime::forward::refusal("r1").as_deref(), Some("this member has no MCP server settings."));
+        assert_eq!(crate::runtime::forward::refusal("ann", "r1").as_deref(), Some("this member has no MCP server settings."));
+        assert_eq!(crate::runtime::forward::refusal("bob", "r1"), None, "another member's request");
         let events = member_events("ann", None, request("mcp__collab__post"));
         assert!(matches!(&events[..], [AgentEvent::Ask { tool, .. }] if tool == "mcp__collab__post"));
-        assert_eq!(crate::runtime::forward::refusal("r1").as_deref(), Some("this member has no MCP server settings."), "unchanged");
+        assert_eq!(crate::runtime::forward::refusal("ann", "r1").as_deref(), Some("this member has no MCP server settings."), "unchanged");
+        // Claude Code withdrew it: its answer allows nothing
+        member_events("ann", None, json!({"type": "control_cancel_request", "request_id": "r1"}));
+        assert_eq!(crate::runtime::forward::refusal("ann", "r1"), None);
     }
 
     /// What collab wrote to Claude Code before the harness split, byte for

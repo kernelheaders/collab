@@ -35,6 +35,11 @@ pub fn mcp_calls(name: &str) -> String {
     format!("mcp:{name}")
 }
 
+/// The `calls` session of Claude member `name`'s Move Lines calls.
+pub fn move_calls(name: &str) -> String {
+    format!("move:{name}")
+}
+
 impl Session {
     /// What member `name`'s conversation is offered: as kept; due when
     /// none is kept and the member has no conversation to go on with.

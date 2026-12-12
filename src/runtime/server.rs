@@ -22,7 +22,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -344,6 +344,9 @@ struct Conn {
     waits: AtomicU64,
     /// The pending wait's number and JSON-RPC id.
     pending: Mutex<Option<(u64, String)>>,
+    /// The person's MCP calls running (`Conn::forward`): each JSON-RPC
+    /// id and the stop its cancel sets.
+    forwarding: Mutex<Vec<(String, Arc<AtomicBool>)>>,
 }
 
 struct WaitJob {
@@ -417,6 +420,7 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
         seen: AtomicI64::new(seen),
         waits: AtomicU64::new(0),
         pending: Mutex::new(None),
+        forwarding: Mutex::new(Vec::new()),
     });
     let mut b = Bufs::new();
     // one collab runs joins on each start, which `read`'s online line says:
@@ -504,6 +508,7 @@ impl Local {
             seen: AtomicI64::new(seen),
             waits: AtomicU64::new(0),
             pending: Mutex::new(None),
+            forwarding: Mutex::new(Vec::new()),
         };
         Ok(Local { conn, b: Bufs::new() })
     }

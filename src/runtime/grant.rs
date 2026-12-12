@@ -15,7 +15,8 @@
 //! One-call permissions that collab gives a provider's member and its
 //! own server checks: a permission request is asked, its answer allows
 //! one call, the call takes the allowance as it begins. A key is the
-//! provider's call id (Claude Code's `tool_use_id`), any string.
+//! member and the provider's id (Claude Code's `request_id` or
+//! `tool_use_id`), any string: two members' programs can give the same id.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,14 +31,14 @@ const KEPT: usize = 16;
 pub(crate) struct Grants<A, G> {
     /// The last number given: each ask and each revoke takes the next.
     seq: u64,
-    /// Asked: the request id, the call id, its data and its number.
-    asked: Vec<(String, String, A, u64)>,
+    /// Asked: the member, the request id, the call id, its data and its
+    /// number.
+    asked: Vec<(String, String, String, A, u64)>,
     /// Revoked: the member and the number of its last revoke. An ask
     /// from before it is not allowed when its answer comes.
     revoked: Vec<(String, u64)>,
-    /// Allowed: the member, the call id, its data, and its stop, which a
-    /// revoke sets.
-    allowed: Vec<(String, String, G, Arc<AtomicBool>)>,
+    /// Allowed: the member, the call id and its data.
+    allowed: Vec<(String, String, G)>,
     /// Running: the member, the call id and its stop.
     running: Vec<(String, String, Arc<AtomicBool>)>,
 }
@@ -54,17 +55,22 @@ impl<A, G> Grants<A, G> {
         Grants { seq: 0, asked: Vec::new(), revoked: Vec::new(), allowed: Vec::new(), running: Vec::new() }
     }
 
-    /// The provider asks collab about call `call` with request
+    /// Member `name`'s program asks collab about call `call` with request
     /// `request_id`; `data` waits for the answer.
-    pub(crate) fn ask(&mut self, request_id: &str, call: &str, data: A) {
+    pub(crate) fn ask(&mut self, name: &str, request_id: &str, call: &str, data: A) {
         self.seq += 1;
         let seq = self.seq;
-        keep(&mut self.asked, (request_id.to_owned(), call.to_owned(), data, seq));
+        keep(&mut self.asked, (name.to_owned(), request_id.to_owned(), call.to_owned(), data, seq));
     }
 
-    /// The data of request `request_id`, while it waits for its answer.
-    pub(crate) fn asked(&self, request_id: &str) -> Option<&A> {
-        self.asked.iter().find(|(r, ..)| r == request_id).map(|(_, _, data, _)| data)
+    fn at(&self, name: &str, request_id: &str) -> Option<usize> {
+        self.asked.iter().position(|(n, r, ..)| n == name && r == request_id)
+    }
+
+    /// The data of member `name`'s request `request_id`, while it waits
+    /// for its answer.
+    pub(crate) fn asked(&self, name: &str, request_id: &str) -> Option<&A> {
+        self.at(name, request_id).map(|at| &self.asked[at].3)
     }
 
     /// Member `name`'s answer to request `request_id`: `allow` makes the
@@ -72,18 +78,26 @@ impl<A, G> Grants<A, G> {
     /// run once. An ask from before the member's last revoke is not
     /// allowed: its turn was stopped or its mode changed.
     pub(crate) fn answer(&mut self, name: &str, request_id: &str, allow: impl FnOnce(A) -> Option<G>) -> Option<String> {
-        let at = self.asked.iter().position(|(r, ..)| r == request_id)?;
-        let (_, call, data, seq) = self.asked.remove(at);
+        let at = self.at(name, request_id)?;
+        let (_, _, call, data, seq) = self.asked.remove(at);
         let revoked = self.revoked.iter().find(|(n, _)| n == name).map_or(0, |(_, s)| *s);
         let given = allow(data).filter(|_| seq > revoked)?;
-        keep(&mut self.allowed, (name.to_owned(), call.clone(), given, Arc::new(AtomicBool::new(false))));
+        keep(&mut self.allowed, (name.to_owned(), call.clone(), given));
         Some(call)
+    }
+
+    /// Member `name`'s program withdrew request `request_id` before its
+    /// answer: an answer that comes later allows nothing.
+    pub(crate) fn unask(&mut self, name: &str, request_id: &str) {
+        if let Some(at) = self.at(name, request_id) {
+            self.asked.remove(at);
+        }
     }
 
     /// Member `name`'s allowance for `call` ends unused: its answer did not
     /// reach the provider.
     pub(crate) fn withdraw(&mut self, name: &str, call: &str) {
-        self.allowed.retain(|(n, id, ..)| !(n == name && id == call));
+        self.allowed.retain(|(n, id, _)| !(n == name && id == call));
     }
 
     /// Member `name`'s allowances end: a /stop, a mode change, a turn's
@@ -96,31 +110,29 @@ impl<A, G> Grants<A, G> {
             Some((_, s)) => *s = seq,
             None => self.revoked.push((name.to_owned(), seq)),
         }
-        self.allowed.retain(|(n, .., stop)| {
-            if n == name {
-                stop.store(true, Ordering::SeqCst);
-            }
-            n != name
-        });
+        self.allowed.retain(|(n, ..)| n != name);
         for (.., stop) in self.running.iter().filter(|(n, ..)| n == name) {
             stop.store(true, Ordering::SeqCst);
         }
     }
 
-    /// Member `name`'s call `call` begins: its allowance, taken (none if
-    /// there is none), and the stop a revoke sets from here until `end`.
-    /// None if the same call runs already.
-    pub(crate) fn begin(&mut self, name: &str, call: &str) -> Option<(Option<G>, Arc<AtomicBool>)> {
+    /// Every running call gets its stop: collab closes.
+    pub(crate) fn stop_all(&self) {
+        for (.., stop) in &self.running {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Member `name`'s call `call` begins with `stop`, which a revoke sets
+    /// from here until `end`: its allowance, taken (none if there is
+    /// none). None if the same call runs already.
+    pub(crate) fn begin(&mut self, name: &str, call: &str, stop: Arc<AtomicBool>) -> Option<Option<G>> {
         if self.running.iter().any(|(n, id, _)| n == name && id == call) {
             return None;
         }
-        let allowed = self.allowed.iter().position(|(n, id, ..)| n == name && id == call).map(|at| self.allowed.remove(at));
-        let (given, stop) = match allowed {
-            Some((.., given, stop)) => (Some(given), stop),
-            None => (None, Arc::default()),
-        };
-        self.running.push((name.to_owned(), call.to_owned(), stop.clone()));
-        Some((given, stop))
+        let given = self.allowed.iter().position(|(n, id, _)| n == name && id == call).map(|at| self.allowed.remove(at).2);
+        self.running.push((name.to_owned(), call.to_owned(), stop));
+        Some(given)
     }
 
     /// Member `name`'s call `call` ended.
@@ -134,4 +146,11 @@ impl<A, G> Grants<A, G> {
 pub(crate) fn revoke(name: &str) {
     crate::runtime::move_lines::revoke(name);
     crate::runtime::forward::revoke(name);
+}
+
+/// Member `name`'s program withdrew request `request_id`: see
+/// `Grants::unask`.
+pub(crate) fn unask(name: &str, request_id: &str) {
+    crate::runtime::move_lines::unask(name, request_id);
+    crate::runtime::forward::unask(name, request_id);
 }

@@ -46,7 +46,7 @@ impl Conn {
         let _ = w.write_all(buf);
     }
 
-    pub(super) fn handle(&self, line: &[u8], jobs: &mpsc::Sender<WaitJob>, b: &mut Bufs) {
+    pub(super) fn handle(self: &Arc<Self>, line: &[u8], jobs: &mpsc::Sender<WaitJob>, b: &mut Bufs) {
         let msg: mcp::Message = match serde_json::from_slice(line) {
             Ok(m) => m,
             Err(e) => {
@@ -85,6 +85,12 @@ impl Conn {
                     {
                         self.hub.cancel_wait(self.slot, *nr);
                     }
+                    drop(pending);
+                    // a person's MCP call: stopped, and not answered
+                    let mut running = self.forwarding();
+                    if let Some(at) = running.iter().position(|(id, _)| id == c.request_id.get()) {
+                        running.remove(at).1.store(true, Ordering::SeqCst);
+                    }
                 }
             }
             _ if method.starts_with("notifications/") => {}
@@ -92,7 +98,7 @@ impl Conn {
         }
     }
 
-    fn call(&self, id: Option<&RawValue>, params: Option<&RawValue>, jobs: &mpsc::Sender<WaitJob>, b: &mut Bufs) {
+    fn call(self: &Arc<Self>, id: Option<&RawValue>, params: Option<&RawValue>, jobs: &mpsc::Sender<WaitJob>, b: &mut Bufs) {
         let id_str = id.map_or("null", RawValue::get);
         let call: Call = match args(params) {
             Ok(c) => c,
@@ -104,6 +110,11 @@ impl Conn {
             }
         };
         b.text.clear();
+        // a person's MCP tool, as collab's server lists it to a Claude Code
+        // member (none of collab's own tool names has `__`)
+        if self.managed && !self.codex && call.name.contains("__") {
+            return self.forward(id_str, call, b);
+        }
         let ok = match self.tool(call, id_str, Some(jobs), None, b) {
             Ok(Some(ok)) => ok,
             Ok(None) => return, // `wait` answers from its own thread
@@ -117,6 +128,54 @@ impl Conn {
             b.text.insert_str(0, RESTART_WAITS);
         }
         mcp::tool_text(&mut b.out, id_str, &b.text, !ok);
+    }
+
+    fn forwarding(&self) -> MutexGuard<'_, Vec<(String, Arc<AtomicBool>)>> {
+        self.forwarding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Call `id` of a person's MCP tool: sent by collab once, as the
+    /// person allowed it (rules::hook asks collab of each). It runs on its
+    /// own thread, so this connection reads on: a `notifications/cancelled`
+    /// of it stops it, and its answer is then not written.
+    fn forward(self: &Arc<Self>, id: &str, call: Call, b: &mut Bufs) {
+        let input: serde_json::Value = match args(call.arguments) {
+            Ok(input) => input,
+            Err(e) => {
+                let _ = write!(b.text, "bad arguments for {}: {e}", call.name);
+                return mcp::tool_text(&mut b.out, id, &b.text, true);
+            }
+        };
+        let full = format!("{}{}", crate::mcp_tools::COLLAB, call.name);
+        let tool_use = call.meta.and_then(|m| m.tool_use_id).unwrap_or_default().to_owned();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.forwarding().push((id.to_owned(), stop.clone()));
+        let (conn, key, own) = (self.clone(), id.to_owned(), stop.clone());
+        let spawned = thread::Builder::new().name("mcp call".into()).spawn(move || {
+            let (mut text, is_error) = match conn.hub.admit() {
+                Some(_work) => {
+                    crate::runtime::forward::call(&conn.session, conn.mcp.as_deref(), &conn.name, &tool_use, &full, &input, own.clone(), conn.hub.stop_flag())
+                }
+                None => ("Collab is closing.".into(), true),
+            };
+            {
+                let mut running = conn.forwarding();
+                // gone: cancelled, so the member's program wants no answer
+                let Some(at) = running.iter().position(|(_, s)| Arc::ptr_eq(s, &own)) else { return };
+                running.remove(at);
+            }
+            if conn.hub.restarting() {
+                text.insert_str(0, RESTART_WAITS);
+            }
+            let mut out = Vec::new();
+            mcp::tool_text(&mut out, &key, &text, is_error);
+            conn.write(&out);
+        });
+        if let Err(e) = spawned {
+            self.forwarding().retain(|(_, s)| !Arc::ptr_eq(s, &stop));
+            let _ = write!(b.text, "{} not run: collab cannot start it: {e}", call.name);
+            mcp::tool_text(&mut b.out, id, &b.text, true);
+        }
     }
 
     /// Runs one tool, its answer in `b.text`. Ok(Some(false)) is a refusal
@@ -887,17 +946,6 @@ impl Conn {
                     }
                 }
                 Ok(Some(true))
-            }
-            // a person's MCP tool, as collab's server lists it to a Claude
-            // Code member: sent by collab once, as the person allowed it
-            // (rules::hook asks collab of each)
-            forwarded if self.managed && !self.codex && forwarded.contains("__") => {
-                let input: serde_json::Value = args(call.arguments).map_err(bad)?;
-                let full = format!("{}{forwarded}", crate::mcp_tools::COLLAB);
-                let id = call.meta.and_then(|m| m.tool_use_id).unwrap_or_default();
-                let (text, is_error) = crate::runtime::forward::call(&self.session, self.mcp.as_deref(), &self.name, id, &full, &input);
-                b.text.push_str(&text);
-                Ok(Some(!is_error))
             }
             "query" => {
                 let a: QueryArgs = args(call.arguments).map_err(bad)?;

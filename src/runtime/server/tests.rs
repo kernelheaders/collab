@@ -98,7 +98,7 @@ fn a_claude_member_s_move_lines_runs_only_as_collab_allowed_that_call() {
     std::fs::write(tree.join("a.rs"), "one\ntwo\ntwo\n").unwrap();
     std::fs::write(tree.join("b.rs"), "zero\n").unwrap();
     let allow = |request: &str, call: &str, input: &serde_json::Value| {
-        crate::runtime::move_lines::asked(request, call, Some("auto"));
+        crate::runtime::move_lines::asked("carl", request, call, Some("auto"));
         crate::runtime::move_lines::answered("carl", request, Some(input));
     };
     let connect = |hello: &str| {
@@ -188,6 +188,62 @@ fn a_claude_member_s_move_lines_runs_only_as_collab_allowed_that_call() {
     let (text, err, _) = call(&mut carl, serde_json::json!({"claudecode/toolUseId": "toolu_s5"}));
     assert!(err && text.contains("its effect is not known"), "{text}");
     moved(&tree);
+}
+
+/// A Claude member's call of a person's MCP tool runs on its own thread:
+/// while one waits on the server, the connection reads on, another call
+/// is answered, and a cancel stops the first, with no answer written.
+#[test]
+fn a_claude_member_s_mcp_call_is_cancelled_alone_while_another_runs() {
+    use crate::mcp::fake::{echo, recorded, serve};
+    const FULL: &str = "mcp__collab__fixture__fixture_echo";
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned(), dir.path().join("s.sock"));
+    let mcp = dir.path().join("mcp");
+    let reply = recorded("call_json");
+    let (url, log) = serve(move |req| if req.json()["params"]["arguments"]["text"] == "slow" { None } else { reply(req) });
+    crate::mcp_config::save(&mcp, "fixture", &url, Some("fake-forward-token-1401"), &[echo()]).unwrap();
+    let calls = || log.lock().unwrap().iter().filter(|r| r.json()["method"] == "tools/call").count();
+    let (hub, _server) = start(&paths).unwrap();
+    hub.set_mcp(mcp.clone());
+    let mut w = ipc::connect(&paths.sock).unwrap();
+    ipc::read_timeout(&w, Some(Duration::from_secs(10))).unwrap();
+    let mut r = BufReader::new(ipc::clone(&w).unwrap());
+    writeln!(w, "collab-hello carl managed").unwrap();
+    let mut read = || {
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()
+    };
+    writeln!(w, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}"#).unwrap();
+    let list = read();
+    assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "fixture__fixture_echo"), "{list}");
+    let send = |w: &mut Stream, id: u64, call: &str, text: &str| {
+        let args = serde_json::json!({"text": text});
+        crate::runtime::forward::asked("carl", Some(&mcp), &format!("rq_{call}"), call, FULL, &args).unwrap();
+        crate::runtime::forward::answered("carl", &format!("rq_{call}"), Some(&args)).unwrap();
+        let msg = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "fixture__fixture_echo", "arguments": args, "_meta": {"claudecode/toolUseId": call}}});
+        writeln!(w, "{msg}").unwrap();
+    };
+    send(&mut w, 2, "toolu_slow", "slow");
+    while calls() == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    send(&mut w, 3, "toolu_fast", "hello");
+    let fast = read();
+    assert!(fast["id"] == 3 && fast["result"]["isError"] != true && fast["result"]["content"][0]["text"].as_str().unwrap().ends_with("hello"), "{fast}");
+    writeln!(w, r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":2}}}}"#).unwrap();
+    let session = crate::store::mcp_calls("carl");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !matches!(hub.write(|s| s.call_of(&session, "toolu_slow")).unwrap(), Some(crate::store::Call::Done { is_error: true, .. })) {
+        assert!(std::time::Instant::now() < deadline, "the cancelled call still runs");
+        thread::sleep(Duration::from_millis(5));
+    }
+    // the next line is the ping's: the cancelled call got no answer
+    writeln!(w, r#"{{"jsonrpc":"2.0","id":4,"method":"ping"}}"#).unwrap();
+    assert_eq!(read()["id"], 4);
+    assert_eq!(calls(), 2);
 }
 
 #[cfg(unix)]

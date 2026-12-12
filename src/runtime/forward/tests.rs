@@ -37,6 +37,12 @@ fn fixture(dir: &Path) -> Log {
     log
 }
 
+/// Member `name`'s call `call_id` of the fixture's echo with `args`, as
+/// the member's program sends it; collab not closing.
+fn send(s: &Session, dir: &Path, name: &str, call_id: &str, args: &Value) -> (String, bool) {
+    call(s, Some(dir), name, call_id, FULL, args, Arc::default(), &AtomicBool::new(false))
+}
+
 /// Member `name`'s card for call `call` with `args`, answered: allowed
 /// as shown, or refused.
 fn card(name: &str, dir: &Path, request: &str, call: &str, args: &Value, allow: bool) {
@@ -140,12 +146,12 @@ fn one_allowance_sends_at_most_one_request() {
     card("ann", &dir, "r1", "toolu_1", &args, true);
     asked("ann", Some(&dir), "r2", "toolu_2", FULL, &args).unwrap();
 
-    let (text, is_error) = call(&s, Some(&dir), "ann", "toolu_1", FULL, &args);
+    let (text, is_error) = send(&s, &dir, "ann", "toolu_1", &args);
     assert_eq!((text.as_str(), is_error), (format!("{}hello", mcp_tools::OUTPUT_HEAD).as_str(), false));
-    let (text, is_error) = call(&s, Some(&dir), "ann", "toolu_2", FULL, &args);
+    let (text, is_error) = send(&s, &dir, "ann", "toolu_2", &args);
     assert_eq!((text.as_str(), is_error), (format!("{FULL} not run: the person did not allow this call.").as_str(), true));
     assert_eq!(requests(&log, "tools/call"), 1);
-    assert_eq!(call(&s, Some(&dir), "ann", "toolu_1", FULL, &args).0, format!("{}hello", mcp_tools::OUTPUT_HEAD));
+    assert_eq!(send(&s, &dir, "ann", "toolu_1", &args).0, format!("{}hello", mcp_tools::OUTPUT_HEAD));
     assert_eq!(requests(&log, "tools/call"), 1);
     let sent = log.lock().unwrap().iter().find(|r| r.json()["method"] == "tools/call").unwrap().clone();
     assert_eq!(sent.header("authorization"), Some(format!("Bearer {TOKEN}").as_str()));
@@ -163,7 +169,7 @@ fn a_call_the_person_did_not_allow_as_it_comes_sends_nothing() {
     let s = store();
     list(&s, Some(&dir), "ann", &AtomicBool::new(false));
     let args = json!({"text": "hello"});
-    let not = |call_id: &str, args: &Value| call(&s, Some(&dir), "ann", call_id, FULL, args);
+    let not = |call_id: &str, args: &Value| send(&s, &dir, "ann", call_id, args);
 
     card("ann", &dir, "r1", "toolu_1", &args, false);
     assert_eq!(not("toolu_1", &args).0, format!("{FULL} not run: the person did not allow this call."));
@@ -198,7 +204,7 @@ fn a_call_that_cannot_be_pinned_is_refused_with_why() {
     let s = store();
     let args = json!({});
     assert_eq!(asked("ann", Some(&dir), "r1", "toolu_1", FULL, &args).unwrap_err(), "this conversation does not offer it");
-    assert_eq!(refusal("r1").as_deref(), Some("this conversation does not offer it."));
+    assert_eq!(refusal("ann", "r1").as_deref(), Some("this conversation does not offer it."));
     list(&s, Some(&dir), "ann", &AtomicBool::new(false));
     mcp_config::remove(&dir, "fixture").unwrap();
     let why = asked("ann", Some(&dir), "r2", "toolu_2", FULL, &args).unwrap_err();
@@ -220,7 +226,7 @@ fn a_stop_while_the_call_runs_ends_it() {
     let args = json!({"text": "hello"});
     card("ann", &dir, "r1", "toolu_1", &args, true);
     std::thread::scope(|scope| {
-        let running = scope.spawn(|| call(&s, Some(&dir), "ann", "toolu_1", FULL, &args));
+        let running = scope.spawn(|| send(&s, &dir, "ann", "toolu_1", &args));
         while requests(&log, "tools/call") == 0 {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -231,23 +237,135 @@ fn a_stop_while_the_call_runs_ends_it() {
     assert_eq!(requests(&log, "tools/call"), 1);
 }
 
+/// The store kept in `at`, opened: as collab opens it as it starts.
+fn store_in(at: &Path) -> Session {
+    let db = stoolap::Database::open(&format!("file://{}", at.join("db").display())).unwrap();
+    crate::store::init_schema(&db).unwrap();
+    Session::new(db).unwrap()
+}
+
 /// collab stops after the server got the call and before its result was
-/// kept: after the restart the call is not sent again. The member is told
-/// once that its result is not known, and the same call again says so.
+/// kept: a child collab sends the call and is killed while the server
+/// holds it. After the restart, with the store opened again, the call is
+/// not sent again. Its member, and no other, is told once that its result
+/// is not known, and the same call again says so.
 #[test]
 fn a_call_cut_by_a_restart_is_not_sent_again() {
+    const CHILD: &str = "COLLAB_TEST_FORWARD_CUT";
+    let args = json!({"text": "hello"});
+    if let Some(at) = std::env::var_os(CHILD) {
+        // the collab that stops: it waits on the answer until it is killed
+        let at = std::path::PathBuf::from(at);
+        let (s, dir) = (store_in(&at), at.join("mcp"));
+        list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+        card("ann", &dir, "r1", "toolu_1", &args, true);
+        let out = send(&s, &dir, "ann", "toolu_1", &args);
+        panic!("the server holds the call, yet it ended: {out:?}");
+    }
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (url, log) = serve(|req| if req.json()["method"] == "tools/call" { None } else { recorded("call_json")(req) });
+    mcp_config::save(&dir, "fixture", &url, Some(TOKEN), &[echo()]).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "runtime::forward::tests::a_call_cut_by_a_restart_is_not_sent_again"])
+        .env(CHILD, disk.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while requests(&log, "tools/call") == 0 {
+        assert!(child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline, "the child collab sent no call");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let s = store_in(disk.path());
+    assert!(unknown_take(&s, "bob").unwrap().is_empty(), "another member is told nothing");
+    assert_eq!(unknown_take(&s, "ann").unwrap(), [FULL]);
+    assert!(unknown_take(&s, "ann").unwrap().is_empty(), "told once");
+    // the conversation goes on with its kept offer
+    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    card("ann", &dir, "r1", "toolu_1", &args, true);
+    assert_eq!(send(&s, &dir, "ann", "toolu_1", &args), (unknown(FULL), true));
+    assert_eq!(requests(&log, "tools/call"), 1);
+}
+
+/// Two members' programs give the same request and call ids for the same
+/// arguments: each answer allows only its own member's call, in either
+/// order.
+#[test]
+fn a_member_s_answer_allows_only_its_own_call() {
     let disk = tempfile::tempdir().unwrap();
     let dir = disk.path().join("mcp");
     let log = fixture(&dir);
     let s = store();
-    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
-    // as the server got the call: kept started, never done
-    s.call_started(&mcp_calls("ann"), "toolu_1", FULL).unwrap();
-
-    assert_eq!(unknown_take(&s, "ann").unwrap(), [FULL]);
-    assert!(unknown_take(&s, "ann").unwrap().is_empty(), "told once");
     let args = json!({"text": "hello"});
+    for (yes, no) in [("ann", "bob"), ("bob", "ann")] {
+        let (request, call_id) = (format!("r-{yes}"), format!("toolu-{yes}"));
+        for name in [yes, no] {
+            list(&s, Some(&dir), name, &AtomicBool::new(false));
+            asked(name, Some(&dir), &request, &call_id, FULL, &args).unwrap();
+        }
+        // answered in the order they did not ask
+        assert_eq!(answered(no, &request, None), None);
+        assert_eq!(answered(yes, &request, Some(&args)).as_deref(), Some(call_id.as_str()));
+        assert_eq!(send(&s, &dir, no, &call_id, &args).0, format!("{FULL} not run: the person did not allow this call."));
+        assert_eq!(send(&s, &dir, yes, &call_id, &args).0, format!("{}hello", mcp_tools::OUTPUT_HEAD));
+    }
+    assert_eq!(requests(&log, "tools/call"), 2);
+    // a request withdrawn before its answer allows nothing
+    asked("ann", Some(&dir), "r-w", "toolu-w", FULL, &args).unwrap();
+    unask("ann", "r-w");
+    assert_eq!(answered("ann", "r-w", Some(&args)), None);
+}
+
+/// A member renamed keeps its calls: the same call again gets its kept
+/// result under the new name and, the rename undone, under the old one.
+#[test]
+fn a_renamed_member_s_call_is_not_sent_again() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let log = fixture(&dir);
+    let s = store();
+    let args = json!({"text": "hello"});
+    let done = format!("{}hello", mcp_tools::OUTPUT_HEAD);
+    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    s.save_session("ann", "session-1", None).unwrap();
     card("ann", &dir, "r1", "toolu_1", &args, true);
-    assert_eq!(call(&s, Some(&dir), "ann", "toolu_1", FULL, &args), (unknown(FULL), true));
-    assert_eq!(requests(&log, "tools/call"), 0);
+    assert_eq!(send(&s, &dir, "ann", "toolu_1", &args).0, done);
+    s.rename_member("ann", "cleo", false).unwrap();
+    list(&s, Some(&dir), "cleo", &AtomicBool::new(false));
+    card("cleo", &dir, "r2", "toolu_1", &args, true);
+    assert_eq!(send(&s, &dir, "cleo", "toolu_1", &args).0, done);
+    s.rename_member("cleo", "ann", true).unwrap();
+    card("ann", &dir, "r3", "toolu_1", &args, true);
+    assert_eq!(send(&s, &dir, "ann", "toolu_1", &args).0, done);
+    assert_eq!(requests(&log, "tools/call"), 1);
+}
+
+/// A /stop while the servers are asked for a new conversation's tools
+/// ends the asking: none are listed, and none kept.
+#[test]
+fn a_stop_while_the_tools_are_asked_ends_it() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (url, log) = serve(|req| if req.json()["method"] == "tools/list" { None } else { recorded("call_json")(req) });
+    mcp_config::save(&dir, "fixture", &url, Some(TOKEN), &[echo()]).unwrap();
+    let s = store();
+    let listed = std::thread::scope(|scope| {
+        let listing = scope.spawn(|| list(&s, Some(&dir), "ann", &AtomicBool::new(false)));
+        while requests(&log, "tools/list") == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        revoke("ann");
+        listing.join().unwrap()
+    });
+    assert!(listed.is_empty());
+    assert!(matches!(s.mcp_offered("ann").unwrap(), Offered::Due), "nothing kept");
+    // collab closing ends it as well, also one that begins after
+    stop_all();
+    let closing = AtomicBool::new(true);
+    assert!(list(&s, Some(&dir), "ann", &closing).is_empty());
 }

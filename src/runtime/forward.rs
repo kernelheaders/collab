@@ -19,7 +19,7 @@
 //! and token never reach the member's program.
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
@@ -57,16 +57,25 @@ fn grants() -> MutexGuard<'static, Grants<Ask, Arc<Asked>>> {
     GRANTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The stops of the lists being asked of the servers, by member: a
+/// revoke or collab's close sets them.
+static LISTING: Mutex<Vec<(String, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
 fn offers() -> MutexGuard<'static, Vec<(String, Arc<Vec<Tool>>)>> {
     OFFERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn listing() -> MutexGuard<'static, Vec<(String, Arc<AtomicBool>)>> {
+    LISTING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The tools member `name`'s server lists, each as `tools/list` gives
 /// it: named `<server>__<tool>`. A new conversation's are asked of the
 /// servers in `dir` once and kept; a conversation that goes on gets
 /// those kept; one from before collab kept offers gets none. With no
-/// `dir` nothing is asked. `stop` ends the servers' answers.
-pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, stop: &AtomicBool) -> Vec<Value> {
+/// `dir` nothing is asked. The member's revoke, `closing` set or
+/// `stop_all` end the servers' answers.
+pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &AtomicBool) -> Vec<Value> {
     let tools: Vec<Tool> = match store.mcp_offered(name) {
         Ok(Offered::Kept { tools, .. }) => serde_json::from_str(&tools).unwrap_or_else(|e| {
             crate::log!("collab: @{name}'s kept MCP tools do not read: {e}");
@@ -74,10 +83,23 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, stop: &Atomi
         }),
         Ok(Offered::Due) => match dir {
             Some(dir) => {
-                let offer = mcp_tools::offer(dir, COLLAB, stop);
-                let tools: Vec<Tool> = offer.tools.into_iter().map(|(full, tool)| Tool { name: full, ..tool }).collect();
+                let stop = Arc::new(AtomicBool::new(false));
+                listing().push((name.to_owned(), stop.clone()));
+                // after the push: a close from here on sets it in stop_all
+                if closing.load(Ordering::SeqCst) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                let offer = mcp_tools::offer(dir, COLLAB, &stop);
+                listing().retain(|(_, s)| !Arc::ptr_eq(s, &stop));
+                // a stopped list offers none and is not kept: what the
+                // servers answered before the stop is not all they have
+                let stopped = stop.load(Ordering::SeqCst);
+                let tools: Vec<Tool> = match stopped {
+                    true => Vec::new(),
+                    false => offer.tools.into_iter().map(|(full, tool)| Tool { name: full, ..tool }).collect(),
+                };
                 // nothing to keep: a resume then gets none, as it began
-                if !tools.is_empty() || !offer.notes.is_empty() {
+                if !stopped && (!tools.is_empty() || !offer.notes.is_empty()) {
                     // a Vec of Tool always writes as JSON
                     let json = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
                     if let Err(e) = store.mcp_offer_set(name, &json, &offer.notes.join("\n")) {
@@ -120,14 +142,14 @@ pub(crate) fn asked(name: &str, dir: Option<&Path>, request_id: &str, call: &str
         let (server, address, tool) = a.pinned.target();
         (server.to_owned(), address.to_owned(), tool.to_owned())
     });
-    grants().ask(request_id, call, ask);
+    grants().ask(name, request_id, call, ask);
     target
 }
 
-/// Why request `request_id` is refused without a card: its call could not
-/// be pinned.
-pub(crate) fn refusal(request_id: &str) -> Option<String> {
-    match grants().asked(request_id)? {
+/// Why member `name`'s request `request_id` is refused without a card:
+/// its call could not be pinned.
+pub(crate) fn refusal(name: &str, request_id: &str) -> Option<String> {
+    match grants().asked(name, request_id)? {
         Err(why) => Some(format!("{why}.")),
         Ok(_) => None,
     }
@@ -145,9 +167,26 @@ pub(crate) fn withdraw(name: &str, call: &str) {
     grants().withdraw(name, call);
 }
 
-/// Member `name`'s allowances end; a call running stops.
+/// Member `name`'s program withdrew request `request_id`.
+pub(crate) fn unask(name: &str, request_id: &str) {
+    grants().unask(name, request_id);
+}
+
+/// Member `name`'s allowances end; a call running and a list being asked
+/// of the servers stop.
 pub(crate) fn revoke(name: &str) {
     grants().revoke(name);
+    for (_, stop) in listing().iter().filter(|(n, _)| n == name) {
+        stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// collab closes: every call running and every list being asked stop.
+pub(crate) fn stop_all() {
+    grants().stop_all();
+    for (_, stop) in listing().iter() {
+        stop.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The output of call `full` that was running when collab stopped.
@@ -162,11 +201,27 @@ pub(crate) fn unknown(full: &str) -> String {
 /// program sends it to collab's server: sent once if the person allowed
 /// that call with those arguments. The same call again, also after a
 /// restart, gets the result it got, or the word that its result is not
-/// known. Its output, and whether it is an error.
-pub(crate) fn call(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, args: &Value) -> (String, bool) {
-    let Some((given, stop)) = grants().begin(name, call) else {
+/// known. Its output, and whether it is an error. `stop` ends it: the
+/// caller's cancel sets it, and so do the member's revoke, `closing` and
+/// `stop_all`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call(
+    store: &Session,
+    dir: Option<&Path>,
+    name: &str,
+    call: &str,
+    full: &str,
+    args: &Value,
+    stop: Arc<AtomicBool>,
+    closing: &AtomicBool,
+) -> (String, bool) {
+    let Some(given) = grants().begin(name, call, stop.clone()) else {
         return (format!("{full} not run: this call is running already."), true);
     };
+    // after begin: a close from here on sets it in stop_all
+    if closing.load(Ordering::SeqCst) {
+        stop.store(true, Ordering::SeqCst);
+    }
     let out = run(store, dir, name, call, full, args, given, &stop);
     grants().end(name, call);
     out

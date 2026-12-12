@@ -416,7 +416,7 @@ fn files(tree: &Path) -> (String, String) {
 /// its refusal.
 fn allowed_run(store: &Session, data: &Path, name: &str, call: &str, args: &Value) -> Result<String, String> {
     let request = format!("rq_{name}_{call}");
-    asked(&request, call, Some("auto"));
+    asked(name, &request, call, Some("auto"));
     answered(name, &request, Some(args));
     call_allowed(store, data, name, call, args, &args.to_string())
 }
@@ -548,7 +548,7 @@ fn a_stop_while_a_call_waits_to_edit_moves_nothing_and_is_kept() {
     let (tree, args) = twice(data, "lea");
     let (db, store) = store(data);
     let watch = Session::new(db).unwrap();
-    asked("rq_wait", "toolu_wait", Some("auto"));
+    asked("lea", "rq_wait", "toolu_wait", Some("auto"));
     answered("lea", "rq_wait", Some(&args));
     // another edit holds the lock
     let editing = lock(&AtomicBool::new(false)).unwrap();
@@ -581,7 +581,7 @@ fn a_reply_not_kept_says_so_and_the_call_never_moves_again() {
     let (tree, args) = twice(data, "mia");
     let (db, store) = store(data);
     let watch = Session::new(db).unwrap();
-    asked("rq_reply", "toolu_reply", Some("auto"));
+    asked("mia", "rq_reply", "toolu_reply", Some("auto"));
     answered("mia", "rq_reply", Some(&args));
     let editing = lock(&AtomicBool::new(false)).unwrap();
     let said = std::thread::scope(|s| {

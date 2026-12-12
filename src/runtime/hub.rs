@@ -811,6 +811,8 @@ impl Hub {
             state.closed = true;
             self.stop();
         }
+        // a person's MCP call or list a member's server waits on ends
+        crate::runtime::forward::stop_all();
         self.drained.notify_all();
         self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Synchronize with the waiter checking its predicate before it sleeps.

@@ -3205,7 +3205,8 @@ fn a_claude_member_s_move_lines_call_is_allowed_once_as_its_mode_says() {
             "subtype": "can_use_tool", "tool_name": "mcp__collab__move_lines", "mcp_server": {"name": "collab", "source": "dynamic"},
             "display_name": "Move Lines", "input": input, "decision_reason": format!("{}{hook}", crate::rules::MOVE_ASK),
             "decision_reason_type": "hook", "decision_reason_hook_event": "PreToolUse", "tool_use_id": call}});
-        for e in crate::harness::claude::events(m) {
+        let name = app.agents[0].name.clone();
+        for e in crate::harness::claude::member_events(&name, None, m) {
             app.agent_event(0, e);
         }
     };
@@ -3399,8 +3400,8 @@ fn a_move_lines_call_shows_in_the_stream_with_its_paths_and_range_not_its_guards
     let line = "Move 7 lines: src/a.rs:3–9 to src/b.rs";
     let call = app.entries.iter().find(|e| matches!(e.kind, Kind::Tool(_))).expect("a Move Lines call is no quiet collab call");
     assert_eq!((call.text.as_str(), call.detail.as_str()), (line, ""));
-    // the hook saw default too (claude::events keeps it so)
-    crate::runtime::move_lines::asked("m1", "toolu_card_1", Some("default"));
+    // the hook saw default too (claude::member_events keeps it so)
+    crate::runtime::move_lines::asked(&app.agents[0].name, "m1", "toolu_card_1", Some("default"));
     app.agent_event(0, AgentEvent::Ask { request_id: "m1".into(), tool: "mcp__collab__move_lines".into(), input, suggestions: Value::Null });
     let ask = &app.entries[*app.asks.front().unwrap()];
     assert_eq!((ask.text.as_str(), ask.detail.as_str()), (line, line));

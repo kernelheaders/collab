@@ -30,7 +30,7 @@ use serde_json::value::RawValue;
 use stoolap::{Database, Result, Row, Rows, Statement, Value};
 
 mod mcp_offers;
-pub use mcp_offers::{Offered, mcp_calls};
+pub use mcp_offers::{Offered, mcp_calls, move_calls};
 mod openai;
 pub(crate) mod openai_migration;
 #[cfg(test)]
@@ -1005,7 +1005,14 @@ impl Session {
             },
         ]
         .iter()
-        .try_for_each(|sql| db.execute(sql, (old, new)).map(drop));
+        .try_for_each(|sql| db.execute(sql, (old, new)).map(drop))
+        // its calls of the person's MCP tools and of Move Lines: a call
+        // that ran is not run again after the rename
+        .and_then(|()| {
+            [mcp_calls, move_calls]
+                .iter()
+                .try_for_each(|session| db.execute("UPDATE calls SET session = $2 WHERE session = $1", (session(old), session(new))).map(drop))
+        });
         match moved {
             Ok(()) => db.execute("COMMIT", ()).map(drop),
             Err(e) => {

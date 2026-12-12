@@ -561,7 +561,7 @@ impl App {
             // a person's MCP tool that collab's server lists, whose call
             // could not be pinned for its card: refused with why
             AgentEvent::Ask { request_id, tool, .. } if crate::runtime::forward::is_forwarded(&tool) && self.agents[i].harness == harness::Kind::Claude => {
-                let why = crate::runtime::forward::refusal(&request_id).unwrap_or_else(|| "collab could not pin this call.".into());
+                let why = crate::runtime::forward::refusal(&name, &request_id).unwrap_or_else(|| "collab could not pin this call.".into());
                 if let Err(e) = self.agents[i].refuse(&request_id, &format!("{tool} refused: {why}")) {
                     self.error(format!("could not answer @{name}: {e}"));
                 }
