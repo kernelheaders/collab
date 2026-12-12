@@ -55,7 +55,8 @@ fn pin_cost() {
     let home = tempfile::tempdir().unwrap();
     let (http, local) = (home.path().join("http"), home.path().join("local"));
     mcp_config::save(&http, "docs", "https://[::1]:8443/v1", None, &[echo()]).unwrap();
-    mcp_config::save_stdio(&local, "local", "/bin/true", &["a b".into()], &[], &[echo()]).unwrap();
+    let program = std::env::current_exe().unwrap().into_os_string().into_string().unwrap();
+    mcp_config::save_stdio(&local, "local", &program, &["a b".into()], &[], &[echo()]).unwrap();
     let e = echo();
     for (label, dir, full) in [("http", &http, "mcp__docs__fixture_echo"), ("local", &local, "mcp__local__fixture_echo")] {
         let rounds = 2000;
@@ -330,9 +331,13 @@ fn a_pinned_card_line_is_of_the_record_the_call_is_checked_against() {
     assert_eq!(check(&dir, &pinned).err().unwrap(), "MCP server docs was replaced");
 
     let local = disk.path().join("local");
-    mcp_config::save_stdio(&local, "local", "/bin/true", &["a b".into()], &[], &[echo()]).unwrap();
+    // an absolute program path on each platform
+    let program = std::env::current_exe().unwrap().into_os_string().into_string().unwrap();
+    let args = ["a b".to_owned()];
+    mcp_config::save_stdio(&local, "local", &program, &args, &[], &[echo()]).unwrap();
     let pinned = pin(&local, "ann", OPENAI, "mcp__local__fixture_echo", &e.description, &e.input_schema, &json!({})).unwrap();
-    assert_eq!(pinned.target().1, r#"Send to MCP server local, command "/bin/true" "a b", tool fixture_echo"#);
+    let command = crate::mcp::stdio::shown(&program, &args);
+    assert_eq!(pinned.target().1, format!("Send to MCP server local, command {command}, tool fixture_echo"));
 }
 
 /// The person removes the server while it lists its tools after the
