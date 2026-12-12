@@ -117,6 +117,7 @@ pub(super) fn send_on(
     let waits: &[Duration] = if retry { &BUSY } else { &[] };
     let (mut renewed, mut busy) = (!retry, waits.iter());
     let (mut api_token, mut api_retries, mut api_waited) = (None, 0, Duration::ZERO);
+    let mut retry_stream = false;
     // sent again after a silent stream; and whether the screen says so now
     let (mut idled, mut resending) = (false, false);
     loop {
@@ -139,7 +140,7 @@ pub(super) fn send_on(
             tried.code = Some(super::super::USAGE_LIMIT.to_owned());
             return Err(Error::Status(429, responses::meaning(super::super::USAGE_LIMIT, None).unwrap_or_default()));
         }
-        if api_token.take().is_some()
+        if (api_token.take().is_some() || std::mem::take(&mut retry_stream))
             && let Some(f) = tried.api_failures.last_mut()
         {
             f.retried = true;
@@ -158,8 +159,16 @@ pub(super) fn send_on(
             on(Event::Resending(true));
         }
         let mut heard = false;
+        let mut staged = false;
+        let mut remote_tool = false;
         let got = responses::stream(route, url, headers, body, stop, idle(), |e| match e {
-            Event::Status(s) => tried.status = Some(s),
+            Event::Status(s) => {
+                tried.status = Some(s);
+                if route == Route::Plan && s == 200 {
+                    staged = true;
+                    on(Event::ApiAttempt(ApiAttempt::Begin));
+                }
+            }
             Event::Code(c) => tried.code = Some(c.to_owned()),
             Event::Limits(l) => tried.limits = l,
             Event::ApiLimits(l) => {
@@ -169,9 +178,13 @@ pub(super) fn send_on(
             Event::ApiFailure(mut f) => {
                 // a refusal may quote the key or the request
                 f.drop_echoes(&token, body);
+                if route == Route::Plan {
+                    tried.code = f.code.clone();
+                }
                 f.try_no = tried.tries;
                 tried.api_failures.push(*f);
             }
+            Event::RemoteTool => remote_tool = true,
             e @ (Event::Text(_) | Event::Summary(_) | Event::Item(_)) if !heard => {
                 heard = true;
                 if resending {
@@ -185,6 +198,9 @@ pub(super) fn send_on(
         if resending {
             resending = false;
             on(Event::Resending(false));
+        }
+        if staged {
+            on(Event::ApiAttempt(if got.is_ok() { ApiAttempt::Commit } else { ApiAttempt::Discard(None) }));
         }
         super::super::mark_low(url, tried.code.as_deref());
         if !tried.limits.is_empty() {
@@ -242,6 +258,20 @@ pub(super) fn send_on(
                 _ => Error::Failed(message),
             });
         }
+        if !remote_tool
+            && (route == Route::Plan || api.is_some())
+            && let Some(f) = tried.api_failures.last_mut().filter(|f| f.try_no == tried.tries && f.transient_stream())
+        {
+            if let Some(wait) = busy.next() {
+                on(Event::Retrying(format!("OpenAI request attempt {} failed ({}). Retry in {} s.", tried.tries, f.retry_reason(), wait.as_secs())));
+                pause(*wait, stop)?;
+                retry_stream = true;
+                continue;
+            }
+            if retry {
+                return Err(Error::Failed("Retry limit reached. Choose Retry to continue".into()));
+            }
+        }
         match &got {
             Err(Error::Status(401, _)) if !renewed && route == Route::Plan => {
                 renewed = true;
@@ -262,7 +292,7 @@ pub(super) fn send_on(
             // nothing came: nothing of it is kept nor run, and the same
             // bytes go once more
             // with no 200, the service may hold the request: not sent again
-            Err(Error::Idle) if retry && tried.status == Some(200) && !heard && !idled => {
+            Err(Error::Idle) if retry && tried.status == Some(200) && !heard && !remote_tool && !idled => {
                 idled = true;
                 if let Some(f) = tried.api_failures.last_mut().filter(|f| f.try_no == tried.tries) {
                     f.retried = true;
@@ -323,8 +353,27 @@ pub(super) fn keep_on(
             None => " Collab cannot write the OpenAI API error log.".to_owned(),
         };
         if let Some(last) = tried.api_failures.last().filter(|f| !f.retried) {
-            let end = last.note() + &log;
+            let end = if tried.route == Route::Plan {
+                let mut end = format!(". {}", last.stream_note());
+                if last.code.as_deref() == Some(super::super::USAGE_LIMIT)
+                    && let Some(at) = tried
+                        .limits
+                        .iter()
+                        .filter(|l| l.used >= 1.0 && l.resets > 0)
+                        .map(|l| l.resets)
+                        .max()
+                        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+                {
+                    end.push_str(&format!(" Reset: {}.", at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S %:z")));
+                }
+                end + &log
+            } else {
+                last.note() + &log
+            };
             match got {
+                Err(Error::Failed(said)) if tried.route == Route::Plan && said == "OpenAI did not complete the response" => {
+                    *said = end.trim_start_matches(". ").to_owned();
+                }
                 Err(Error::Failed(said) | Error::Status(_, said)) => said.push_str(&end),
                 Err(e @ (Error::Bad(_) | Error::Io(_) | Error::Idle)) => *e = Error::Failed(format!("{e}{end}")),
                 _ => {}
@@ -342,7 +391,13 @@ fn keep_row(
     start: Instant,
     change_route: bool,
 ) -> stoolap::Result<i64> {
-    let none = responses::Usage::default();
+    let mut usage = got.as_ref().copied().unwrap_or_default();
+    for failed in tried.api_failures.iter().filter_map(|f| f.usage) {
+        usage.input = usage.input.saturating_add(failed.input);
+        usage.cached = usage.cached.saturating_add(failed.cached);
+        usage.output = usage.output.saturating_add(failed.output);
+        usage.reasoning = usage.reasoning.saturating_add(failed.reasoning);
+    }
     // a /stop in the wait after a refusal is why it ended, not the
     // refusal's code; the refusal's status stays
     // a compaction's answer is unkept until its summary is the
@@ -365,7 +420,7 @@ fn keep_row(
         }),
     };
     let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let end = store::Ended { usage: got.as_ref().unwrap_or(&none), status: tried.status, error, tries: tried.tries, ms };
+    let end = store::Ended { usage: &usage, status: tried.status, error, tries: tried.tries, ms };
     if change_route { store.request_add_with_route(row, &end, tried.route) } else { store.request_add_on(row, &end, tried.route) }
 }
 

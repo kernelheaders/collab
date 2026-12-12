@@ -59,12 +59,14 @@ fn line(row: &store::Request, f: &ApiFailure, at: i64) -> String {
         "status": f.status,
         "code": f.code,
         "type": f.kind,
+        "diagnostic": f.code_or_type(),
         "reason": f.reason,
         "request_id": f.request_id,
         "requests": limit(&f.limits.requests),
         "tokens": limit(&f.limits.tokens),
         "dropped": f.dropped,
         "message_bytes": f.message_bytes,
+        "usage": f.usage.map(|u| serde_json::json!({"input": u.input, "cached": u.cached, "output": u.output, "reasoning": u.reasoning})),
     })
     .to_string()
 }
@@ -148,6 +150,7 @@ mod tests {
             // each field is dropped once at most, as not plain or echoed
             dropped: vec!["request_id", "reason", "type", "code"],
             message_bytes: usize::MAX,
+            usage: None,
         };
         let row = store::Request { name: "a-member-name", session: "s", turn: 1, seq: 0, kind: "transition", model: "a-model-name", effort: None };
         assert!(line(&row, &failure, i64::MIN).len() < 1024);

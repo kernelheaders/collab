@@ -1121,7 +1121,7 @@ fn a_text_answer_is_told_and_the_turn_ends() {
     let (url, got) = server(vec![Some(answer("hello"))]);
     let r = turn(&url, dir.path(), &db(), "auto", &AtomicBool::new(false), |_| {});
     assert!(
-        matches!(&r.events[..], [AgentEvent::Delta(d), AgentEvent::Text(t), AgentEvent::Context(105, None), AgentEvent::TurnEnd { is_error: false, .. }] if d == "hello" && t == "hello")
+        matches!(&r.events[..], [AgentEvent::ApiAttempt(ApiAttempt::Begin), AgentEvent::Delta(d), AgentEvent::Text(t), AgentEvent::ApiAttempt(ApiAttempt::Commit), AgentEvent::Context(105, None), AgentEvent::TurnEnd { is_error: false, .. }] if d == "hello" && t == "hello")
     );
     let req = &got.lock().unwrap()[0];
     assert_eq!((req["model"].as_str(), req["store"].as_bool(), req["stream"].as_bool()), (Some("gpt-test"), Some(false), Some(true)));
@@ -1926,7 +1926,7 @@ fn a_failed_response_ends_the_turn_with_its_error() {
     let (url, _got) = server(vec![Some(failed)]);
     let r = turn(&url, dir.path(), &db(), "auto", &AtomicBool::new(false), |_| {});
     let (is_error, why) = end(&r.events);
-    assert!(is_error && why.contains("usage limit reached"), "{why}");
+    assert!(is_error && why.contains("response.failed, no code") && !why.contains("usage limit reached"), "{why}");
 }
 
 #[test]
@@ -2156,6 +2156,100 @@ fn api_retry_replays_raw_bytes_and_keeps_only_the_successful_attempt() {
     let failure = r.events.iter().position(|e| matches!(e, AgentEvent::ApiAttempt(ApiAttempt::Discard(Some(_))))).unwrap();
     assert!(r.events[..failure].iter().any(|e| matches!(e, AgentEvent::Delta(s) if s == "partial attempt")));
     assert!(r.events[failure..].iter().any(|e| matches!(e, AgentEvent::Delta(s) if s == "successful attempt")));
+}
+
+#[test]
+fn plan_stream_retry_discards_partial_items_and_counts_reported_usage() {
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let failed = sse(&[
+        serde_json::json!({"type":"response.output_text.delta","delta":"partial attempt"}),
+        serde_json::json!({"type":"response.output_item.done","item":{"type":"function_call","call_id":"discarded","name":"bad","arguments":"{}"}}),
+        serde_json::json!({"type":"response.failed","response":{"error":{"type":"server_error","code":"server_is_overloaded","message":"private account text"},"usage":{"input_tokens":17,"output_tokens":3}}}),
+    ]);
+    let error = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{failed}", failed.len());
+    let (url, seen) = server_on(vec![Some(error), Some(format!("{STREAM}{}", calls("kept", "good", Value::Null))), Some(answer("done"))], true);
+    let store = db();
+    let r = turn(&url, home.path(), &store, "auto", &AtomicBool::new(false), |_| {});
+    assert_eq!(end(&r.events), (false, ""));
+    assert_eq!(r.ran, ["good"]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0]["_raw"], seen[1]["_raw"]);
+    assert_eq!(seen[0]["prompt_cache_key"], seen[1]["prompt_cache_key"]);
+    assert!(!seen[2]["input"].to_string().contains("discarded"));
+    let mut saved = Vec::new();
+    store.items_of("s1", &mut saved).unwrap();
+    assert!(!saved.iter().any(|item| item.get().contains("discarded")));
+    assert!(r.events.iter().any(|e| matches!(e, AgentEvent::RequestRetry(s) if s.contains("attempt 1") && s.contains("server_is_overloaded"))));
+    assert!(r.events.iter().any(|e| matches!(e, AgentEvent::ApiAttempt(ApiAttempt::Discard(None)))));
+    assert!(requests(&store)[0].ends_with("| 67 | 0 | 8 | 0 | 200 | NULL | 2"), "{:?}", requests(&store));
+    let log = std::fs::read_to_string(super::super::failures::path().unwrap()).unwrap();
+    assert!(log.contains("server_is_overloaded") && log.contains("\"retried\":true") && !log.contains("private account text"));
+}
+
+#[test]
+fn plan_stream_retry_stops_before_or_during_its_wait() {
+    for delay in [Duration::ZERO, Duration::from_millis(125)] {
+        let failed = sse(&[serde_json::json!({"type":"error","code":"server_is_overloaded"})]);
+        let error = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{failed}", failed.len());
+        let (url, seen) = server(vec![Some(error), Some(answer("not sent"))]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let mut tried = Tried::default();
+        let result = send(&url, &mut super::super::auth::Token("fake".into()), "s1", b"{}", &stop, &|| false, true, &mut tried, |e| {
+            if matches!(e, Event::Retrying(_)) {
+                if delay.is_zero() {
+                    flag.store(true, Ordering::Relaxed);
+                } else {
+                    let flag = flag.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(delay);
+                        flag.store(true, Ordering::Relaxed);
+                    });
+                }
+            }
+        });
+        assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+        assert_eq!((seen.lock().unwrap().len(), tried.tries, tried.api_failures[0].retried), (1, 1, false));
+    }
+}
+
+#[test]
+fn plan_stream_terminal_errors_show_safe_details_without_retrying() {
+    for (code, shown) in [
+        ("invalid_request_error", "OpenAI rejected the request"),
+        ("insufficient_quota", "OpenAI quota is exhausted"),
+        ("subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_limit_exceeded"),
+        ("unknown_provider_error", "unknown_provider_error"),
+        ("org-fake-account", "request_error"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        super::super::models::HOME.set(Some(home.path().to_owned()));
+        let failed = sse(&[serde_json::json!({"type":"error","error":{"code":code,"type":"request_error","message":"private account text\nnext line"}})]);
+        let error = format!("{STREAM}{failed}");
+        let (url, seen) = server(vec![Some(error), Some(answer("not sent"))]);
+        let result = turn(&url, home.path(), &db(), "auto", &AtomicBool::new(false), |_| {});
+        let (failed, why) = end(&result.events);
+        assert!(failed && why.contains(shown), "{why}");
+        assert!(!why.contains("private account text") && !why.contains("org-fake-account"), "{why}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn an_early_eof_retries_only_within_the_busy_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(dir.path().to_owned()));
+    let cut = format!("{STREAM}{}", sse(&[serde_json::json!({"type":"response.output_text.delta","delta":"unfinished"})]));
+    let (url, seen) = server(vec![Some(cut); BUSY.len() + 1]);
+    let store = db();
+    let result = turn(&url, dir.path(), &store, "auto", &AtomicBool::new(false), |_| {});
+    let (failed, why) = end(&result.events);
+    assert!(failed && why.contains("Choose Retry") && why.contains("connection closed"), "{why}");
+    assert_eq!(seen.lock().unwrap().len(), BUSY.len() + 1);
+    assert_eq!(result.events.iter().filter(|e| matches!(e, AgentEvent::RequestRetry(_))).count(), BUSY.len());
+    assert!(result.ran.is_empty());
 }
 
 #[test]
@@ -2405,7 +2499,7 @@ fn a_failed_api_response_is_logged_without_the_key_or_the_prompt() {
     assert_eq!((field(6, "code"), field(6, "type"), field(6, "request_id")), (none.clone(), none.clone(), none.clone()));
     assert_eq!((field(7, "code"), field(7, "type")), (none.clone(), "invalid_request_error".into()));
     assert_eq!((field(8, "event"), field(8, "reason"), field(8, "request_id")), ("response.incomplete".into(), none, "req-1".into()));
-    assert_eq!((field(9, "event"), field(9, "status")), ("cut".into(), 200.into()));
+    assert_eq!((field(9, "event"), field(9, "status")), ("eof".into(), 200.into()));
     // a log that cannot be written says so on the error line
     assert!(said[10].ends_with("(server_error). Collab cannot write the OpenAI API error log."), "{}", said[10]);
     assert_eq!(

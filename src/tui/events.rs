@@ -313,7 +313,7 @@ impl App {
             a.since.get_or_insert_with(Instant::now);
         }
         match e {
-            AgentEvent::McpNotice(text) => self.info(format!("@{name}: {text}")),
+            AgentEvent::McpNotice(text) | AgentEvent::RequestRetry(text) => self.info(format!("@{name}: {text}")),
             AgentEvent::ApiAttempt(attempt) => self.api_attempt(i, attempt),
             AgentEvent::LoginNeeded(provider, need, reply) => {
                 // signed out on purpose: no wake opens the window; the

@@ -66,6 +66,24 @@ fn an_mcp_card_names_the_server_and_the_tool_in_tern() {
     assert!(screen.contains("\"title\":\"stoolap\"") && screen.contains("· version") && !screen.contains("mcp__"), "{screen}");
 }
 
+#[test]
+fn an_interrupted_openai_attempt_disappears_from_the_tern_stream() {
+    use crate::runtime::agents::{AgentEvent, ApiAttempt};
+    let mut app = app();
+    app.tern = true;
+    app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Begin));
+    app.agent_event(0, AgentEvent::Delta("Partial response".into()));
+    let screen = |app: &App| app.view().regions().iter().flatten().map(|n| n.to_json().to_string()).collect::<String>();
+    assert!(screen(&app).contains("Partial response"));
+    app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Discard(None)));
+    app.agent_event(0, AgentEvent::RequestRetry("Retry after attempt 1 (server_is_overloaded).".into()));
+    app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Begin));
+    app.agent_event(0, AgentEvent::Text("Complete response".into()));
+    app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Commit));
+    let shown = screen(&app);
+    assert!(!shown.contains("Partial response") && shown.contains("Complete response") && shown.contains("server_is_overloaded"), "{shown}");
+}
+
 /// A compaction late in a long turn times the
 /// card from its own start, as the Online line does; its end gives the
 /// turn's age back.

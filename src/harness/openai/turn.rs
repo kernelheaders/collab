@@ -549,6 +549,7 @@ impl Member<'_> {
                     emit(AgentEvent::ApiAttempt(attempt));
                 }
                 Event::Resending(on) => emit(AgentEvent::Resending(on)),
+                Event::Retrying(text) => emit(AgentEvent::RequestRetry(text)),
                 Event::Text(d) if planning => {
                     // whole lines only: a tag line shows nothing once whole
                     said.push_str(d);
@@ -603,7 +604,7 @@ impl Member<'_> {
                     items.push(raw.to_owned());
                 }
                 // send takes them
-                Event::SummaryPart | Event::Status(_) | Event::Code(_) | Event::Limits(_) | Event::ApiLimits(_) | Event::ApiFailure(_) => {}
+                Event::SummaryPart | Event::Status(_) | Event::Code(_) | Event::Limits(_) | Event::ApiLimits(_) | Event::ApiFailure(_) | Event::RemoteTool => {}
             });
             if !limits.is_empty() {
                 emit(AgentEvent::Limits(limits));

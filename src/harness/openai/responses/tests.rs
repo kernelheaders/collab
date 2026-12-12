@@ -63,7 +63,14 @@ fn collect(url: &str, stop: &AtomicBool, idle: Duration) -> (Result<Usage, Error
             Event::SummaryPart => "part".into(),
             Event::Item(i) => format!("item {}", i.get()),
             Event::Limits(l) => format!("limits {l:?}"),
-            Event::Status(_) | Event::Code(_) | Event::ApiLimits(_) | Event::ApiFailure(_) | Event::ApiAttempt(_) | Event::Resending(_) => return,
+            Event::Status(_)
+            | Event::Code(_)
+            | Event::ApiLimits(_)
+            | Event::ApiFailure(_)
+            | Event::ApiAttempt(_)
+            | Event::Resending(_)
+            | Event::Retrying(_)
+            | Event::RemoteTool => return,
         })
     });
     (r, got)
@@ -179,7 +186,7 @@ fn a_failure_keeps_only_short_plain_text() {
     failure.request_id = failure.plain("request_id", "req id");
     assert_eq!((failure.request_id, failure.dropped), (None, vec!["request_id"]));
     let mut failure = ApiFailure::new("error", error(&"a".repeat(64), "sk-key-part"), Some("max_output_tokens".into()), 1);
-    assert_eq!((failure.code.as_deref(), failure.dropped.len()), (Some(&*"a".repeat(64)), 0));
+    assert_eq!((failure.code.as_deref(), failure.dropped.as_slice()), (Some(&*"a".repeat(64)), ["type"].as_slice()));
     failure.drop_echoes("sk-key-part-and-more", b"");
     assert_eq!((failure.kind.as_deref(), failure.reason.as_deref()), (None, Some("max_output_tokens")));
     // a text the request holds goes, unless the API names it
@@ -335,7 +342,7 @@ fn an_error_status_comes_back_with_its_body() {
 fn a_failed_or_broken_stream_is_an_error() {
     let failed = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"x\",\"message\":\"overloaded\"}}}\n\n";
     let url = serve(move |s, _| chunked(s, failed, 5));
-    assert!(matches!(collect(&url, &AtomicBool::new(false), Duration::from_secs(10)).0, Err(Error::Failed(m)) if m == "overloaded"));
+    assert!(matches!(collect(&url, &AtomicBool::new(false), Duration::from_secs(10)).0, Err(Error::Failed(m)) if !m.contains("overloaded")));
     // the connection closes before response.completed
     let cut = &SSE[..SSE.len() - 20];
     let url = serve(move |mut s, _| write!(s, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{cut}", cut.len() + 100).unwrap());

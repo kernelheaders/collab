@@ -319,6 +319,7 @@ impl Member<'_> {
                     }
                     emit(AgentEvent::ApiAttempt(attempt));
                 }
+                Event::Retrying(text) => emit(AgentEvent::RequestRetry(text)),
                 Event::Item(raw) => match text_of(raw, "assistant", "output_text") {
                     Some(text) => summary = Some(text),
                     None => called |= serde_json::from_str::<Item>(raw.get()).is_ok_and(|it| it.kind.ends_with("call")),

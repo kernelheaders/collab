@@ -56,6 +56,8 @@ pub enum Event<'a> {
     /// From the caller's retry loop: a request sent again after its stream
     /// said nothing (true), and that resend's first output or end (false).
     Resending(bool),
+    Retrying(String),
+    RemoteTool,
 }
 
 /// What the service said of a failed API response: the local log keeps it.
@@ -82,6 +84,7 @@ pub struct ApiFailure {
     pub dropped: Vec<&'static str>,
     /// How long the service's message was; its text is not kept.
     pub message_bytes: usize,
+    pub usage: Option<Usage>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +148,9 @@ impl ApiFailure {
         if text.is_empty() {
             return None;
         }
-        let plain = text.len() <= 64 && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+        let plain = text.len() <= 64
+            && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            && (field == "request_id" || !["sk-", "org-", "org_", "proj_", "acct_", "user-", "user_"].iter().any(|prefix| text.starts_with(prefix)));
         if !plain {
             self.dropped.push(field);
         }
@@ -175,24 +180,63 @@ impl ApiFailure {
             }
         }
         for ((field, text), held) in fields.iter_mut().zip(held) {
-            let echoed = held || text.as_deref().is_some_and(|t| !key.is_empty() && (t.contains(key) || key.contains(t)));
+            let echoed = held || text.as_deref().is_some_and(|t| t == key || key.len() >= 8 && (t.contains(key) || key.contains(t)));
             if echoed {
                 **text = None;
                 dropped.push(field);
             }
         }
     }
+
+    /// Codex's typed capacity failures and the public ResponseError
+    /// server_error, which Codex treats as retryable. No catch-all retry.
+    pub fn transient_stream(&self) -> bool {
+        self.status == 200
+            && (matches!(self.event, "eof" | "disconnect")
+                || matches!(self.event, "error" | "response.failed")
+                    && matches!(self.code.as_deref(), Some("server_error" | "server_is_overloaded" | "policy_capacity_unavailable")))
+    }
+
+    pub fn code_or_type(&self) -> &str {
+        self.code.as_deref().or(self.kind.as_deref()).unwrap_or("no code")
+    }
+
+    pub fn retry_reason(&self) -> &str {
+        if matches!(self.event, "eof" | "disconnect") { self.event } else { self.code_or_type() }
+    }
+
+    pub fn stream_note(&self) -> String {
+        let explanation = match self.code_or_type() {
+            "server_is_overloaded" | "policy_capacity_unavailable" => "OpenAI has insufficient capacity",
+            "server_error" => "OpenAI reported a server error",
+            "rate_limit_exceeded" | "slow_down" => "OpenAI reached a rate limit",
+            "credit_balance_exhausted" | "insufficient_quota" => "OpenAI quota is exhausted",
+            "invalid_request_error" | "invalid_prompt" => "OpenAI rejected the request",
+            _ if matches!(self.event, "eof" | "disconnect") => "The connection closed before the response completed",
+            _ => "OpenAI did not complete the response",
+        };
+        let mut note = format!("{explanation} ({}, {}", self.event, self.code_or_type());
+        if let Some(kind) = self.kind.as_deref().filter(|k| *k != self.code_or_type()) {
+            note.push_str(&format!(", type {kind}"));
+        }
+        if let Some(reason) = &self.reason {
+            note.push_str(&format!(", reason {reason}"));
+        }
+        note.push_str(").");
+        note
+    }
 }
 
 /// Codes, types and reasons the API's errors name: a request may hold
 /// them ("max_output_tokens") and they still say why it failed.
-const KNOWN: [&str; 14] = [
+const KNOWN: [&str; 15] = [
     FULL,
     ENCRYPTED,
     "rate_limit_exceeded",
     "insufficient_quota",
     "server_error",
     "server_is_overloaded",
+    "policy_capacity_unavailable",
     "invalid_request_error",
     "invalid_api_key",
     "model_not_found",
@@ -406,7 +450,7 @@ fn refusal(status: u16, body: &str, request: Option<&str>, on: &mut impl FnMut(E
 }
 
 /// The tokens a response took.
-#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Usage {
     #[serde(rename = "input_tokens")]
     pub input: u64,
@@ -466,7 +510,7 @@ struct Done {
     incomplete_details: Option<Incomplete>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Failure {
     #[serde(default, deserialize_with = "text")]
     message: String,
@@ -585,16 +629,21 @@ fn stream_upto(
         let l = l.strip_suffix(b"\r").unwrap_or(l);
         if l.is_empty() {
             if !data.is_empty() {
-                match event(route, &data, &mut on) {
+                match event(&data, &mut on) {
                     Ok(Some(usage)) => return Ok(usage),
                     Ok(None) => {}
-                    Err(Failed::Api(failure)) => {
+                    Err(Failed::Stream(failure)) => {
                         let failure = Box::new((*failure).with_head(&res, api));
-                        let error = api_error(failure.code.as_deref()).unwrap_or_else(|| Error::Failed("The OpenAI API did not complete the response".into()));
+                        let code = failure.code.as_deref();
+                        let error = match route {
+                            Route::Api => api_error(code).unwrap_or_else(|| Error::Failed("The OpenAI API did not complete the response".into())),
+                            Route::Plan if code == Some(FULL) => Error::Full,
+                            Route::Plan => Error::Failed(code.and_then(|c| meaning(c, None)).unwrap_or_else(|| "OpenAI did not complete the response".into())),
+                        };
                         on(Event::ApiFailure(failure));
                         return Err(error);
                     }
-                    Err(Failed::Plan(e)) => break e,
+                    Err(Failed::Read(e)) => break e,
                 }
                 data.clear();
             }
@@ -611,8 +660,22 @@ fn stream_upto(
     };
     // a stream that ended or broke before the response did; /stop is no
     // failure of the service
-    if route == Route::Api && !matches!(ended, Error::Stopped) {
-        let event = if matches!(ended, Error::Bad(ENDED)) { "eof" } else { "cut" };
+    if !matches!(ended, Error::Stopped) {
+        let event = match &ended {
+            Error::Bad(ENDED | "the answer ended before its body did" | "the answer ended within a line") => "eof",
+            Error::Io(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                "disconnect"
+            }
+            _ => "cut",
+        };
         let failure = ApiFailure::new(event, None, None, 0).with_head(&res, api);
         on(Event::ApiFailure(Box::new(failure)));
     }
@@ -621,21 +684,21 @@ fn stream_upto(
 
 const ENDED: &str = "the stream ended before the response completed";
 
-/// How an event ended the stream: an API failure is told and logged by
+/// How an event ended the stream: a remote failure is reported by
 /// the caller, which has the answer's head.
 enum Failed {
-    Api(Box<ApiFailure>),
-    Plan(Error),
+    Stream(Box<ApiFailure>),
+    Read(Error),
 }
 
 impl From<Error> for Failed {
     fn from(e: Error) -> Self {
-        Failed::Plan(e)
+        Failed::Read(e)
     }
 }
 
 /// One event's data told to `on`; the usage once the response completed.
-fn event(route: Route, data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Option<Usage>, Failed> {
+fn event(data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Option<Usage>, Failed> {
     let d: Data = serde_json::from_slice(data).map_err(|_| Error::Bad("an event that is not JSON as the Responses API sends it"))?;
     match &*d.kind {
         "response.output_text.delta" => on(Event::Text(d.delta.as_deref().unwrap_or_default())),
@@ -643,9 +706,15 @@ fn event(route: Route, data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Op
         // codex-api/src/sse/responses.rs: each part of the summary, a
         // section with its own bold title, begins with this
         "response.reasoning_summary_part.added" => on(Event::SummaryPart),
-        "response.output_item.done" => {
+        "response.web_search_call.in_progress" | "response.web_search_call.searching" | "response.web_search_call.completed" => on(Event::RemoteTool),
+        "response.output_item.added" | "response.output_item.done" => {
             if let Some(item) = d.item {
-                on(Event::Item(item));
+                if item.get().contains("web_search_call") && serde_json::from_str::<ItemType>(item.get()).is_ok_and(|item| item.kind == "web_search_call") {
+                    on(Event::RemoteTool);
+                }
+                if d.kind == "response.output_item.done" {
+                    on(Event::Item(item));
+                }
             }
         }
         "response.completed" => return Ok(Some(d.response.and_then(|r| r.usage).unwrap_or_default())),
@@ -653,38 +722,33 @@ fn event(route: Route, data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Op
         // response.failed and response.incomplete carry the response, with
         // its error or incomplete_details; an error event has code and
         // message at its top, or in an error object
-        "response.failed" | "response.incomplete" if route == Route::Api => {
-            let (error, reason) = d.response.map_or((None, None), |r| (r.error, r.incomplete_details.map(|i| i.reason)));
+        "response.failed" | "response.incomplete" => {
+            let (error, reason, usage) = d.response.map_or((None, None, None), |r| (r.error, r.incomplete_details.map(|i| i.reason), r.usage));
             let kind = if d.kind == "response.failed" { "response.failed" } else { "response.incomplete" };
             let said = error.as_ref().map_or(0, |e| e.message.len());
-            return Err(Failed::Api(Box::new(ApiFailure::new(kind, error, reason, said))));
+            let mut failure = ApiFailure::new(kind, error, reason, said);
+            failure.usage = usage;
+            return Err(Failed::Stream(Box::new(failure)));
         }
-        "error" if route == Route::Api => {
+        "error" => {
             let said = d.error.as_ref().map_or(0, |e| e.message.len()).max(d.message.as_ref().map_or(0, |m| m.len()));
-            let error =
-                d.error.or_else(|| d.code.as_ref().map(|code| Failure { code: code.to_string(), kind: String::new(), message: String::new(), param: None }));
-            return Err(Failed::Api(Box::new(ApiFailure::new("error", error, None, said))));
-        }
-        "response.failed" => {
-            let error = d.response.and_then(|r| r.error);
-            if let Some(e) = error.as_ref().filter(|e| !e.code.is_empty()) {
-                on(Event::Code(&e.code));
+            let mut error = d.error.unwrap_or_default();
+            if error.code.is_empty()
+                && let Some(code) = d.code
+            {
+                error.code = code.into_owned();
             }
-            return Err(match error {
-                Some(e) if e.code == FULL => Error::Full,
-                Some(e) => Error::Failed(meaning(&e.code, e.param.as_deref()).unwrap_or(e.message)),
-                None => Error::Failed("the response failed".into()),
-            }
-            .into());
+            return Err(Failed::Stream(Box::new(ApiFailure::new("error", Some(error), None, said))));
         }
-        "response.incomplete" => {
-            let why = d.response.and_then(|r| r.incomplete_details).map(|i| i.reason);
-            return Err(Error::Failed(format!("the response is incomplete: {}", why.as_deref().unwrap_or("no reason given"))).into());
-        }
-        "error" => return Err(Error::Failed(d.message.map_or_else(|| "the stream sent an error".into(), Cow::into_owned)).into()),
         _ => {}
     }
     Ok(None)
+}
+
+#[derive(Deserialize)]
+struct ItemType<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
 }
 
 /// The error line of a refused API request; turn::keep ends it with its
