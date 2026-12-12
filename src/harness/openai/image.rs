@@ -98,7 +98,7 @@ pub fn view(
     url.push_str("data:image/");
     url.push_str(kind);
     url.push_str(";base64,");
-    crate::tui::base64(&bytes, &mut url);
+    crate::text::base64(&bytes, &mut url);
     Ok((format!("{path}: {}, {} bytes", kind.to_uppercase(), bytes.len()), url))
 }
 

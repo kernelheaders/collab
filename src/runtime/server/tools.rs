@@ -910,11 +910,11 @@ impl Conn {
                 if title.is_empty() || title.contains('\n') {
                     return Err("title is empty or more than one line".into());
                 }
-                if let Some(name) = std::fs::read_to_string(self.data.join(crate::tui::NAME_FILE)).ok().filter(|n| !n.trim().is_empty()) {
+                if let Some(name) = std::fs::read_to_string(self.data.join(crate::platform::paths::NAME_FILE)).ok().filter(|n| !n.trim().is_empty()) {
                     let _ = write!(b.text, "the user named this session \"{}\" with /rename: it keeps that name", name.trim());
                     return Ok(Some(false));
                 }
-                std::fs::write(self.data.join(crate::tui::TITLE_FILE), title).map_err(|e| e.to_string())?;
+                std::fs::write(self.data.join(crate::platform::paths::TITLE_FILE), title).map_err(|e| e.to_string())?;
                 let _ = write!(b.text, "the session is named \"{title}\"");
                 Ok(Some(true))
             }

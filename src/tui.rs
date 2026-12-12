@@ -75,9 +75,10 @@ mod testrun;
 mod trust;
 mod tsp;
 
+pub(crate) use crate::platform::paths::{NAME_FILE, TITLE_FILE};
+pub(crate) use crate::text::base64;
 use context::*;
 use preview::*;
-pub(crate) use render::base64;
 use render::*;
 use spend::*;
 use startup::*;
@@ -920,12 +921,6 @@ const PASTE_BYTES: usize = 800;
 const RUN_EVERY: Duration = Duration::from_secs(15);
 /// How long a member's restart waits for the turns under way to end.
 const RESTART_WAIT: Duration = Duration::from_secs(10 * 60);
-
-/// The file under `.collab/` that keeps the session's name.
-pub(crate) const NAME_FILE: &str = "name";
-/// The file under the data where a member's `title` names the session by
-/// its work, when the person gave it no name.
-pub(crate) const TITLE_FILE: &str = "title";
 
 /// Each program's suggested models in picker order, each followed by the
 /// ones its service lists, then the group's default; beside each, the

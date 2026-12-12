@@ -218,6 +218,12 @@ pub fn planning_file(data: &Path, name: &str) -> PathBuf {
     data.join("planning").join(name)
 }
 
+/// The file under `.collab/` that keeps the session's name.
+pub(crate) const NAME_FILE: &str = "name";
+/// The file under the data where a member's `title` names the session by
+/// its work, when the person gave it no name.
+pub(crate) const TITLE_FILE: &str = "title";
+
 /// Writes `text` to `path` whole or not at all: a stop mid-write leaves
 /// the old file, not a cut one.
 pub(crate) fn whole(path: &Path, text: &str) -> io::Result<()> {
