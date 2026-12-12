@@ -318,16 +318,41 @@ Add a server for all members from your terminal, outside collab:
 
 ```sh
 collab mcp-server add docs https://docs.example.com/mcp
+collab mcp-server add notes --env NOTES_TOKEN -- notes-mcp --stdio
 collab mcp-server list
 collab mcp-server remove docs
 ```
 
-`add` prompts for an optional bearer token without echoing it. It connects
-and lists tools without sending your conversation or worktree contents.
-Review the tool names and descriptions before you confirm. The settings are personal;
-files in a repository cannot add servers. The supported
-transport is Streamable HTTP (MCP `2025-11-25`). Use HTTPS, or HTTP with a
-numeric loopback address for local tests. No stdio or OAuth is supported.
+A server is a remote address or a local command. Both use MCP `2025-11-25`.
+`add` lists the tools without sending your conversation or worktree
+contents. Review the tool names and descriptions before you confirm. The
+settings are personal; files in a repository cannot add servers. OAuth is
+not supported.
+
+For an address, `add` prompts for an optional bearer token without echoing
+it. The transport is Streamable HTTP. Use HTTPS, or HTTP with a numeric
+loopback address for local tests.
+
+For a command after `--`, `add` resolves the program to an absolute path and
+shows the path and each argument. The command runs on this machine with your
+permissions and no sandbox. Your approval fixes the path, not the contents
+of the file. Collab starts no shell. On Windows, `add` refuses a `.cmd` or
+`.bat` file: name the program it runs. The process works in an empty
+directory of collab's, not in the repository. It gets only a short list of
+variables from collab's environment (on Unix: `PATH`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `TERM`, `LANG`, `TMPDIR`) and each `--env` variable. Collab
+asks for each `--env` value at a hidden prompt and saves it like a token.
+
+A command runs only at `add`, to list its tools, and for a call that you
+approved. Each member gets its own process for each server, and the process
+stays for the member's next calls. The process ends at `/clear @name`, when
+the member is removed or renamed, and when collab closes. It also ends when
+a call fails or stops in a way that leaves the server's state unknown.
+After `remove`, the process ends at the next MCP step: a call or a new
+conversation. A new process has none of the earlier state. If the member
+called the server before, the first result from the new process says so. A server that ignores the end of
+its input can stay alive if collab stops suddenly. Collab has not measured
+local servers on macOS or Windows yet.
 
 New servers and newly approved tools appear only in a new conversation. To
 start one for a member, type `/clear @name` in collab. `/restart` continues
@@ -335,12 +360,13 @@ the old conversation without them. Removing a server or losing approval
 for a tool blocks later calls from existing conversations too. `collab doctor` connects to check tool definitions without
 calling tools. It reports each server by name and tells you when definitions
 have changed. To review and approve them again, remove the server and add it
-back.
+back. For a command, `collab doctor` checks that the saved program can still
+run. It does not start the program.
 
 An OpenAI member calls a tool as `mcp__<server>__<tool>`. Claude Code and
 Antigravity members get the tools from collab's own MCP server, so Claude
 Code shows `mcp__collab__<server>__<tool>`. The server address and token stay
-in collab: collab sends every request itself. A member does not get a tool
+in collab: collab sends every request and runs every command itself. A member does not get a tool
 whose full name is longer than 64 characters. `collab doctor` names each
 such tool.
 
@@ -350,8 +376,10 @@ not what the server does after it receives it. Each yes allows one call. On
 an Antigravity member, a card that you do not answer in 170 seconds closes,
 and collab sends nothing. Plan mode, subagents and `/btw` do not call these
 tools. If collab stops while a call runs, it does not send the call again:
-the member reads the result or that the result is unknown. The member rules
-that protect your settings are not an operating system sandbox.
+the member reads the result or that the result is unknown. Collab does not
+support permanent approval, servers from repository files, or a server's
+own requests, resources and prompts. The member rules that protect your
+settings are not an operating system sandbox.
 
 Claude Code and Antigravity members also keep the MCP servers in their own
 settings. Collab does not change those servers or show a card for them.
