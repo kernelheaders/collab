@@ -3215,15 +3215,22 @@ fn a_cut_mcp_call_is_told_once_written() {
     assert_eq!(state(&app), Some(crate::store::Call::Done { text: told.clone(), is_error: true }));
     app.agents[0].status = Status::Idle;
     app.flush_member(0);
-    app.agents[0].kill();
+    // a last message after the second flush: once the reader wrote it,
+    // all before it is in the file too
+    app.agents[0].queue.push((0, "the end".into()));
+    app.agents[0].status = Status::Idle;
+    app.flush_member(0);
     let start = Instant::now();
     let sent = loop {
         let sent = std::fs::read_to_string(&file).unwrap_or_default();
-        if sent.lines().count() == 1 || start.elapsed() > Duration::from_secs(5) {
+        if sent.contains("the end") {
             break sent;
         }
+        assert!(start.elapsed() < Duration::from_secs(5), "the reader did not write the last message: {sent}");
         thread::sleep(Duration::from_millis(5));
     };
+    app.agents[0].kill();
+    assert_eq!(sent.lines().count(), 2, "{sent}");
     let words = serde_json::to_string(&format!("[collab] {told}")).unwrap();
     assert_eq!(sent.matches(words.trim_matches('"')).count(), 1, "{sent}");
 }
