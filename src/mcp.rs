@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A client of a remote MCP server: Streamable HTTP, protocol
-//! `2025-11-25` only, tools only. It knows no provider: a server's name,
-//! address and token come in, its tools or a call's result go out.
+//! A client of an MCP server: Streamable HTTP, or a local command over
+//! stdio (`stdio`); protocol `2025-11-25` only, tools only. It knows no
+//! provider: a server's name, address and token come in, its tools or a
+//! call's result go out.
 //!
 //! Each `discover` and `call` is a session of its own: `initialize`,
 //! `notifications/initialized`, then the one request. No redirect is
@@ -37,14 +38,14 @@ pub const NAME_MAX: usize = 64;
 const DESCRIPTION_MAX: usize = 4 << 10;
 const SCHEMA_MAX: usize = 16 << 10;
 const RESULT_MAX: usize = 64 << 10;
-const BODY_MAX: usize = 4 << 20;
+pub(crate) const BODY_MAX: usize = 4 << 20;
 const MESSAGE_MAX: usize = 512;
 /// The specification sets no length; servers send signed or encrypted
 /// ids (Microsoft Learn: 217 bytes). Each request sends it back as a
 /// header, and 4 KiB is half the 8 KiB header line most servers take.
 const SESSION_MAX: usize = 4 << 10;
 const PAGES_MAX: usize = 10;
-const TOOLS_MAX: usize = 128;
+pub(crate) const TOOLS_MAX: usize = 128;
 /// The most SSE events one request's answer may carry.
 const EVENTS_MAX: usize = 1000;
 /// The longest a server may send nothing.
@@ -117,6 +118,8 @@ pub enum Why {
     },
     /// The connection failed.
     Io(std::io::ErrorKind),
+    /// A local server's command could not start.
+    Start(std::io::ErrorKind),
     /// The server no longer offers the tool as it was approved.
     Changed,
     /// The caller's last check, just before the call is sent, refused it.
@@ -146,6 +149,7 @@ impl fmt::Display for Error {
             Why::Protocol(why) => f.write_str(why),
             Why::Rpc { code, message } => write!(f, "error {code}: {message}"),
             Why::Io(kind) => write!(f, "the connection failed: {kind}"),
+            Why::Start(kind) => write!(f, "the command could not start: {kind}"),
             Why::Changed => f.write_str("the server changed the tool since the person approved it"),
             Why::Refused(why) => f.write_str(why),
         }
@@ -200,6 +204,18 @@ pub(crate) fn discover_within(server: &str, url: &str, token: Option<&str>, stop
     check_address(url).map_err(|why| fail(Why::Address(why)))?;
     let mut http = Http::new(url, token, stop, limit);
     let tools = list(&mut |body| http.exchange(body), LIST_ID).map_err(fail)?;
+    Ok(check_tools(server, tools))
+}
+
+/// `discover` of a local server: its process runs for the listing only.
+pub fn discover_stdio(server: &str, launch: &stdio::Launch, stop: &AtomicBool) -> Result<Discovery, Error> {
+    discover_stdio_within(server, launch, stop, IDLE, TOTAL)
+}
+
+pub(crate) fn discover_stdio_within(server: &str, launch: &stdio::Launch, stop: &AtomicBool, idle: Duration, total: Duration) -> Result<Discovery, Error> {
+    let fail = |why| Error { server: server.to_owned(), why };
+    let mut process = stdio::Process::start(launch, stop, idle, total).map_err(fail)?;
+    let tools = list(&mut |body| process.exchange(body), LIST_ID).map_err(fail)?;
     Ok(check_tools(server, tools))
 }
 
@@ -534,6 +550,8 @@ impl<'a> Http<'a> {
         let _ = self.post(body.to_string().as_bytes(), &[]);
     }
 }
+
+pub mod stdio;
 
 #[cfg(test)]
 pub(crate) mod fake;

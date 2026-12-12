@@ -64,6 +64,10 @@ pub fn offer(dir: &Path, ns: &str, stop: &AtomicBool) -> Offer {
         }
     };
     for (name, server) in servers {
+        if server.command().is_some() {
+            offer.notes.push(format!("MCP server {name}: collab does not run command servers for members yet."));
+            continue;
+        }
         let token = match mcp_config::token(dir, &name, &server) {
             Ok(token) => token,
             Err(e) => {
@@ -125,7 +129,8 @@ pub struct Pinned {
 /// definition is the server.
 pub fn pin(dir: &Path, ns: &str, full: &str, description: &str, schema: &Value, args: &Value) -> Result<Pinned, String> {
     let servers = mcp_config::list(dir).map_err(|e| e.to_string())?;
-    let mut found = servers.into_iter().filter_map(|(name, server)| {
+    // command servers are not offered yet, so none is called
+    let mut found = servers.into_iter().filter(|(_, server)| server.command().is_none()).filter_map(|(name, server)| {
         let tool = full.strip_prefix(&full_name(ns, &name, ""))?;
         let tool = Tool { name: tool.to_owned(), description: description.to_owned(), input_schema: schema.clone() };
         server.allows(&tool).then_some((name, server, tool))

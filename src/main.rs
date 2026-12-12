@@ -238,13 +238,18 @@ example:
         "manage remote MCP servers for new local OpenAI sessions",
         "\
 usage: collab mcp-server add NAME URL
+       collab mcp-server add NAME [--env VAR]... -- COMMAND [ARG]...
        collab mcp-server list
        collab mcp-server remove NAME
 
 Add discovers tools at URL and asks before saving. Enter a bearer token at
 the hidden prompt, or leave it blank for a server that needs no token. Use
 HTTPS, or plain HTTP with a loopback IP. The server and tools appear in new
-sessions. Removing a server takes effect immediately.",
+sessions. Removing a server takes effect immediately.
+
+With --, add shows the command, its program resolved to an absolute path,
+and asks before it starts it, with no shell, to list its tools. Enter each
+--env variable's value at a hidden prompt.",
     ),
     (
         "Tools",
@@ -681,6 +686,32 @@ fn configure_mcp_server(args: &[String]) -> std::io::Result<()> {
     let person = || mcp_server::require_person(io::stdin().is_terminal() && io::stderr().is_terminal(), std::env::var_os("COLLAB_MEMBER").is_some());
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["list"] => mcp_server::list(&dir, io::stdout().lock()),
+        ["add", name, _, ..] if !matches!(mcp_server::target(&args[2..]), Ok(mcp_server::Target::Address(_))) => {
+            person()?;
+            if !mcp_config::valid_name(name) {
+                return Err(bad("Use a valid MCP server name (a-z, 0-9, _, -; not collab).".into()));
+            }
+            let mcp_server::Target::Command { env, command } = mcp_server::target(&args[2..]).map_err(bad)? else {
+                return Err(usage("mcp-server"));
+            };
+            let command = mcp_server::Command::new(&command, env, std::env::var_os("PATH").as_deref()).map_err(bad)?;
+            let added = mcp_server::add_command(
+                &dir,
+                name,
+                &command,
+                |k| hidden_input(&format!("Value of {k}"), "Add MCP servers in an interactive terminal."),
+                io::stdin().lock(),
+                io::stderr().lock(),
+                |name, launch| {
+                    let interrupt = collab::mcp::stdio::Interrupt::catch();
+                    collab::mcp::discover_stdio(name, launch, interrupt.flag()).map_err(|error| bad(error.to_string()))
+                },
+            )?;
+            if added {
+                mcp_server::added_command(name, io::stdout().lock())?;
+            }
+            Ok(())
+        }
         ["add", name, address] => {
             person()?;
             if !mcp_config::valid_name(name) {

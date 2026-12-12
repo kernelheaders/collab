@@ -15,7 +15,7 @@
 //! The person's approved remote MCP servers, independent of any provider.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,10 @@ use crate::mcp::{self, Tool};
 #[cfg(windows)]
 mod windows;
 
+/// A remote server's record; its bytes are as before stdio came.
 const FORMAT: u32 = 1;
+/// A local server's record: an older collab refuses it as unsupported.
+const STDIO_FORMAT: u32 = 2;
 
 /// The global directory is never looked up relative to a repository.
 pub fn directory() -> io::Result<PathBuf> {
@@ -50,12 +53,64 @@ pub struct Server {
     v: u32,
     protocol: String,
     id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub address: String,
     tools: Vec<String>,
     authenticated: bool,
+    /// A local server's program, an absolute path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
+    /// The names of the variables the person gave; their values are in
+    /// the `.env` file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    env: Vec<String>,
+    /// A local server's approved tools as it listed them: a new session
+    /// takes them from here, not from a process.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    definitions: Vec<Tool>,
 }
 
 impl Server {
+    /// A local server's program and arguments.
+    pub fn command(&self) -> Option<(&str, &[String])> {
+        self.command.as_deref().map(|c| (c, self.args.as_slice()))
+    }
+
+    pub fn env_names(&self) -> &[String] {
+        &self.env
+    }
+
+    pub fn definitions(&self) -> &[Tool] {
+        &self.definitions
+    }
+
+    /// Whether the record is whole: a remote server has a usable address
+    /// and no command; a local one an absolute program and tools whose
+    /// definitions are the approved ones.
+    fn check(&self) -> Result<(), &'static str> {
+        if self.tools.len() > mcp::TOOLS_MAX {
+            return Err("Too many MCP tools.");
+        }
+        match (self.v, &self.command) {
+            (FORMAT, None) if self.env.is_empty() && self.args.is_empty() && self.definitions.is_empty() => endpoint(&self.address).map(drop),
+            (STDIO_FORMAT, Some(program)) if self.address.is_empty() && !self.authenticated => {
+                if !Path::new(program).is_absolute() || command_len(program, &self.args) > mcp::stdio::COMMAND_MAX || self.args.len() > mcp::stdio::ARGS_MAX {
+                    return Err("Invalid MCP command.");
+                }
+                if self.env.len() > ENV_MAX || !self.env.iter().all(|k| valid_env_name(k)) {
+                    return Err("Invalid MCP variable names.");
+                }
+                if self.definitions.len() != self.tools.len() || !self.same_tools(&self.definitions) {
+                    return Err("The MCP tool definitions are not the approved ones.");
+                }
+                Ok(())
+            }
+            _ => Err("Unsupported MCP settings."),
+        }
+    }
+
     pub fn allows(&self, tool: &Tool) -> bool {
         self.tools.contains(&fingerprint(tool))
     }
@@ -83,16 +138,16 @@ pub fn read(dir: &Path, name: &str) -> io::Result<Option<Server>> {
     if !settings_dir(dir)? {
         return Ok(None);
     }
-    let file = match fs::read(dir.join(format!("{name}.json"))) {
+    let file = match read_limited(&dir.join(format!("{name}.json"))) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(io::Error::other(format!("Cannot read MCP settings for {name}."))),
     };
     let server: Server = serde_json::from_slice(&file).map_err(|_| io::Error::other(format!("Invalid MCP settings for {name}.")))?;
-    if server.v != FORMAT || server.protocol != mcp::PROTOCOL {
+    if !matches!(server.v, FORMAT | STDIO_FORMAT) || server.protocol != mcp::PROTOCOL {
         return Err(io::Error::other(format!("Unsupported MCP settings or protocol version for {name}.")));
     }
-    endpoint(&server.address).map_err(io::Error::other)?;
+    server.check().map_err(io::Error::other)?;
     Ok(Some(server))
 }
 
@@ -151,6 +206,51 @@ pub fn valid_token(token: &str) -> bool {
     !value.is_empty() && token.len() <= 16 * 1024 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
 }
 
+/// A local server's variables, as the person gave them.
+pub fn env(dir: &Path, name: &str, server: &Server) -> io::Result<Vec<(String, String)>> {
+    if server.env.is_empty() {
+        return Ok(Vec::new());
+    }
+    checked_name(name)?;
+    let error = || io::Error::other(format!("Cannot read the MCP variables for {name}."));
+    if !settings_dir(dir)? {
+        return Err(error());
+    }
+    let file = read_limited(&dir.join(format!("{name}.env"))).map_err(|_| error())?;
+    let saved: Secrets = serde_json::from_slice(&file).map_err(|_| error())?;
+    let names: Vec<_> = saved.env.iter().map(|(k, _)| k).collect();
+    if saved.id != server.id || names.len() != server.env.len() || !names.iter().zip(&server.env).all(|(a, b)| *a == b) {
+        return Err(error());
+    }
+    Ok(saved.env)
+}
+
+#[derive(Deserialize, Serialize)]
+struct Secrets {
+    id: String,
+    env: Vec<(String, String)>,
+}
+
+/// The most variables a local server may be given.
+pub const ENV_MAX: usize = 32;
+
+/// A variable's name as a shell would take it.
+pub fn valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_') && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_') && name.len() <= 128
+}
+
+/// A variable's value: no NUL, which no process can be given, and
+/// as long as a token at most.
+pub fn valid_env_value(value: &str) -> bool {
+    !value.contains('\0') && value.len() <= 16 * 1024
+}
+
+/// The bytes the person sees of a command.
+pub fn command_len(program: &str, args: &[String]) -> usize {
+    program.len() + args.iter().map(String::len).sum::<usize>()
+}
+
 /// Publish the settings last. The caller has already shown the tools and asked.
 pub fn save(dir: &Path, name: &str, address: &str, token: Option<&str>, tools: &[Tool]) -> io::Result<()> {
     checked_name(name)?;
@@ -158,6 +258,46 @@ pub fn save(dir: &Path, name: &str, address: &str, token: Option<&str>, tools: &
     if token.is_some_and(|t| !valid_token(t)) {
         return Err(io::Error::other("Enter one valid MCP bearer token."));
     }
+    let server = Server {
+        v: FORMAT,
+        protocol: mcp::PROTOCOL.to_owned(),
+        id: String::new(),
+        address: address.to_owned(),
+        tools: tools.iter().map(fingerprint).collect(),
+        authenticated: token.is_some(),
+        command: None,
+        args: Vec::new(),
+        env: Vec::new(),
+        definitions: Vec::new(),
+    };
+    publish(dir, name, server, token.map(|t| ("token", move |id: &str| format!("{id}\n{t}"))))
+}
+
+/// `save` of a local server: `program` absolute, as `add` resolved and
+/// showed it, and its variables in a file of their own.
+pub fn save_stdio(dir: &Path, name: &str, program: &str, args: &[String], env: &[(String, String)], tools: &[Tool]) -> io::Result<()> {
+    checked_name(name)?;
+    if env.iter().any(|(k, v)| !valid_env_name(k) || !valid_env_value(v)) {
+        return Err(io::Error::other("Invalid MCP variable."));
+    }
+    let server = Server {
+        v: STDIO_FORMAT,
+        protocol: mcp::PROTOCOL.to_owned(),
+        id: String::new(),
+        address: String::new(),
+        tools: tools.iter().map(fingerprint).collect(),
+        authenticated: false,
+        command: Some(program.to_owned()),
+        args: args.to_vec(),
+        env: env.iter().map(|(k, _)| k.clone()).collect(),
+        definitions: tools.to_vec(),
+    };
+    let secrets = |id: &str| serde_json::to_string(&Secrets { id: id.to_owned(), env: env.to_vec() }).unwrap_or_default();
+    publish(dir, name, server, (!env.is_empty()).then_some(("env", secrets)))
+}
+
+/// Makes collab's private settings directory, if it is not there.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -166,38 +306,54 @@ pub fn save(dir: &Path, name: &str, address: &str, token: Option<&str>, tools: &
     settings_dir(dir)?;
     #[cfg(windows)]
     windows::protect(dir, true)?;
+    Ok(())
+}
+
+/// Writes `server`, given a new registration id, and its secret file
+/// `(suffix, contents of the id)`, the record last.
+fn publish(dir: &Path, name: &str, mut server: Server, secret: Option<(&str, impl Fn(&str) -> String)>) -> io::Result<()> {
+    server.check().map_err(io::Error::other)?;
+    private_dir(dir)?;
     let _guard = lock(dir)?;
     let record = dir.join(format!("{name}.json"));
     if fs::symlink_metadata(&record).is_ok() {
         return Err(io::Error::other(format!("Remove MCP server {name} before adding it again.")));
     }
     let id = ring::rand::generate::<[u8; 16]>(&ring::rand::SystemRandom::new()).map_err(|_| io::Error::other("Cannot create the MCP registration ID."))?;
-    let server = Server {
-        v: FORMAT,
-        protocol: mcp::PROTOCOL.to_owned(),
-        id: format!("{:032x}", u128::from_be_bytes(id.expose())),
-        address: address.to_owned(),
-        tools: tools.iter().map(fingerprint).collect(),
-        authenticated: token.is_some(),
-    };
+    server.id = format!("{:032x}", u128::from_be_bytes(id.expose()));
+    let bytes = serde_json::to_vec_pretty(&server)?;
+    let secret = secret.map(|(suffix, contents)| (dir.join(format!("{name}.{suffix}")), contents(&server.id)));
+    // `read` takes no larger file: none is written.
+    if bytes.len() > mcp::BODY_MAX || secret.as_ref().is_some_and(|(_, contents)| contents.len() > mcp::BODY_MAX) {
+        return Err(io::Error::other(format!("The settings of MCP server {name} are too large to save.")));
+    }
     let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut pending, &server)?;
+    pending.write_all(&bytes)?;
     pending.as_file().sync_all()?;
-    let secret = dir.join(format!("{name}.token"));
-    if let Some(token) = token {
+    if let Some((path, contents)) = &secret {
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         protect(file.path())?;
-        write!(file, "{}\n{token}", server.id)?;
+        file.write_all(contents.as_bytes())?;
         file.as_file().sync_all()?;
-        file.persist(&secret).map_err(|_| io::Error::other(format!("Cannot save the MCP credential for {name}.")))?;
+        file.persist(path).map_err(|_| io::Error::other(format!("Cannot save the MCP credential for {name}.")))?;
     }
     if pending.persist_noclobber(record).is_err() {
-        if token.is_some() && fs::remove_file(secret).is_err() {
+        if secret.is_some_and(|(path, _)| fs::remove_file(path).is_err()) {
             return Err(io::Error::other(format!("Cannot save MCP server {name} or remove its unused credential.")));
         }
         return Err(io::Error::other(format!("Cannot save MCP server {name}.")));
     }
     Ok(())
+}
+
+/// A settings file, `mcp::BODY_MAX` bytes at most.
+fn read_limited(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(mcp::BODY_MAX as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > mcp::BODY_MAX {
+        return Err(io::Error::other("The MCP settings file is too large."));
+    }
+    Ok(bytes)
 }
 
 pub fn remove(dir: &Path, name: &str) -> io::Result<bool> {
@@ -212,9 +368,11 @@ pub fn remove(dir: &Path, name: &str) -> io::Result<bool> {
         Err(e) => Err(e),
     };
     let removed = remove_if_exists("json").map_err(|_| io::Error::other(format!("Cannot remove MCP server {name}.")))?;
-    let credential =
-        remove_if_exists("token").map_err(|_| io::Error::other(format!("MCP server {name} is inactive, but its credential could not be removed.")))?;
-    Ok(removed || credential)
+    let mut secret = false;
+    for suffix in ["token", "env"] {
+        secret |= remove_if_exists(suffix).map_err(|_| io::Error::other(format!("MCP server {name} is inactive, but its credential could not be removed.")))?;
+    }
+    Ok(removed || secret)
 }
 
 /// Held while a change writes. A child forked meanwhile shares the open
@@ -339,6 +497,81 @@ mod tests {
         drop(guard);
         save(&dir, "second", "https://example.invalid/mcp", None, &[]).unwrap();
         assert!(child.join().unwrap().success());
+    }
+
+    fn peek() -> Tool {
+        Tool { name: "peek".to_owned(), description: "Look".to_owned(), input_schema: serde_json::json!({"type": "object"}) }
+    }
+
+    #[test]
+    fn a_remote_record_keeps_the_fields_it_had() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        save(&dir, "remote", "https://example.invalid/mcp", None, &[peek()]).unwrap();
+        let record: serde_json::Map<String, Value> = serde_json::from_slice(&fs::read(dir.join("remote.json")).unwrap()).unwrap();
+        assert_eq!(record.keys().collect::<Vec<_>>(), ["v", "protocol", "id", "address", "tools", "authenticated"]);
+        assert_eq!(record["v"], 1);
+    }
+
+    /// An absolute program path on each platform.
+    fn program() -> String {
+        std::env::current_exe().unwrap().into_os_string().into_string().unwrap()
+    }
+
+    #[test]
+    fn a_record_read_would_refuse_is_never_written() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        let values = vec![("FAKE_KEY".to_owned(), "fake-value".to_owned())];
+        // each tool fits a server's answer; their record with fingerprints and indents does not
+        let wide = |i: usize| Tool { name: format!("t{i}"), description: "a".repeat(mcp::BODY_MAX / 3), input_schema: serde_json::json!({"type": "object"}) };
+        let many: Vec<_> = (0..=mcp::TOOLS_MAX).map(|i| Tool { name: format!("t{i}"), ..peek() }).collect();
+        assert!(save(&dir, "remote", "https://example.invalid/mcp", None, &many).is_err());
+        for tools in [(0..3).map(wide).collect::<Vec<_>>(), many] {
+            assert!(save_stdio(&dir, "local", &program(), &[], &values, &tools).is_err());
+            let left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n != ".lock").collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+    }
+
+    #[test]
+    fn a_local_record_holds_its_approved_definitions_and_its_values_apart() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        let args = vec!["--path".to_owned(), "memory://".to_owned()];
+        let values = vec![("FAKE_KEY".to_owned(), "fake-value".to_owned())];
+        save_stdio(&dir, "local", &program(), &args, &values, &[peek()]).unwrap();
+        let server = read(&dir, "local").unwrap().unwrap();
+        assert_eq!(server.command(), Some((program().as_str(), args.as_slice())));
+        assert_eq!(server.definitions(), [peek()]);
+        assert_eq!(server.env_names(), ["FAKE_KEY"]);
+        assert_eq!(env(&dir, "local", &server).unwrap(), values);
+        let path = dir.join("local.json");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("fake-value") && !text.contains("address"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(dir.join("local.env")).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // a definition that is not the approved one
+        let mut record: Value = serde_json::from_str(&text).unwrap();
+        record["definitions"][0]["description"] = "Look and write".into();
+        fs::write(&path, record.to_string()).unwrap();
+        assert!(read(&dir, "local").err().unwrap().to_string().contains("not the approved ones"));
+        // a record past BODY_MAX is not read
+        fs::write(&path, format!("{text}{}", " ".repeat(mcp::BODY_MAX))).unwrap();
+        assert!(read(&dir, "local").is_err());
+        for broken in
+            [serde_json::json!({"command": "fake-server"}), serde_json::json!({"address": "https://example.invalid/mcp"}), serde_json::json!({"v": 1})]
+        {
+            let mut record: Value = serde_json::from_str(&text).unwrap();
+            record.as_object_mut().unwrap().extend(broken.as_object().unwrap().clone());
+            fs::write(&path, record.to_string()).unwrap();
+            assert!(read(&dir, "local").is_err(), "{broken}");
+        }
+        assert!(remove(&dir, "local").unwrap());
+        assert!(!dir.join("local.env").exists());
     }
 
     #[test]

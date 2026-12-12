@@ -175,6 +175,22 @@ fn a_server_removed_while_it_lists_its_tools_gets_no_call() {
     assert_eq!(calls(&log), 0);
 }
 
+/// A command server is neither offered nor called until members run
+/// them; its process never starts.
+#[test]
+fn a_command_server_is_not_offered_nor_pinned_yet() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let object = json!({"type": "object"});
+    let program = std::env::temp_dir().join("never-run").into_os_string().into_string().unwrap();
+    mcp_config::save_stdio(&dir, "local", &program, &[], &[], &[tool("peek", object.clone())]).unwrap();
+    let offer = offer(&dir, OPENAI, &no_stop());
+    assert!(offer.tools.is_empty());
+    assert_eq!(offer.notes, ["MCP server local: collab does not run command servers for members yet."]);
+    let why = pin(&dir, OPENAI, "mcp__local__peek", "", &object, &json!({})).unwrap_err();
+    assert_eq!(why, "no approved MCP server has this tool now: its server was removed or replaced");
+}
+
 /// `mcp__a__b__c` is tool `b__c` of `a` or `c` of `a__b`: with both
 /// approved, the name is not split and no call is pinned.
 #[test]
