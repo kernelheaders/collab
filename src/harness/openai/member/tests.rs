@@ -3,6 +3,13 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[test]
+fn the_brief_names_the_edit_and_plan_tools() {
+    let b = crate::runtime::mcp::tests::check_workflow(brief, "275665e1283d1dfeac0302377f5a2379d118a524611b80aec443db71194ed35c");
+    assert!(b.contains("Change files with apply_patch,") && b.contains("call `plan_mode`"));
+    assert!(b.contains("end your turn: collab sends you"));
+}
+
+#[test]
 fn the_user_s_own_instructions_reach_an_openai_member() {
     let with = with_users("brief", "place", Some("No Co-Author lines.\n"));
     assert!(with.starts_with("brief\n\nplace\n\n") && with.ends_with("CLAUDE.md):\n\nNo Co-Author lines."), "{with}");
@@ -1402,7 +1409,9 @@ fn a_session_saved_before_move_lines_goes_on_with_its_own_tools() {
     ];
     let raw: Vec<Box<RawValue>> = items.iter().map(|s| RawValue::from_string((*s).into()).unwrap()).collect();
     store.items_add("before-1099", &raw).unwrap();
-    store.prompt_set("before-1099", "the kept instructions", Some(&old)).unwrap();
+    // Even an obsolete tool note stays in the saved prefix.
+    let kept = "`COLLAB_TOOLS=default collab` gives the full set.";
+    store.prompt_set("before-1099", kept, Some(&old)).unwrap();
     store.call_started("before-1099", "c1", "apply_patch").unwrap();
     store.call_done("before-1099", "c1", "Success.", false).unwrap();
     db.execute("INSERT INTO sessions (name, session) VALUES ('ann', 'before-1099')", ()).unwrap();
@@ -1415,7 +1424,8 @@ fn a_session_saved_before_move_lines_goes_on_with_its_own_tools() {
     let sent: Value = serde_json::from_str(got[0]["_raw"].as_str().unwrap()).unwrap();
     assert_eq!(sent["tools"].to_string(), old, "the tools it was sent with");
     assert!(!sent["tools"].to_string().contains("move_lines"));
-    assert_eq!((sent["input"][0]["role"].as_str(), sent["input"][0]["content"][0]["text"].as_str()), (Some("developer"), Some("the kept instructions")));
+    assert_eq!(sent["prompt_cache_key"], "before-1099");
+    assert_eq!((sent["input"][0]["role"].as_str(), sent["input"][0]["content"][0]["text"].as_str()), (Some("developer"), Some(kept)));
     let body = got[0]["_raw"].as_str().unwrap();
     assert!(items.iter().all(|i| body.contains(i)), "{body}");
     let input = sent["input"].as_array().unwrap();

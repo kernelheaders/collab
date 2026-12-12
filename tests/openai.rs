@@ -331,6 +331,14 @@ fn an_openai_member_runs_with_the_hub_a_fake_service_and_a_restart() {
     assert!(inner.iter().all(|t| t["type"] == "function"), "{tools}");
     let named: Vec<&str> = inner.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(named.starts_with(&["shell", "apply_patch"]) && named.contains(&"post"), "{named:?}");
+    for tool in ["read", "apply_patch", "plan_mode", "move_lines"] {
+        assert!(named.contains(&tool) && told.contains(tool), "{tool}");
+    }
+    assert!(told.contains("<proposed_plan>") && told.contains("</proposed_plan>"));
+    for gone in ["COLLAB_TOOLS", "EnterPlanMode", "ExitPlanMode", "Edit and Write", "Claude Code agents", "call `wait`"] {
+        assert!(!told.contains(gone), "{gone}");
+    }
+    assert!(told.contains("- Work for later") && !named.contains(&"wait"));
     // the head: the Responses route, the token, collab by name, the session
     // as codex names it (session-id, thread-id), no other id of its own
     let head = fake.head(0);

@@ -988,13 +988,15 @@ fn antigravity_mcp_submits_a_plan_for_an_advisor_and_the_user() {
     let mut bob = Client::managed(&g, "bob");
     let mut carol = Client::join(&g, "carol");
     g.hub.set_role("carol", Some(collab::runtime::hub::Role::Advisor));
-    for (client, managed, plan) in [(&mut alice, true, true), (&mut bob, true, false), (&mut carol, false, false)] {
+    for (client, managed, plan, moves) in [(&mut alice, true, true, false), (&mut bob, true, false, true), (&mut carol, false, false, false)] {
         client.send("tools/list", json!({}));
         let v = client.recv();
         let tools = v["result"]["tools"].as_array().unwrap();
         let has = |name| tools.iter().any(|t| t["name"] == name);
+        assert!(has("read"), "{tools:?}");
         assert_eq!(has("plan_mode"), plan, "{tools:?}");
         assert_eq!(has("wait"), !managed, "{tools:?}");
+        assert_eq!(has("move_lines"), moves, "{tools:?}");
         if !plan {
             assert!(client.call("plan_mode", json!({})).1);
         }

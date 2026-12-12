@@ -32,19 +32,12 @@ fn rule_call(cwd: &Path, tool: &str, args: Value) -> Value {
 
 #[test]
 fn an_antigravity_member_s_brief_names_only_what_it_can_call() {
-    use crate::runtime::mcp::{BRIEF, CLAUDE_AGENTS, EDIT_WRITE, FULL_SET, IDLE_MANAGED, MOVE_LINES, PLAN_MODE};
-    // each word to change is still there: a change to BRIEF shows here
-    for claude in [CLAUDE_AGENTS, PLAN_MODE, EDIT_WRITE, MOVE_LINES] {
-        assert!(BRIEF.contains(claude), "BRIEF lost {claude:?}");
-    }
-    assert!(IDLE_MANAGED.contains(FULL_SET));
-    let b = brief("gem");
-    crate::runtime::mcp::tests::check_workflow(&b);
-    for gone in ["EnterPlanMode", "ExitPlanMode", "Edit and Write", "Claude Code agents", "move_lines", "COLLAB_TOOLS", "{name}", "{idle}"] {
+    let b = crate::runtime::mcp::tests::check_workflow(brief, "78998b0d4ac18f7900a2ca6b7671112f8d983770661829a0e14d5a2cc2a9a01f");
+    for gone in ["EnterPlanMode", "ExitPlanMode", "Edit and Write", "Claude Code agents", "move_lines", "COLLAB_TOOLS", "call `wait`"] {
         assert!(!b.contains(gone), "{gone}");
     }
     for kept in [
-        "You are @gem,",
+        "You are @ann,",
         "Change files with edit_file and write_file,",
         "Call `plan_mode`",
         "`post` kind `plan`",
@@ -53,9 +46,6 @@ fn an_antigravity_member_s_brief_names_only_what_it_can_call() {
     ] {
         assert!(b.contains(kept), "{kept}");
     }
-    // Keep the whole brief stable unless the instructions change.
-    use sha2::Digest;
-    assert_eq!(format!("{:x}", sha2::Sha256::digest(brief("ann"))), "78998b0d4ac18f7900a2ca6b7671112f8d983770661829a0e14d5a2cc2a9a01f");
     for tool in [tools::EDIT, tools::WRITE] {
         assert!(tools::policy(tool).is_some_and(|p| matches!(p, tools::Policy::Change(_))), "{tool}");
     }

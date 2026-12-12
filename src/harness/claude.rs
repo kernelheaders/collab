@@ -58,6 +58,13 @@ pub(crate) fn tools(set: Option<&str>) -> Option<&str> {
     }
 }
 
+pub(crate) fn brief(name: &str) -> String {
+    use crate::runtime::mcp::{Brief, Idle, JOINED};
+    const FULL_SET: &str = "Asked for what a Claude Code tool you lack does (a subagent, a monitor): say collab \
+starts members with a short list, and `COLLAB_TOOLS=default collab` gives the full set. ";
+    Brief { moves: true, idle: Idle::EndTurn(FULL_SET), ..JOINED }.render(name)
+}
+
 /// Claude Code as member `l` runs: its collab server, the group's hook,
 /// its system prompt, model and effort; what its prompt cache is keyed on,
 /// so a side question (/btw) reads the same cache. `server` is its
@@ -84,8 +91,7 @@ pub(crate) fn command(l: &Launch, server: &str) -> io::Result<(Command, String, 
     // the brief in the system prompt, where nothing cuts it, and not in
     // the server's instructions, which Claude Code cuts at 4096 chars
     // (16 KB came whole)
-    let brief = crate::runtime::mcp::BRIEF.replace("{name}", l.name).replace("{idle}", crate::runtime::mcp::IDLE_MANAGED);
-    let system = format!("{brief}\n\n{}", l.place);
+    let system = format!("{}\n\n{}", brief(l.name), l.place);
     let asked = std::env::var("COLLAB_TOOLS").ok();
     let tools = tools(asked.as_deref());
     let mut prompt = format!("{hooks}\n{system}");
@@ -780,6 +786,16 @@ impl Harness for Claude {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_brief_names_the_default_edit_and_plan_tools() {
+        let b = crate::runtime::mcp::tests::check_workflow(brief, "ac825f5cc57b0bfd22570394fd03363caa471ef87c371900375fd1ccbbb33c39");
+        for tool in ["Edit", "Write", "EnterPlanMode", "ExitPlanMode"] {
+            assert!(TOOLS.split(',').any(|t| t == tool) && b.contains(tool), "{tool}");
+        }
+        assert!(b.contains("COLLAB_TOOLS=default collab") && b.contains("`move_lines`"));
+        assert!(b.contains("end your turn: collab sends you") && !b.contains("call `wait`") && !b.contains("plan_mode"));
+    }
 
     /// A permission request for a person's MCP tool that collab's server
     /// lists goes to `forward`: one it cannot pin is refused with why,

@@ -82,51 +82,52 @@ pub const SERVER_INFO: &str = concat!(r#"{"name":"collab","version":""#, env!("C
 /// rest is cut to "… [truncated]" (measured on this brief).
 pub const INSTRUCTIONS_MAX: usize = 4096;
 
-/// What a Codex member's brief says in place of BRIEF's Claude Code words:
-/// its edit tool, and its plans, as it has no EnterPlanMode to call. Claude
-/// members' brief stays as it is, so their prompt's cache does too.
-const CODEX_WORDS: [(&str, &str); 3] = [
-    (CLAUDE_AGENTS, "several coding agents (Claude Code and Codex)"),
-    (
-        PLAN_MODE,
-        "starts in plan mode: call `plan_mode` and end your turn, collab starts your next one in plan \
-mode; read what it touches, write the plan, end the turn; collab posts it, a member reviews it, the \
-user approves it, and collab takes you out of plan mode.",
-    ),
-    (EDIT_WRITE, "Change files with apply_patch,"),
-];
+/// The parts of the brief that depend on the member's tools.
+pub(crate) struct Brief<'a> {
+    pub agents: &'static str,
+    pub plan: &'static str,
+    pub edits: std::fmt::Arguments<'a>,
+    pub moves: bool,
+    pub idle: Idle,
+}
 
-/// BRIEF's words that name Claude Code, its plan mode tools and its edit
-/// tools: another platform's brief says its own in their place.
-pub const CLAUDE_AGENTS: &str = "several Claude Code agents";
-pub const PLAN_MODE: &str = "starts in plan mode: EnterPlanMode, read what it touches, write the plan, ExitPlanMode; \
-collab posts it, a member reviews it, the user approves it, and collab takes you out of plan mode.";
-pub const EDIT_WRITE: &str = "Change files with Edit and Write,";
+pub(crate) enum Idle {
+    Wait,
+    /// Collab wakes the member. Its harness can add a note on missing tools.
+    EndTurn(&'static str),
+}
 
-/// IDLE_MANAGED's words on Claude Code's full tool set, true of a Claude
-/// Code member only.
-pub const FULL_SET: &str = "Asked for what a Claude Code tool you lack does (a subagent, a monitor): say collab \
-starts members with a short list, and `COLLAB_TOOLS=default collab` gives the full set. ";
-
-/// BRIEF's words on `move_lines`, a managed member's tool only: one that
-/// joined on its own reads BRIEF without them.
-pub const MOVE_LINES: &str = " Move a block of lines with `move_lines`: collab moves the bytes, you do not write them again.";
+/// A Claude Code member that joins on its own gets server instructions
+/// instead of a system prompt. Leave room for decisions under the cut.
+pub(crate) const JOINED: Brief<'static> = Brief {
+    agents: "several Claude Code agents",
+    plan: "starts in plan mode: EnterPlanMode, read what it touches, write the plan, ExitPlanMode; \
+collab posts it, a member reviews it, the user approves it, and collab takes you out of plan mode.",
+    edits: format_args!("Edit and Write"),
+    moves: false,
+    idle: Idle::Wait,
+};
 
 /// The brief of member `name` that joined on its own.
 pub fn joined_brief(name: &str) -> String {
-    BRIEF.replace(MOVE_LINES, "").replace("{name}", name).replace("{idle}", IDLE_JOINED)
+    JOINED.render(name)
 }
 
-/// BRIEF as a Codex member reads it (see `CODEX_WORDS`).
-pub fn codex_brief(brief: &str) -> String {
-    CODEX_WORDS.iter().fold(brief.to_owned(), |b, (claude, codex)| b.replace(claude, codex))
-}
-
-/// The brief every member gets: a member collab runs in its system prompt,
-/// one that joined on its own as the server's instructions, under the cut;
-/// `{name}` is replaced with the member's name, `{idle}` with its last line.
-pub const BRIEF: &str = "\
-You are @{name}, one of several Claude Code agents helping the user on this repo. All members \
+impl Brief<'_> {
+    pub(crate) fn render(self, name: &str) -> String {
+        let Self { agents, plan, edits, moves, idle } = self;
+        let moves = if moves { " Move a block of lines with `move_lines`: collab moves the bytes, you do not write them again." } else { "" };
+        let (idle, tools, later) = match idle {
+            Idle::Wait => ("call `wait`: it returns when you are mentioned.", "", ""),
+            Idle::EndTurn(tools) => (
+                "end your turn: collab sends you a message when someone mentions you.\n- ",
+                tools,
+                "Work for later (a cron, a reminder, tomorrow's measurement) is a task with `at`.",
+            ),
+        };
+        format!(
+            "\
+You are @{name}, one of {agents} helping the user on this repo. All members \
 read the same messages and task board via collab tools.
 
 - Call `read` before you decide what to do, and again after a long stretch of work; a wake that \
@@ -136,16 +137,13 @@ says it carries your read is that read. Build on the others' findings; do not re
 one you say you will do later, now: a restart wakes only those holding one. Never work on a \
 task someone else holds; if you think it is wrong or can help, tell its owner.
 - Work wider than one commit or one area: post a `plan` with its parts and add each with `task` \
-and `parent`, so others can claim parts. It, and work the user must approve, starts in plan mode: \
-EnterPlanMode, read what it touches, write the plan, ExitPlanMode; collab posts it, a member \
-reviews it, the user approves it, and collab takes you out of plan mode.
+and `parent`, so others can claim parts. It, and work the user must approve, {plan}
 - File edits: commit on your branch when project checks (formatter, tests, linters) pass in your \
 worktree (title: 72 chars max, details in the body). Call `done` with one line: what changed and \
 where. No commit: call `done` with `no_commit: true` and name the result.
-- Change files with Edit and Write, never sed, python, a script or a redirect (`>`, \
+- Change files with {edits}, never sed, python, a script or a redirect (`>`, \
 `tee`) into your worktree: each change stays one reviewable edit. The project's formatter \
-(`cargo fmt`, `eslint --fix`), /dev/null and /tmp are fine. Move a block of lines with \
-`move_lines`: collab moves the bytes, you do not write them again.
+(`cargo fmt`, `eslint --fix`), /dev/null and /tmp are fine.{moves}
 - A duplicate or unneeded task: `drop` it with the reason. One you cannot finish (stuck, context \
 nearly full): `drop` it with reopen and a handoff note.
 - Views differ on a choice: open a `poll`, not an argument nor a question to the user, who \
@@ -168,20 +166,10 @@ and identifiers stay as the project has them.
 is a goal, add the next step toward it with `task` and claim it, and invent no other work. With \
 no goal kept (a rule is not one), end your turn.
 - A pull request you open names no member nor collab (more in `done`'s pr).
-{idle}";
-
-/// The last lines of the brief for a member collab runs: it is woken by a
-/// message, so it ends its turn instead of waiting; it starts with a short
-/// list of Claude Code's tools, so it tells the person how to get one it
-/// lacks.
-pub const IDLE_MANAGED: &str = "- When you see nothing worth doing, or are blocked on someone, end your turn: \
-collab sends you a message when someone mentions you.
-- Asked for what a Claude Code tool you lack does (a subagent, a monitor): say collab \
-starts members with a short list, and `COLLAB_TOOLS=default collab` gives the full set. \
-Work for later (a cron, a reminder, tomorrow's measurement) is a task with `at`.";
-
-/// The last line for a member that joined on its own.
-pub const IDLE_JOINED: &str = "- When you see nothing worth doing, or are blocked on someone, call `wait`: it returns when you are mentioned.";
+- When you see nothing worth doing, or are blocked on someone, {idle}{tools}{later}"
+        )
+    }
+}
 
 /// The tools a member sees: one collab runs ends its turn instead of
 /// waiting, so `wait` is left out of its list (token report v2 §4.4);
@@ -226,7 +214,11 @@ pub const KINDS: &[&str] = &["plan", "finding", "question", "answer", "decision"
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) fn check_workflow(brief: &str) {
+    pub(crate) fn check_workflow(render: fn(&str) -> String, sha256: &str) -> String {
+        use sha2::Digest;
+        let brief = render("ann");
+        assert!(!brief.contains(['{', '}']));
+        assert!(render("{idle}").starts_with("You are @{idle},"));
         for rule in [
             "All members read the same messages and task board via collab tools.\n\n- Call `read`",
             "Before you decide, `query` the group's history",
@@ -243,51 +235,19 @@ pub(crate) mod tests {
             assert!(brief.contains(rule), "missing: {rule}");
         }
         assert!(!brief.contains("Finished: commit") && !brief.contains("Commit finished work"));
-    }
-
-    #[test]
-    fn the_brief_distinguishes_file_edits_from_work_with_no_commit() {
-        check_workflow(&BRIEF.replace("{name}", "ann").replace("{idle}", IDLE_MANAGED));
-        check_workflow(&codex_brief(BRIEF).replace("{name}", "ann").replace("{idle}", IDLE_MANAGED));
-        check_workflow(&joined_brief("ann"));
-    }
-
-    #[test]
-    fn claude_code_and_openai_briefs_stay_byte_for_byte() {
-        use sha2::Digest;
         // Keep the whole brief stable unless the instructions change.
-        let claude = BRIEF.replace("{name}", "ann").replace("{idle}", IDLE_MANAGED);
-        let openai = codex_brief(BRIEF).replace("{name}", "ann").replace("{idle}", IDLE_MANAGED);
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(&claude)), "ac825f5cc57b0bfd22570394fd03363caa471ef87c371900375fd1ccbbb33c39");
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(&openai)), "5f4716a8efd5246f78a6a3b3090b2f7736e4386499940f702e532374c65b39dd");
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(&brief)), sha256);
+        brief
     }
 
     #[test]
-    fn a_codex_member_s_brief_has_none_of_claude_code_s_tool_words() {
-        // each word to change is still in BRIEF: a change to it shows here
-        for (claude, _) in CODEX_WORDS {
-            assert!(BRIEF.contains(claude), "BRIEF lost {claude:?}");
+    fn a_member_that_joined_on_its_own_calls_wait() {
+        let brief = check_workflow(joined_brief, "7b575295a9a4550611dd8b50d64e68a49c896aa8c9132e0009d242ef49ea4d4f");
+        for kept in ["Edit and Write", "EnterPlanMode", "ExitPlanMode", "call `wait`"] {
+            assert!(brief.contains(kept), "{kept}");
         }
-        let codex = codex_brief(BRIEF);
-        for gone in ["EnterPlanMode", "ExitPlanMode", "Edit and Write", "Claude Code agents"] {
-            assert!(!codex.contains(gone), "{gone}");
+        for gone in ["COLLAB_TOOLS", "move_lines", "plan_mode", "end your turn: collab sends you"] {
+            assert!(!brief.contains(gone), "{gone}");
         }
-        assert!(codex.contains("apply_patch") && codex.contains("call `plan_mode`"));
-    }
-
-    #[test]
-    fn plan_mode_is_a_codex_member_s_and_wait_a_member_s_that_joined_on_its_own() {
-        let names = |managed, codex, moves| {
-            let list: serde_json::Value = serde_json::from_str(&tools(managed, codex, moves)).unwrap();
-            list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
-        };
-        let has = |l: &[String], n: &str| l.iter().any(|t| t == n);
-        let (joined, claude, codex, acp) = (names(false, false, false), names(true, false, true), names(true, true, true), names(true, false, false));
-        assert!(has(&joined, "wait") && !has(&joined, "plan_mode") && !has(&joined, "move_lines"));
-        assert!(!has(&claude, "wait") && !has(&claude, "plan_mode") && has(&claude, "move_lines"));
-        assert!(!has(&codex, "wait") && has(&codex, "plan_mode") && has(&codex, "read") && has(&codex, "move_lines"));
-        assert!(!has(&acp, "wait") && !has(&acp, "plan_mode") && has(&acp, "read") && !has(&acp, "move_lines"));
-        // the brief names it where it is listed
-        assert!(BRIEF.contains(MOVE_LINES) && codex_brief(BRIEF).contains(MOVE_LINES));
     }
 }

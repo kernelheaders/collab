@@ -546,11 +546,24 @@ fn with_users(brief: &str, place: &str, users: Option<&str>) -> String {
     }
 }
 
+fn brief(name: &str) -> String {
+    use crate::runtime::mcp::{Brief, Idle};
+    Brief {
+        agents: "several coding agents (Claude Code and Codex)",
+        plan: "starts in plan mode: call `plan_mode` and end your turn, collab starts your next one in plan \
+mode; read what it touches, write the plan, end the turn; collab posts it, a member reviews it, the \
+user approves it, and collab takes you out of plan mode.",
+        edits: format_args!("apply_patch"),
+        moves: true,
+        idle: Idle::EndTurn(""),
+    }
+    .render(name)
+}
+
 /// [`instructions`], with the user's skills under `home`.
 fn instructions_at(name: &str, place: &str, dir: &Path, root: &Path, web: bool, home: Option<&Path>) -> String {
-    let brief = crate::runtime::mcp::codex_brief(crate::runtime::mcp::BRIEF).replace("{name}", name).replace("{idle}", crate::runtime::mcp::IDLE_MANAGED);
     let base = if web { Cow::Owned(format!("{BASE}{WEB}")) } else { Cow::Borrowed(BASE) };
-    let mut instructions = format!("{base}\n\n{}", with_users(&brief, place, users().as_deref()));
+    let mut instructions = format!("{base}\n\n{}", with_users(&brief(name), place, users().as_deref()));
     if let Some(doc) = project_doc(dir, root) {
         instructions.push_str(AGENTS_HEAD);
         instructions.push_str(&doc);

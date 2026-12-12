@@ -185,13 +185,16 @@ pub(crate) const PLAN_TURN: &str =
 /// The brief as member `name` reads it: Antigravity's own edit tools and
 /// plan submission. Its hook refuses `move_lines`.
 fn brief(name: &str) -> String {
-    use crate::runtime::mcp::{BRIEF, CLAUDE_AGENTS, EDIT_WRITE, FULL_SET, IDLE_MANAGED, MOVE_LINES, PLAN_MODE};
-    const PLAN_POST: &str = "starts in plan mode. Call `plan_mode` and end your turn. In the next turn, read what the work touches. \
-Submit the plan with `post` kind `plan`. End your turn and wait for the user's approval.";
-    let edit = format!("Change files with {} and {},", tools::EDIT, tools::WRITE);
-    let words = [(CLAUDE_AGENTS, "several coding agents"), (PLAN_MODE, PLAN_POST), (EDIT_WRITE, &edit), (MOVE_LINES, "")];
-    let brief = words.iter().fold(BRIEF.to_owned(), |b, (claude, own)| b.replace(claude, own));
-    brief.replace("{name}", name).replace("{idle}", &IDLE_MANAGED.replace(FULL_SET, ""))
+    use crate::runtime::mcp::{Brief, Idle};
+    Brief {
+        agents: "several coding agents",
+        plan: "starts in plan mode. Call `plan_mode` and end your turn. In the next turn, read what the work touches. \
+Submit the plan with `post` kind `plan`. End your turn and wait for the user's approval.",
+        edits: format_args!("{} and {}", tools::EDIT, tools::WRITE),
+        moves: false,
+        idle: Idle::EndTurn(""),
+    }
+    .render(name)
 }
 
 fn tokens(usage: &Value) -> [u64; 4] {
