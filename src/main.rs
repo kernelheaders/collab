@@ -16,7 +16,6 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use collab::cli::{mcp_server, shim};
-use collab::mcp_config;
 use collab::platform::paths::Paths;
 use collab::runtime::agents::Options;
 use collab::runtime::hub::valid_name;
@@ -232,27 +231,7 @@ takes something from it.
 example:
   collab doctor ~/src/app",
     ),
-    (
-        "Tools",
-        "mcp-server",
-        "manage MCP servers for new member sessions",
-        "\
-usage: collab mcp-server add NAME URL
-       collab mcp-server add NAME [--env VAR]... -- COMMAND [ARG]...
-       collab mcp-server list
-       collab mcp-server remove NAME
-       collab mcp-server revoke NAME TOOL
-
-Add discovers tools at URL and asks before saving. Enter a bearer token at
-the hidden prompt, or leave it blank for a server that needs no token. Use
-HTTPS, or plain HTTP with a loopback IP. The server and tools appear in new
-sessions. Removing a server blocks its calls at once; a local server's
-process can live until the next MCP step.
-
-With --, add shows the command, its program resolved to an absolute path,
-and asks before it starts it, with no shell, to list its tools. Enter each
---env variable's value at a hidden prompt.",
-    ),
+    ("Tools", "mcp-server", "manage MCP servers for new member sessions", mcp_server::HELP),
     (
         "Tools",
         "retention",
@@ -386,7 +365,7 @@ fn main() -> ExitCode {
         Some(c @ ("say" | "read" | "tasks")) => group(c, &args[1..]),
         Some("status") if args.len() <= 2 => status(&args[1..]),
         Some("mcp") => mcp(&args[1..]),
-        Some("mcp-server") => configure_mcp_server(&args[1..]),
+        Some("mcp-server") => mcp_server::configure(&args[1..], || usage("mcp-server"), hidden_input),
         Some("screen") => screen(&args[1..]),
         Some("hook") if args.len() == 4 && args[3] == "--btw" => std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).map(|_| {
             println!(
@@ -678,90 +657,6 @@ fn serve(dir: &str) -> std::io::Result<()> {
     server::merge_on_ready(hub, paths)?;
     let _ = accept.join();
     Ok(())
-}
-
-fn configure_mcp_server(args: &[String]) -> std::io::Result<()> {
-    use std::io::{self, IsTerminal};
-    use std::sync::atomic::AtomicBool;
-
-    let dir = mcp_config::directory()?;
-    let person = || mcp_server::require_person(io::stdin().is_terminal() && io::stderr().is_terminal(), std::env::var_os("COLLAB_MEMBER").is_some());
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["list"] => mcp_server::list(&dir, io::stdout().lock()),
-        ["add", name, _, ..] if !matches!(mcp_server::target(&args[2..]), Ok(mcp_server::Target::Address(_))) => {
-            person()?;
-            if !mcp_config::valid_name(name) {
-                return Err(bad("Use a valid MCP server name (a-z, 0-9, _, -; not collab).".into()));
-            }
-            let mcp_server::Target::Command { env, command } = mcp_server::target(&args[2..]).map_err(bad)? else {
-                return Err(usage("mcp-server"));
-            };
-            let command = mcp_server::Command::new(&command, env, std::env::var_os("PATH").as_deref()).map_err(bad)?;
-            let added = mcp_server::add_command(
-                &dir,
-                name,
-                &command,
-                |k| hidden_input(&format!("Value of {k}"), "Add MCP servers in an interactive terminal."),
-                io::stdin().lock(),
-                io::stderr().lock(),
-                |name, launch| {
-                    let interrupt = collab::mcp::stdio::Interrupt::catch();
-                    collab::mcp::discover_stdio(name, launch, interrupt.flag()).map_err(|error| bad(error.to_string()))
-                },
-            )?;
-            if added {
-                mcp_server::added(name, io::stdout().lock())?;
-            }
-            Ok(())
-        }
-        ["add", name, address] => {
-            person()?;
-            if !mcp_config::valid_name(name) {
-                return Err(bad("Use a valid MCP server name (a-z, 0-9, _, -; not collab).".into()));
-            }
-            mcp_config::endpoint(address).map_err(|reason| bad(format!("Invalid MCP address: {reason}.")))?;
-            let Some(token) = hidden_input("MCP token (leave blank if none)", "Add MCP servers in an interactive terminal.")? else {
-                return Ok(());
-            };
-            let stop = AtomicBool::new(false);
-            let added = mcp_server::add(
-                &dir,
-                name,
-                address,
-                (!token.is_empty()).then_some(token.as_str()),
-                io::stdin().lock(),
-                io::stderr().lock(),
-                |name, address, token| collab::mcp::discover(name, address, token, &stop).map_err(|error| bad(error.to_string())),
-            )?;
-            if added {
-                mcp_server::added(name, io::stdout().lock())?;
-            }
-            Ok(())
-        }
-        ["revoke", name, tool] => {
-            person()?;
-            if mcp_config::revoke_always(&dir, name, tool)? {
-                println!("Revoked Always Allow for {}.", collab::mcp_tools::title(name, tool));
-            } else {
-                println!("No Always Allow approval for {}.", collab::mcp_tools::title(name, tool));
-            }
-            Ok(())
-        }
-        ["remove", name] => {
-            person()?;
-            if mcp_config::remove(&dir, name)? {
-                println!("Removed {name}. Its tools can no longer be called.");
-            } else {
-                println!("No MCP server named {name} is configured.");
-            }
-            let work = mcp_config::work_dir(&dir, name);
-            if work.exists() {
-                println!("{} keeps the server's files. Delete it when you no longer need them.", work.display());
-            }
-            Ok(())
-        }
-        _ => Err(usage("mcp-server")),
-    }
 }
 
 fn mcp(args: &[String]) -> std::io::Result<()> {

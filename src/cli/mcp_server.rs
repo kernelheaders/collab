@@ -12,14 +12,131 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The person approves remote MCP tools before Collab saves their settings.
+//! The person approves personal MCP tools before Collab saves their settings.
 
-use std::io::{self, BufRead, Write};
+use std::borrow::Cow;
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use crate::mcp::stdio::{self, quoted};
-use crate::mcp::{Discovery, Tool};
+use crate::mcp::{self, Discovery, Tool};
 use crate::mcp_config;
+
+pub const HELP: &str = "\
+usage: collab mcp-server add NAME URL
+       collab mcp-server add NAME [--env VAR]... -- COMMAND [ARG]...
+       collab mcp-server list
+       collab mcp-server remove NAME
+       collab mcp-server revoke NAME TOOL
+
+Add discovers tools at URL and asks before saving. Enter a bearer token at
+the hidden prompt, or leave it blank for a server that needs no token. Use
+HTTPS, or plain HTTP with a loopback IP. The server and tools appear in new
+sessions. Removing a server blocks its calls at once; a local server's
+process can live until the next MCP step.
+
+With --, add shows the command, its program resolved to an absolute path,
+and asks before it starts it, with no shell, to list its tools. Enter each
+--env variable's value at a hidden prompt.";
+
+pub fn configure(args: &[String], usage: impl FnOnce() -> io::Error, hidden_input: impl Fn(&str, &str) -> io::Result<Option<String>>) -> io::Result<()> {
+    let dir = mcp_config::directory()?;
+    let person = || require_person(io::stdin().is_terminal() && io::stderr().is_terminal(), std::env::var_os("COLLAB_MEMBER").is_some());
+    let [subcommand, args @ ..] = args else { return Err(usage()) };
+    match (subcommand.as_str(), args) {
+        ("list", []) => list(&dir, io::stdout().lock()),
+        ("add", [name, rest @ ..]) if !rest.is_empty() => {
+            person()?;
+            if !mcp_config::valid_name(name) {
+                return Err(io::Error::other("Use a valid MCP server name (a-z, 0-9, _, -; not collab)."));
+            }
+            let not_terminal = "Add MCP servers in an interactive terminal.";
+            let saved = match target(rest).map_err(io::Error::other)? {
+                Target::Address(address) => {
+                    mcp_config::endpoint(&address).map_err(|reason| io::Error::other(format!("Invalid MCP address: {reason}.")))?;
+                    let Some(token) = hidden_input("MCP token (leave blank if none)", not_terminal)? else { return Ok(()) };
+                    let stop = AtomicBool::new(false);
+                    add(
+                        &dir,
+                        name,
+                        &address,
+                        (!token.is_empty()).then_some(token.as_str()),
+                        io::stdin().lock(),
+                        io::stderr().lock(),
+                        |name, address, token| mcp::discover(name, address, token, &stop).map_err(|error| io::Error::other(error.to_string())),
+                    )?
+                }
+                Target::Command { env, command } => {
+                    let command = Command::new(&command, env, std::env::var_os("PATH").as_deref()).map_err(io::Error::other)?;
+                    add_command(
+                        &dir,
+                        name,
+                        &command,
+                        |k| hidden_input(&format!("Value of {k}"), not_terminal),
+                        io::stdin().lock(),
+                        io::stderr().lock(),
+                        |name, launch| {
+                            let interrupt = stdio::Interrupt::catch();
+                            mcp::discover_stdio(name, launch, interrupt.flag()).map_err(|error| io::Error::other(error.to_string()))
+                        },
+                    )?
+                }
+            };
+            if saved {
+                added(name, io::stdout().lock())?;
+            }
+            Ok(())
+        }
+        ("revoke", [name, tool]) => {
+            person()?;
+            if mcp_config::revoke_always(&dir, name, tool)? {
+                println!("Revoked Always Allow for {}.", crate::mcp_tools::title(name, tool));
+            } else {
+                println!("No Always Allow approval for {}.", crate::mcp_tools::title(name, tool));
+            }
+            Ok(())
+        }
+        ("remove", [name]) => {
+            person()?;
+            if mcp_config::remove(&dir, name)? {
+                println!("Removed {name}. Its tools can no longer be called.");
+            } else {
+                println!("No MCP server named {name} is configured.");
+            }
+            let work = mcp_config::work_dir(&dir, name);
+            if work.exists() {
+                println!("{} keeps the server's files. Delete it when you no longer need them.", work.display());
+            }
+            Ok(())
+        }
+        _ => Err(usage()),
+    }
+}
+
+/// Checks a saved server for doctor without calling a tool or starting a local process.
+pub(super) fn check<'a>(
+    dir: &Path,
+    name: &str,
+    server: &'a mcp_config::Server,
+    stop: &AtomicBool,
+    limit: Duration,
+) -> Result<(&'static str, Cow<'a, [Tool]>), &'static str> {
+    if let Some((program, _)) = server.command() {
+        return if stdio::runnable(Path::new(program)) {
+            Ok(("program present", Cow::Borrowed(server.definitions())))
+        } else {
+            Err("program gone or cannot run; remove the server and add it again")
+        };
+    }
+    let token = mcp_config::token(dir, name, server).map_err(|_| "cannot read credential")?;
+    match mcp::discover_within(name, &server.address, token.as_deref(), stop, limit) {
+        Ok(list) if server.same_tools(&list.tools) => Ok(("tools unchanged", Cow::Owned(list.tools))),
+        Ok(_) => Err("tools changed; reapproval required"),
+        Err(_) => Err("could not check tools"),
+    }
+}
 
 pub fn require_person(interactive: bool, member: bool) -> io::Result<()> {
     if member {

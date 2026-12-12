@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::update;
+use super::{mcp_server, update};
 use crate::harness::{antigravity, claude, provider};
 use crate::platform::paths::Paths;
 use crate::{mcp, mcp_config, mcp_tools, trust};
@@ -114,18 +114,9 @@ fn mcp_checks(dir: Result<&Path, &io::Error>, stop: &AtomicBool, limit: Duration
             let status = match mcp_config::read(dir, name) {
                 Err(_) => "cannot read settings",
                 Ok(None) => "removed",
-                // no process starts here: the saved path only, not PATH
-                Ok(Some(server)) if server.command().is_some() => match server.command().is_some_and(|(program, _)| mcp::stdio::runnable(Path::new(program))) {
-                    true => return checked(name, "program present", server.definitions()),
-                    false => "program gone or cannot run; remove the server and add it again",
-                },
-                Ok(Some(server)) => match mcp_config::token(dir, name, &server) {
-                    Err(_) => "cannot read credential",
-                    Ok(token) => match mcp::discover_within(name, &server.address, token.as_deref(), stop, limit) {
-                        Ok(list) if server.same_tools(&list.tools) => return checked(name, "tools unchanged", &list.tools),
-                        Ok(_) => "tools changed; reapproval required",
-                        Err(_) => "could not check tools",
-                    },
+                Ok(Some(server)) => match mcp_server::check(dir, name, &server, stop, limit) {
+                    Ok((status, tools)) => return checked(name, status, &tools),
+                    Err(status) => status,
                 },
             };
             vec![line(Mark::Warn, format!("MCP {name}: {status}"), "")]

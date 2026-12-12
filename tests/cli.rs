@@ -74,7 +74,12 @@ fn mcp_server_ignores_repository_settings_and_refuses_unattended_mutations() {
     };
     let list = run(&["mcp-server", "list"], false);
     assert!(list.status.success() && list.stdout.is_empty() && list.stderr.is_empty());
-    for args in [&["mcp-server", "add", "fixture", "https://example.invalid/mcp"][..], &["mcp-server", "remove", "fixture"][..]] {
+    for args in [
+        &["mcp-server", "add", "fixture", "https://example.invalid/mcp"][..],
+        &["mcp-server", "add", "fixture", "--", "unused-command"][..],
+        &["mcp-server", "remove", "fixture"][..],
+        &["mcp-server", "revoke", "fixture", "tool"][..],
+    ] {
         for (member, want) in [(false, "interactive terminal"), (true, "Only the person")] {
             let out = run(args, member);
             assert_eq!(out.status.code(), Some(1));
