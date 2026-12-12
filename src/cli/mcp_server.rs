@@ -174,6 +174,13 @@ pub fn add_command(
     if mcp_config::read(dir, name)?.is_some() {
         return Err(io::Error::other(format!("Remove MCP server {name} before adding it again.")));
     }
+    let work = mcp_config::work_dir(dir, name);
+    if mcp_config::work_dir_used(&work) {
+        return Err(io::Error::other(format!(
+            "{} holds the files of an earlier server {name}. Delete it, or add the server under another name.",
+            work.display()
+        )));
+    }
     command.show(name, &mut output)?;
     if !confirm("Start it to list its tools?", &mut input, &mut output)? {
         return Ok(false);
@@ -187,7 +194,6 @@ pub fn add_command(
         env.push((k.clone(), value));
     }
     mcp_config::private_dir(dir)?;
-    let work = mcp_config::work_dir(dir, name);
     let launch = stdio::Launch { program: &command.program, args: &command.args, env: &env, dir: &work, stderr: true };
     let found = discover(name, &launch)?;
     let Some(tools) = approve(name, &quoted(&command.program), found, &mut input, &mut output)? else {
@@ -318,6 +324,16 @@ mod tests {
         let mut out = Vec::new();
         list(&dir, &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("local\t{shown}\n"));
+
+        // files an earlier server left: kept at remove, and no new add takes them
+        let work = mcp_config::work_dir(&dir, "local");
+        mcp_config::work_dir_ready(&work).unwrap();
+        std::fs::write(work.join("data"), "kept").unwrap();
+        assert!(mcp_config::remove(&dir, "local").unwrap());
+        assert_eq!(std::fs::read_to_string(work.join("data")).unwrap(), "kept");
+        let asked = |_: &str| -> io::Result<Option<String>> { panic!("a value was asked") };
+        let error = add_command(&dir, "local", &command, asked, &b"yes\n"[..], Vec::new(), never).unwrap_err();
+        assert!(error.to_string().contains("holds the files of an earlier server local"), "{error}");
     }
 
     #[test]

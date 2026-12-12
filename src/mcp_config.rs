@@ -373,18 +373,8 @@ pub fn remove(dir: &Path, name: &str) -> io::Result<bool> {
     for suffix in ["token", "env"] {
         secret |= remove_if_exists(suffix).map_err(|_| io::Error::other(format!("MCP server {name} is inactive, but its credential could not be removed.")))?;
     }
-    // `remove_dir_all` removes a link, not what it names
-    let work = work_dir(dir, name);
-    match fs::remove_dir_all(&work) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => {
-            return Err(io::Error::other(format!(
-                "MCP server {name} is inactive, but its directory {} could not be removed. Remove it after collab closes.",
-                work.display()
-            )));
-        }
-    }
+    // only an empty one: a running process may still use its files
+    let _ = fs::remove_dir(work_dir(dir, name));
     Ok(removed || secret)
 }
 
@@ -392,6 +382,45 @@ pub fn remove(dir: &Path, name: &str) -> io::Result<bool> {
 /// one path, so a tool whose description names it stays as approved.
 pub fn work_dir(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.run"))
+}
+
+/// Whether `work` holds files.
+pub fn work_dir_used(work: &Path) -> bool {
+    fs::read_dir(work).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Makes `work`, a server's working directory, if it is missing. Refuses
+/// a link and, on Unix, a directory of another user or one others can
+/// open.
+pub fn work_dir_ready(work: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(work) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let refused = || io::Error::other(format!("{} must be a directory of this user's with mode 0700, not a link.", work.display()));
+    let meta = work.symlink_metadata()?;
+    if !meta.is_dir() {
+        return Err(refused());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return Err(refused());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(refused());
+        }
+        windows::protect(work, true)?;
+    }
+    Ok(())
 }
 
 /// Removes the empty `.run-*` directories that processes of earlier
@@ -603,10 +632,11 @@ mod tests {
         assert!(!dir.join("local.env").exists());
     }
 
-    /// `remove` deletes the server's working directory; `add` deletes the
-    /// empty `.run-*` directories that earlier versions left.
+    /// `remove` deletes the server's working directory only when it is
+    /// empty: a process may still use its files. `add` deletes the empty
+    /// `.run-*` directories that earlier versions left.
     #[test]
-    fn remove_deletes_the_working_directory_and_add_the_empty_old_ones() {
+    fn remove_keeps_a_working_directory_with_files_and_add_deletes_empty_old_ones() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("mcp");
         private_dir(&dir).unwrap();
@@ -617,10 +647,32 @@ mod tests {
         save_stdio(&dir, "local", &program(), &[], &[], &[peek()]).unwrap();
         assert!(!dir.join(".run-empty").exists() && dir.join(".run-full/kept").exists());
         let work = work_dir(&dir, "local");
-        private_dir(&work).unwrap();
-        fs::write(work.join("data"), "").unwrap();
+        work_dir_ready(&work).unwrap();
+        fs::write(work.join("data"), "kept").unwrap();
         assert!(remove(&dir, "local").unwrap());
+        assert_eq!(fs::read_to_string(work.join("data")).unwrap(), "kept");
+        // with no record too
+        assert!(!remove(&dir, "local").unwrap());
+        assert!(work.join("data").exists());
+        fs::remove_file(work.join("data")).unwrap();
+        assert!(!remove(&dir, "local").unwrap());
         assert!(!work.exists());
+    }
+
+    /// A working directory that others can open, or a link, starts nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_working_directory_must_be_the_users_with_mode_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let work = home.path().join("local.run");
+        work_dir_ready(&work).unwrap();
+        assert_eq!(fs::metadata(&work).unwrap().permissions().mode() & 0o777, 0o700);
+        fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(work_dir_ready(&work).unwrap_err().to_string().contains("mode 0700"));
+        let link = home.path().join("link.run");
+        std::os::unix::fs::symlink(&work, &link).unwrap();
+        assert!(work_dir_ready(&link).is_err());
     }
 
     #[test]

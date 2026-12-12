@@ -744,6 +744,10 @@ fn configure_mcp_server(args: &[String]) -> std::io::Result<()> {
             } else {
                 println!("No MCP server named {name} is configured.");
             }
+            let work = mcp_config::work_dir(&dir, name);
+            if work.exists() {
+                println!("{} keeps the server's files. Delete it when you no longer need them.", work.display());
+            }
             Ok(())
         }
         _ => Err(usage("mcp-server")),

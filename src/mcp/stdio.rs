@@ -195,7 +195,7 @@ pub(crate) struct Process {
 impl Process {
     pub(crate) fn start(launch: &Launch, limits: &Limits) -> Result<Self, Why> {
         live(limits)?;
-        crate::mcp_config::private_dir(launch.dir).map_err(|e| Why::Refused(format!("cannot use its working directory {}: {e}", launch.dir.display())))?;
+        crate::mcp_config::work_dir_ready(launch.dir).map_err(|e| Why::Refused(format!("cannot use its working directory: {e}")))?;
         let mut cmd = Command::new(launch.program);
         cmd.args(launch.args).current_dir(launch.dir).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if launch.stderr {
             Stdio::inherit()

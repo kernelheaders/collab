@@ -114,7 +114,7 @@ fn a_local_server_whose_tool_changed_gets_no_call() {
 
 /// A server whose tool names its working directory keeps the tool as
 /// approved: `add` and each member's process run in one directory, which
-/// is not the repository. `remove` deletes it with the processes gone.
+/// is not the repository. `remove` keeps the files in it.
 #[test]
 fn a_tool_that_names_its_working_directory_stays_as_approved() {
     let f = fake("", ANSWER);
@@ -135,13 +135,11 @@ fn a_tool_that_names_its_working_directory_stays_as_approved() {
     }
     assert_eq!(f.sent("tools/call").len(), 2);
 
-    procs::end_member("ann");
-    procs::end_member("bob");
-    for pid in f.pids() {
-        assert!(gone(&pid));
-    }
+    // removed while its processes run and keep a file: the file stays
+    fs::write(work.join("data"), "kept").unwrap();
+    assert_eq!(procs::running("ann") + procs::running("bob"), 2);
     assert!(mcp_config::remove(&f.dir, "local").unwrap());
-    assert!(!work.exists());
+    assert_eq!(fs::read_to_string(work.join("data")).unwrap(), "kept");
 }
 
 /// A process that dies in a call leaves its result unknown and is not

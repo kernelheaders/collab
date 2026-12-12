@@ -227,7 +227,7 @@ pub fn send(dir: &Path, pinned: &Pinned, reach: &Reach, last: &mcp::Last, stop: 
 
 /// The first line of a result whose server's process started again after
 /// the conversation called it before.
-pub const RESTARTED: &str = "The MCP server's process started again: it has none of its earlier state.\n";
+pub const RESTARTED: &str = "The MCP server's process started again: what it kept in memory is gone.\n";
 
 /// The call of `full` after the person approved `pinned`: checked, kept
 /// as started by `started`, then sent. Its result as the model reads it,
