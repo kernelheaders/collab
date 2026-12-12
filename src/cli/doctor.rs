@@ -764,10 +764,11 @@ mod tests {
         } else {
             assert_eq!((l.mark, l.what.as_str()), (Mark::Ok, "Claude Code session env: 1 over 64 KiB; collab shortens a member's at its next start"));
         }
-        // plain lines, but one value of 70 KiB: shortened, it stays large
-        session("one", &format!("export A='{}'\nexport A='{}'\n", "x".repeat(70 << 10), "x".repeat(70 << 10)));
+        // one plain value of 80 KiB: nothing to shorten, it stays large
+        // (80 KiB is over plain's 76 KiB, which Windows does not shorten)
+        session("one", &format!("export A='{}'\n", "x".repeat(80 << 10)));
         let l = session_env(&configs);
-        assert!(l.mark == Mark::Warn && l.what.contains("one (70 KiB) stays large") && l.fix.contains("/clear"), "{l:?}");
+        assert!(l.mark == Mark::Warn && l.what.contains("one (80 KiB) stays large") && l.fix.contains("/clear"), "{l:?}");
         session("stuck", &"export PATH=\"$PATH:/x\"\n".repeat(4000));
         let l = session_env(&configs);
         assert!(l.mark == Mark::Warn && l.what.contains("stuck (89 KiB) stays large"), "{l:?}");
