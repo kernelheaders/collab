@@ -39,7 +39,10 @@ const SCHEMA_MAX: usize = 16 << 10;
 const RESULT_MAX: usize = 64 << 10;
 const BODY_MAX: usize = 4 << 20;
 const MESSAGE_MAX: usize = 512;
-const SESSION_MAX: usize = 128;
+/// The specification sets no length; servers send signed or encrypted
+/// ids (Microsoft Learn: 217 bytes). Each request sends it back as a
+/// header, and 4 KiB is half the 8 KiB header line most servers take.
+const SESSION_MAX: usize = 4 << 10;
 const PAGES_MAX: usize = 10;
 const TOOLS_MAX: usize = 128;
 /// The most SSE events one request's answer may carry.
@@ -99,6 +102,8 @@ pub enum Why {
     Status(u16),
     /// The server no longer knows the session (HTTP 404).
     Expired,
+    /// The server's session id has this many bytes, more than `SESSION_MAX`.
+    SessionLong(usize),
     /// The server speaks another protocol version, cleaned and cut.
     Version(String),
     /// The address may not be used.
@@ -135,6 +140,7 @@ impl fmt::Display for Error {
             Why::Redirect(code) => write!(f, "HTTP {code}; the redirect was not followed"),
             Why::Status(code) => write!(f, "HTTP {code}"),
             Why::Expired => f.write_str("the server ended the session"),
+            Why::SessionLong(n) => write!(f, "the server's session id has {n} bytes; collab takes at most {SESSION_MAX}"),
             Why::Version(v) => write!(f, "the server speaks protocol {v}; collab speaks only {PROTOCOL}"),
             Why::Address(why) => f.write_str(why),
             Why::Protocol(why) => f.write_str(why),
@@ -453,8 +459,11 @@ impl<'a> Http<'a> {
         if !self.ready
             && let Some(s) = res.header("Mcp-Session-Id")
         {
-            if s.len() > SESSION_MAX || !s.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err(Why::Protocol("the server's session id is not short visible ASCII"));
+            if s.len() > SESSION_MAX {
+                return Err(Why::SessionLong(s.len()));
+            }
+            if !s.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(Why::Protocol("the server's session id is not visible ASCII"));
             }
             if self.echoes(s) {
                 return Err(Why::Protocol("the server's answer has its token in it"));

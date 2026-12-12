@@ -378,7 +378,7 @@ fn a_stop_ends_a_handshake_or_a_call_that_waits() {
 
 /// A stream that only sends notifications ends at `EVENTS_MAX`; a 404
 /// in a session is its end, not tried again; a session id that is not
-/// short visible ASCII is refused.
+/// visible ASCII is refused.
 #[test]
 fn a_stream_without_end_an_ended_session_and_a_bad_session_id_fail() {
     let (url, _) = serve(|req| {
@@ -407,7 +407,33 @@ fn a_stream_without_end_an_ended_session_and_a_bad_session_id_fail() {
         Some(String::from_utf8(ok).unwrap().replace("synthetic-session-1", "bad\u{7f}id").into_bytes())
     });
     let got = discover("srv", &url, None, &no_stop());
-    assert_eq!(got.map_err(|e| e.why).err(), Some(Why::Protocol("the server's session id is not short visible ASCII")));
+    assert_eq!(got.map_err(|e| e.why).err(), Some(Why::Protocol("the server's session id is not visible ASCII")));
+}
+
+/// A session id as long as a real server's (217 bytes) goes back as sent
+/// in each later request; one over `SESSION_MAX` is refused, and the
+/// error tells the lengths, not the id.
+#[test]
+fn a_long_session_id_goes_back_as_sent_and_one_too_long_is_refused() {
+    let with_id = |id: String| move |req: &Seen| Some(String::from_utf8(recorded("call_json")(req)?).unwrap().replace("synthetic-session-1", &id).into_bytes());
+    let id: String = (0..217).map(|i| char::from(b'!' + (i % 94) as u8)).collect();
+    let (url, log) = serve(with_id(id.clone()));
+    discover("srv", &url, None, &no_stop()).unwrap();
+    let got = call("srv", &url, None, &echo(), &echo_body(), &go, &no_stop()).unwrap();
+    assert_eq!(got, CallResult { text: "hello".into(), is_error: false });
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.len(), 7);
+    for (i, req) in seen.iter().enumerate() {
+        let first = req.json()["method"] == "initialize";
+        assert_eq!(req.header("Mcp-Session-Id"), (!first).then_some(id.as_str()), "request {i}");
+    }
+
+    let id = "s".repeat(SESSION_MAX + 1);
+    let (url, _) = serve(with_id(id.clone()));
+    let err = discover("srv", &url, None, &no_stop()).unwrap_err();
+    assert_eq!(err.why, Why::SessionLong(SESSION_MAX + 1));
+    assert_eq!(err.to_string(), "srv: the server's session id has 4097 bytes; collab takes at most 4096");
+    assert!(!format!("{err:?}").contains(&id));
 }
 
 #[test]
