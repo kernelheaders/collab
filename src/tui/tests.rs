@@ -3617,8 +3617,8 @@ fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
     app.agent_event(0, ask("c1", "mcp__stoolap__ver\u{200b}sion", "stoolap", "ver\u{200b}sion"));
     assert_eq!(app.entries[*app.asks.front().unwrap()].text, "stoolap · ver\\u{200b}sion");
 
-    // an Antigravity member's own line of the call, from ACP, under
-    // another id than its card's
+    // an Antigravity member's own line of the call, from ACP as its
+    // harness names it, under another id than its card's
     let disk = tempfile::tempdir().unwrap();
     let dir = disk.path().join("mcp");
     let (url, _log) = crate::mcp::fake::serve(crate::mcp::fake::recorded("call_json"));
@@ -3629,7 +3629,8 @@ fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
     let mut app = App::offline(&["alice"]);
     app.agents[0].harness = harness::Kind::Antigravity;
     let input = serde_json::json!({"ServerName": "collab", "ToolName": "fixture__fixture_echo", "Arguments": {"text": "hi"}});
-    app.agent_event(0, AgentEvent::ToolUse { id: "step-7".into(), name: "call_mcp_tool".into(), input });
+    let (name, input) = crate::runtime::forward::acp_line("alice", "call_mcp_tool".into(), input);
+    app.agent_event(0, AgentEvent::ToolUse { id: "step-7".into(), name, input });
     app.agent_event(0, ask("acp-1", "mcp__collab__fixture__fixture_echo", "fixture", "fixture_echo"));
     assert_eq!(app.entries[*app.asks.front().unwrap()].text, "fixture · fixture_echo");
     let lines: Vec<&str> = app.entries.iter().map(|e| e.text.as_str()).collect();

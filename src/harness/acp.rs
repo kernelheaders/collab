@@ -42,6 +42,7 @@ pub enum Permission {
 
 type Decide = Box<dyn FnMut(&Value) -> Permission + Send>;
 type Usage = Box<dyn FnMut(&Value) + Send>;
+type Shown = Box<dyn Fn(String, Value) -> (String, Value) + Send>;
 type Verify = Box<dyn FnMut(&str) -> io::Result<Probed> + Send>;
 
 /// Where a verified probe ran its session.
@@ -75,6 +76,9 @@ pub struct Options {
     pub permission: Decide,
     /// Raw turn usage, separate from the context occupancy events.
     pub usage: Option<Usage>,
+    /// A tool call's name and input as the member's line shows them, from
+    /// those the agent sends. Runs on the protocol worker.
+    pub shown: Option<Shown>,
 }
 
 pub struct Client {
@@ -537,7 +541,7 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
                     if kind == Some("available_commands_update") {
                         self.can_compact = update["availableCommands"].as_array().is_some_and(|commands| commands.iter().any(|cmd| cmd["name"] == "compact"));
                     } else if self.turn {
-                        updates(kind, update, &mut self.text, &mut self.thought, self.emit);
+                        updates(kind, update, self.opts.shown.as_ref(), &mut self.text, &mut self.thought, self.emit);
                     }
                 }
                 Ok(())
@@ -793,7 +797,7 @@ fn flush(thought: &mut String, text: &mut String, emit: &mut impl FnMut(AgentEve
     }
 }
 
-fn updates(kind: Option<&str>, update: &Value, text: &mut String, thought: &mut String, emit: &mut impl FnMut(AgentEvent) -> bool) {
+fn updates(kind: Option<&str>, update: &Value, shown: Option<&Shown>, text: &mut String, thought: &mut String, emit: &mut impl FnMut(AgentEvent) -> bool) {
     let chunk = || update["content"]["text"].as_str().filter(|_| update["content"]["type"] == "text");
     match kind {
         Some("agent_message_chunk") if let Some(piece) = chunk() => {
@@ -812,7 +816,12 @@ fn updates(kind: Option<&str>, update: &Value, text: &mut String, thought: &mut 
         Some("tool_call" | "tool_call_update") if let Some(id) = update["toolCallId"].as_str() => {
             flush(thought, text, emit);
             if kind == Some("tool_call") {
-                emit(AgentEvent::ToolUse { id: id.into(), name: tool_name(update).into(), input: tool_input(update).clone() });
+                let (name, input) = (tool_name(update).to_owned(), tool_input(update).clone());
+                let (name, input) = match shown {
+                    Some(shown) => shown(name, input),
+                    None => (name, input),
+                };
+                emit(AgentEvent::ToolUse { id: id.into(), name, input });
             }
             let status = update["status"].as_str();
             if matches!(status, Some("completed" | "failed")) {

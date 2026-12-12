@@ -122,6 +122,7 @@ fn start_with(mut cmd: Command, l: &Launch, exe: &Path, old_dir: Option<PathBuf>
     let edits = l.edits;
     let fixed_plan = l.hub.is_some_and(|hub| hub.fixed_acp_plan());
     let usage = events.clone();
+    let member = l.name.to_owned();
     cmd.current_dir(&cwd).env("COLLAB_MEMBER", l.name).stderr(Stdio::null());
     own_env(&mut cmd, l.paths, l.name);
     let opts = acp::Options {
@@ -135,6 +136,9 @@ fn start_with(mut cmd: Command, l: &Launch, exe: &Path, old_dir: Option<PathBuf>
         usage: Some(Box::new(move |v| {
             let _ = usage.send((ix, AgentEvent::Used(tokens(v))));
         })),
+        // a call of a person's MCP tool names its server and tool as the
+        // card does
+        shown: Some(Box::new(move |tool, input| crate::runtime::forward::acp_line(&member, tool, input))),
     };
     let notices = l
         .hub

@@ -251,6 +251,7 @@ fn launch(case: &str, permission: Permission, usage: Option<Usage>) -> (Client, 
             }
         }),
         usage,
+        shown: None,
     };
     let (tx, rx) = mpsc::channel();
     (start(cmd, opts, 7, tx).unwrap(), rx, probe)
@@ -405,6 +406,25 @@ fn acp_ends_even_if_permission_denial_yields_no_text() {
     exited(client, rx, probe);
 }
 
+/// The harness names a tool call as the member's line shows it before
+/// any event leaves the protocol worker; with no `shown`, as it came.
+#[test]
+fn a_tool_call_is_named_by_its_harness_before_it_is_emitted() {
+    let update =
+        json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "call_mcp_tool", "rawInput": {"ServerName": "collab", "Arguments": {"text": "hi"}}});
+    let shown: Shown = Box::new(|tool, mut input| if tool == "call_mcp_tool" { ("fixture · echo".into(), input["Arguments"].take()) } else { (tool, input) });
+    for (shown, name, input) in
+        [(Some(&shown), "fixture · echo", json!({"text": "hi"})), (None, "call_mcp_tool", json!({"ServerName": "collab", "Arguments": {"text": "hi"}}))]
+    {
+        let mut events = Vec::new();
+        updates(Some("tool_call"), &update, shown, &mut String::new(), &mut String::new(), &mut |e| {
+            events.push(e);
+            true
+        });
+        assert!(matches!(&events[..], [AgentEvent::ToolUse { id, name: n, input: i }] if id == "c1" && n == name && *i == input), "{name}");
+    }
+}
+
 #[test]
 fn an_acp_title_is_not_a_tool_key() {
     let (mut client, rx, probe) = launch("unnamed", Permission::Ask, None);
@@ -444,7 +464,7 @@ fn acp_stops_setup_without_writing_a_prompt_after_a_late_reply() {
         if setup == "session/load" {
             session["sessionId"] = json!("session-fake");
         }
-        let opts = Options { session, model_config: None, effort_config: None, permission: Box::new(|_| Permission::Deny), usage: None };
+        let opts = Options { session, model_config: None, effort_config: None, permission: Box::new(|_| Permission::Deny), usage: None, shown: None };
         let (incoming, input) = mpsc::channel();
         let (output, wire) = mpsc::channel();
         let mut expected = vec!["initialize"];
@@ -474,7 +494,7 @@ fn acp_stops_setup_without_writing_a_prompt_after_a_late_reply() {
 fn acp_probe_timeout_does_not_send_a_waiting_turn() {
     let (_incoming, input) = mpsc::channel();
     let (output, wire) = mpsc::channel();
-    let opts = Options { session: Value::Null, model_config: None, effort_config: None, permission: Box::new(|_| Permission::Deny), usage: None };
+    let opts = Options { session: Value::Null, model_config: None, effort_config: None, permission: Box::new(|_| Permission::Deny), usage: None, shown: None };
     let mut no_events = |_| panic!("a startup timeout must not emit a session or turn");
     let mut protocol = Protocol::new(opts, output, &mut no_events);
     protocol.session = Some("session-fake".into());
@@ -492,7 +512,7 @@ fn acp_probe_timeout_does_not_send_a_waiting_turn() {
 fn acp_plan_setting_timeout_does_not_send_the_waiting_prompt() {
     let (_incoming, input) = mpsc::channel();
     let (output, wire) = mpsc::channel();
-    let opts = Options { session: Value::Null, model_config: None, effort_config: None, permission: Box::new(|_| Permission::Deny), usage: None };
+    let opts = Options { session: Value::Null, model_config: None, effort_config: None, permission: Box::new(|_| Permission::Deny), usage: None, shown: None };
     let mut no_events = |_| panic!("the provider did not accept the mode");
     let mut protocol = Protocol::new(opts, output, &mut no_events);
     protocol.session = Some("session-fake".into());
@@ -607,7 +627,7 @@ fn acp_update_cost() {
     };
     let (writer, _rx) = mpsc::channel();
     let mut protocol = Protocol::new(
-        Options { session: Value::Null, model_config: None, effort_config: None, permission: Box::new(|_| Permission::Deny), usage: None },
+        Options { session: Value::Null, model_config: None, effort_config: None, permission: Box::new(|_| Permission::Deny), usage: None, shown: None },
         writer,
         &mut emit,
     );

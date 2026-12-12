@@ -405,12 +405,6 @@ impl App {
             }
             AgentEvent::ToolResult { .. } if self.agents[i].api_attempt.is_some() => {}
             AgentEvent::ToolUse { id, name: tool, input } => {
-                // an Antigravity call of a person's MCP tool names its server
-                // and tool as the card does
-                let (tool, input) = match self.agents[i].harness {
-                    harness::Kind::Antigravity => crate::runtime::forward::acp_line(&name, tool, input),
-                    _ => (tool, input),
-                };
                 // a Codex member's way into plan mode: its next turn is one
                 // once the call succeeds (an OpenAI member's too: its calls
                 // come named as Claude Code's)
