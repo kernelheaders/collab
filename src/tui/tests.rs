@@ -3533,14 +3533,21 @@ fn an_mcp_card_of_a_local_server_shows_its_command_as_pinned() {
             server: "local".into(),
             address: command,
             name: "peek".into(),
+            warning: false,
         },
     );
     let card = &app.entries[*app.asks.front().unwrap()];
-    assert_eq!(card.detail, "local · peek\n\nSend to MCP server local, command \"/opt/bin/server\" \"a b\" \"x\\u{200b}\", tool peek\nArguments: {}");
+    assert_eq!(
+        card.detail,
+        format!(
+            "local · peek\n\nSend to MCP server local, command \"/opt/bin/server\" \"a b\" \"x\\u{{200b}}\", tool peek\n{}\nArguments: {{}}",
+            crate::mcp_tools::APPROVAL_SCOPE
+        )
+    );
 }
 
 /// An MCP call's card names where it goes as the member pinned it, and
-/// the arguments sent; it has no lasting choice.
+/// the arguments sent and the scope of the lasting choice.
 #[test]
 fn an_mcp_card_shows_its_pinned_target_and_arguments() {
     let mut app = App::offline(&["alice"]);
@@ -3554,18 +3561,24 @@ fn an_mcp_card_shows_its_pinned_target_and_arguments() {
             server: "docs".into(),
             address: "https://mcp.example.invalid/v1".into(),
             name: "search".into(),
+            warning: false,
         },
     );
     let ix = *app.asks.front().unwrap();
     let card = &app.entries[ix];
-    assert_eq!(card.detail, "docs · search\n\nSend to MCP server docs at https://mcp.example.invalid:443/v1, tool search\nArguments: {\"text\":\"hello\"}");
+    assert_eq!(
+        card.detail,
+        format!(
+            "docs · search\n\nSend to MCP server docs at https://mcp.example.invalid:443/v1, tool search\n{}\nArguments: {{\"text\":\"hello\"}}",
+            crate::mcp_tools::APPROVAL_SCOPE
+        )
+    );
     let ask = card.ask.as_ref().unwrap();
     assert_eq!((ask.request_id.as_str(), &ask.input, &ask.suggestions), ("c1", &input, &Value::Null));
     let shown = app.ask_lines(100).iter().map(|(line, _)| line.to_string()).collect::<Vec<_>>().join("\n");
-    assert!(shown.contains("https://mcp.example.invalid:443/v1, tool search") && !shown.contains("Always"), "{shown}");
-    // Ctrl+A leaves a one-call card open
+    assert!(shown.contains("https://mcp.example.invalid:443/v1, tool search") && shown.contains("Always Allow"), "{shown}");
     app.answer(true, true);
-    assert_eq!(app.asks.len(), 1);
+    assert!(app.asks.is_empty());
 }
 
 /// An MCP card names the server as the person added it and the tool as
@@ -3581,6 +3594,7 @@ fn an_mcp_card_and_its_line_name_the_server_and_the_tool() {
         server: server.into(),
         address: "https://mcp.example.invalid/v1".into(),
         name: name.into(),
+        warning: false,
     };
     // OpenAI's full name, then Claude Code's and Antigravity's: both call through collab's server
     for (harness, full) in [
@@ -3668,6 +3682,7 @@ fn an_expired_antigravity_card_withdraws_only_its_own_approval() {
             address: "http://127.0.0.1:8000/mcp".into(),
             server: "fixture".into(),
             name: "echo".into(),
+            warning: false,
         };
         app.handle(Ev::Forwarded("alice".into(), Card::Ask { event, answer, warning: id == "second", stop: Default::default() }));
     }
@@ -3678,9 +3693,7 @@ fn an_expired_antigravity_card_withdraws_only_its_own_approval() {
     assert!(app.entries[app.asks[0]].detail.contains("previous call's result is unknown"));
     assert!(matches!(recv1.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
     app.answer(true, true);
-    assert!(matches!(recv2.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    app.answer(true, false);
-    assert_eq!(recv2.try_recv(), Ok(true));
+    assert_eq!(recv2.try_recv(), Ok(crate::mcp_tools::Approval::Always));
     assert!(app.asks.is_empty());
 }
 

@@ -245,7 +245,7 @@ pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Res
     let (cmd, prompt, blocked) = member(l)?;
     let (child, stdin, stdout) = super::spawn(cmd, l, "claude")?;
     let _ = tx.send((ix, AgentEvent::ProjectSettings(blocked)));
-    let proc = Claude::new(child, stdin, l.name);
+    let mut proc = Claude::new(child, stdin, l.name);
     let mut status = Command::new(crate::platform::paths::claude());
     if blocked.is_some() {
         // Do not report an auth source from project settings the member is
@@ -257,6 +257,7 @@ pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Res
     let _ = ask_login(status, l.name, ix, tx, proc.ended.clone());
     let tx = tx.clone();
     let (name, mcp) = (l.name.to_owned(), l.hub.and_then(|h| h.mcp()).map(std::path::Path::to_owned));
+    proc.mcp = mcp.clone().map(|dir| McpNotice { dir, ix, tx: tx.clone() });
     thread::Builder::new().name(format!("read-{}", l.name)).spawn(move || read(stdout, ix, tx, |m| member_events(&name, mcp.as_deref(), m)))?;
     Ok(Started { proc: Box::new(proc), prompt: Some(prompt), resuming: l.session.is_some() })
 }
@@ -330,6 +331,13 @@ const COMPACT: &str = "/compact Keep: the tasks you hold or review (ids, titles,
 review findings not yet fixed, decisions the group made, and the files and line ranges you were working in. \
 Drop tool output already acted on.";
 
+/// Local approval notices for a Claude Code process.
+struct McpNotice {
+    dir: std::path::PathBuf,
+    ix: usize,
+    tx: Sender<(usize, AgentEvent)>,
+}
+
 /// A Claude Code member's running process.
 pub struct Claude {
     child: Child,
@@ -340,11 +348,13 @@ pub struct Claude {
     /// Set as the process is stopped, killed or dropped: its login check
     /// ends, and an answer of it still queued changes nothing.
     ended: Arc<AtomicBool>,
+    /// Local approval notices, never provider permissions.
+    mcp: Option<McpNotice>,
 }
 
 impl Claude {
     pub fn new(child: Child, stdin: ChildStdin, name: &str) -> Claude {
-        Claude { child, stdin: Some(stdin), name: name.to_owned(), ended: Arc::default() }
+        Claude { child, stdin: Some(stdin), name: name.to_owned(), ended: Arc::default(), mcp: None }
     }
 
     fn write(&mut self, msg: &Value) -> io::Result<()> {
@@ -438,7 +448,7 @@ pub(crate) fn member_events(name: &str, mcp: Option<&std::path::Path>, m: Value)
     }
     let (tool, input) = (tool.to_owned(), r["input"].clone());
     vec![match crate::runtime::forward::asked(name, mcp, &request_id, call, &tool, &input) {
-        Ok((server, address, name)) => AgentEvent::McpAsk { request_id, tool, input, server, address, name },
+        Ok((server, address, name)) => AgentEvent::McpAsk { request_id, tool, input, server, address, name, warning: false },
         Err(_) => AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null },
     }]
 }
@@ -659,15 +669,24 @@ impl Harness for Claude {
         };
         // kept before the answer goes: Claude Code calls as soon as it reads it
         let moved = crate::runtime::move_lines::answered(&self.name, request_id, input);
-        let forwarded = crate::runtime::forward::answered(&self.name, request_id, input);
-        let wrote = self.write(&answer(request_id, &a));
+        let forwarded = crate::runtime::forward::answer_with_pin(&self.name, request_id, input);
+        let always = matches!(a, Answer::Allow { always: true, .. });
+        let wire = match (&forwarded, &a) {
+            (Some(_), Answer::Allow { input, .. }) => answer(request_id, &Answer::Allow { input, suggestions: &Value::Null, always: false }),
+            _ => answer(request_id, &a),
+        };
+        let wrote = self.write(&wire);
         if wrote.is_err() {
             if let Some(call) = moved {
                 crate::runtime::move_lines::withdraw(&self.name, &call);
             }
-            if let Some(call) = forwarded {
+            if let Some((call, _)) = forwarded {
                 crate::runtime::forward::withdraw(&self.name, &call);
             }
+        } else if let (Some((_, pin)), Some(mcp)) = (forwarded, &self.mcp)
+            && let Some(note) = pin.answer_notice(&mcp.dir, always)
+        {
+            let _ = mcp.tx.send((mcp.ix, AgentEvent::McpNotice(note)));
         }
         wrote
     }

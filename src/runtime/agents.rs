@@ -218,6 +218,7 @@ pub enum AgentEvent {
         server: String,
         address: String,
         name: String,
+        warning: bool,
     },
     AskWithdrawn {
         request_id: String,

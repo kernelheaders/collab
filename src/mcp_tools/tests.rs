@@ -46,6 +46,95 @@ fn calls(log: &Log) -> usize {
     log.lock().unwrap().iter().filter(|r| r.json()["method"] == "tools/call").count()
 }
 
+/// The HTTP call path, including the journal. Run on one pinned core.
+#[test]
+#[ignore]
+fn mcp_http_call_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = std::env::var("N").ok().and_then(|n| n.parse::<std::num::NonZeroU32>().ok()).unwrap_or(1000.try_into().unwrap());
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("mcp");
+    let (url, _) = serve(recorded("call_json"));
+    let tool = echo();
+    mcp_config::save(&dir, "fixture", &url, None, std::slice::from_ref(&tool)).unwrap();
+    let db = stoolap::Database::open("memory://").unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let s = crate::store::Session::new(db).unwrap();
+    let full = "mcp__fixture__fixture_echo";
+    let args = json!({"text": "hello"});
+    let saved = std::env::var_os("ALWAYS").is_some();
+    let pin = || pin(&dir, "ann", OPENAI, full, &tool.description, &tool.input_schema, &args).unwrap();
+    if saved {
+        pin().save_approval(&dir).unwrap();
+    }
+    let call = |i: u32| {
+        let id = i.to_string();
+        let pinned = pin();
+        let warning = s.mcp_warning("s", full).unwrap();
+        let permitted = pinned.always_allowed() && warning.is_none();
+        assert_eq!(permitted, saved);
+        let (text, failed, _) = run_until(
+            &dir,
+            full,
+            &pinned,
+            &no_stop(),
+            Instant::now() + mcp::TOTAL,
+            permitted,
+            || s.call_started("s", &id, full).map_err(|e| e.to_string()),
+            &|| false,
+        );
+        assert!(!failed, "{text}");
+        s.call_done("s", &id, &text, failed).unwrap();
+    };
+    call(0);
+    let (a, b, start) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), Instant::now());
+    for i in 1..=n.get() {
+        call(i);
+    }
+    println!(
+        "HTTP MCP: {} allocations, {} B, {:?} per call",
+        (crate::ALLOCS.load(Relaxed) - a) / u64::from(n.get()),
+        (crate::ALLOC_BYTES.load(Relaxed) - b) / u64::from(n.get()),
+        start.elapsed() / n.get()
+    );
+}
+
+#[test]
+fn a_changed_definition_revokes_only_its_pinned_approval() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("mcp");
+    let (url, log) = offering(json!([]));
+    let old = echo();
+    let other = tool("other", json!({"type": "object"}));
+    let tools = [old.clone(), other.clone()];
+    let pin_for = |tool: &Tool| pin(&dir, "ann", OPENAI, &full_name(OPENAI, "fixture", &tool.name), &tool.description, &tool.input_schema, &json!({})).unwrap();
+    mcp_config::save(&dir, "fixture", &url, Some("test-token"), &tools).unwrap();
+    let pinned = pin_for(&old);
+    assert!(!pinned.always_allowed());
+    pinned.save_approval(&dir).unwrap();
+    pin_for(&other).save_approval(&dir).unwrap();
+    let pinned = pin_for(&old);
+    assert!(pinned.always_allowed());
+    let (result, failed, unknown) = run_until(
+        &dir,
+        "mcp__fixture__fixture_echo",
+        &pinned,
+        &no_stop(),
+        Instant::now() + mcp::TOTAL,
+        true,
+        || panic!("the changed call must not be sent"),
+        &|| false,
+    );
+    assert!(failed && !unknown && result.contains("changed the tool"));
+    assert!(!pin_for(&old).always_allowed());
+    assert!(pin_for(&other).always_allowed());
+    assert_eq!(calls(&log), 0);
+    mcp_config::remove(&dir, "fixture").unwrap();
+    mcp_config::save(&dir, "fixture", &url, Some("new-token"), &tools).unwrap();
+    assert!(!pin_for(&other).always_allowed());
+    assert!(pinned.save_approval(&dir).is_err());
+}
+
 /// A new session gets the approved tools as the servers offer them now;
 /// not one the server changed, nor one whose schema is not of type
 /// object, nor either of two with one full name. Each one left out says
@@ -176,6 +265,36 @@ fn a_server_removed_while_it_lists_its_tools_gets_no_call() {
         release.send(()).unwrap();
         let err = sent.join().unwrap().unwrap_err();
         assert_eq!(err.why, mcp::Why::Refused("MCP server fixture was removed".into()));
+    });
+    assert_eq!(calls(&log), 0);
+}
+
+#[test]
+fn a_saved_approval_revoked_during_discovery_does_not_send() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (listing, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    let (url, log) = serve(move |req| {
+        if req.json()["method"] == "tools/list" {
+            listing.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        recorded("call_json")(req)
+    });
+    let tool = echo();
+    let full = "mcp__fixture__fixture_echo";
+    mcp_config::save(&dir, "fixture", &url, None, std::slice::from_ref(&tool)).unwrap();
+    let pinned = pin(&dir, "ann", OPENAI, full, &tool.description, &tool.input_schema, &json!({})).unwrap();
+    pinned.save_approval(&dir).unwrap();
+    std::thread::scope(|s| {
+        let running = s.spawn(|| run_until(&dir, full, &pinned, &no_stop(), Instant::now() + mcp::TOTAL, true, || panic!("revoked call started"), &|| false));
+        seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(mcp_config::revoke_always(&dir, "fixture", &tool.name).unwrap());
+        release.send(()).unwrap();
+        let (text, is_error, uncertain) = running.join().unwrap();
+        assert!(text.contains("revoked before sending") && is_error && !uncertain, "{text}");
     });
     assert_eq!(calls(&log), 0);
 }

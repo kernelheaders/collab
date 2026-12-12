@@ -336,11 +336,12 @@ struct AskReq {
     /// A rule's ask (`AgentEvent::RuleAsk`): its refusal, sent on a no; a
     /// yes allows this one call, never always.
     rule: Option<String>,
-    /// An MCP call's ask (`AgentEvent::McpAsk`): a yes allows this one
-    /// call, never always.
+    /// An MCP call's ask (`AgentEvent::McpAsk`): its own approval scope.
     mcp: bool,
+    /// The Claude warning this card showed, if any: tool and prior call.
+    mcp_warning: Option<(String, String)>,
     /// An Antigravity card belongs to the pending server request.
-    server_answer: Option<mpsc::Sender<bool>>,
+    server_answer: Option<mpsc::Sender<crate::mcp_tools::Approval>>,
 }
 
 /// An entry as collab keeps it over a restart: its member by

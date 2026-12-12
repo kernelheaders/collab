@@ -56,6 +56,9 @@ pub(super) const SCHEMA: &[&str] = &[
     // tools not offered, until the screen shows them. No row: a new
     // conversation lists them first, one from before lists none
     "CREATE TABLE IF NOT EXISTS mcp_offers (id INTEGER PRIMARY KEY AUTO_INCREMENT, name TEXT NOT NULL UNIQUE, tools TEXT NOT NULL, notes TEXT NOT NULL)",
+    // A pending warning per conversation and tool (or ACP call fingerprint),
+    // found without searching the call journal.
+    "CREATE TABLE IF NOT EXISTS mcp_warnings (id INTEGER PRIMARY KEY AUTO_INCREMENT, scope TEXT NOT NULL UNIQUE, session TEXT NOT NULL, call TEXT NOT NULL)",
     // an OpenAI member's conversation, an item a row in its order, as the
     // model's service gave it or collab sent it: resumed from
     // here, as the request's input

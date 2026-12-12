@@ -16,7 +16,7 @@
 //! and the composer.
 
 use super::*;
-use crate::tui::{AGY_COMMAND_ANSWERS, AGY_COMMAND_WARNING, RULE_ANSWERS};
+use crate::tui::{AGY_COMMAND_ANSWERS, AGY_COMMAND_WARNING, MCP_ANSWERS, RULE_ANSWERS};
 
 impl App {
     /// A task that waits for the person's review: its done notice can be
@@ -127,6 +127,10 @@ impl App {
                 ask = ask
                     .prop("ask", serde_json::json!({ "text": AGY_COMMAND_WARNING, "allow": "Allow once", "deny": "Deny", "always": AGY_COMMAND_ANSWERS[1].0 }))
                     .prop("note", format!("{more}Ctrl+A saves approval"));
+            } else if e.ask.as_ref().is_some_and(|a| a.mcp) {
+                ask = ask
+                    .prop("ask", serde_json::json!({ "allow": MCP_ANSWERS[0].0, "always": MCP_ANSWERS[1].0, "deny": MCP_ANSWERS[2].0 }))
+                    .prop("note", format!("{more}Ctrl+Y allow once · Ctrl+A saves approval · Ctrl+N deny"));
             } else if self.answers().len() == RULE_ANSWERS.len() {
                 ask = ask
                     .prop("ask", serde_json::json!({ "allow": "Allow once", "deny": "Deny", "always": false }))

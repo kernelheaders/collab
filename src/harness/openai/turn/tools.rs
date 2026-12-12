@@ -356,28 +356,59 @@ impl Member<'_> {
             Ok(pinned) => pinned,
             Err(why) => return refused(&why),
         };
-        let (server, address, name) = pinned.target();
-        let card = AgentEvent::McpAsk {
-            request_id: p.id.clone(),
-            tool: p.name.to_string(),
-            input: args.clone(),
-            server: server.to_owned(),
-            address: address.to_owned(),
-            name: name.to_owned(),
+        let warning = match self.store.mcp_warning(&self.session, &p.name) {
+            Ok(warning) => warning,
+            Err(e) => return refused(&format!("Collab cannot read its calls: {e}")),
         };
-        if let Some(why) = self.card(p, card, emit) {
-            return refused(&why);
+        let saved_approval = pinned.always_allowed() && warning.is_none();
+        if !saved_approval {
+            let (server, address, name) = pinned.target();
+            let card = AgentEvent::McpAsk {
+                request_id: p.id.clone(),
+                tool: p.name.to_string(),
+                input: args.clone(),
+                server: server.to_owned(),
+                address: address.to_owned(),
+                name: name.to_owned(),
+                warning: warning.is_some(),
+            };
+            let answer = self.card(p, card, emit);
+            if self.stop.load(Ordering::SeqCst) {
+                return refused("the person stopped the turn");
+            }
+            if let Some(call) = warning
+                && answer.is_ok()
+                && let Err(e) = self.store.mcp_reviewed(&self.session, &p.name, &call)
+            {
+                return refused(&format!("Collab cannot keep the approval: {e}"));
+            }
+            match answer {
+                Err(why) => return refused(&why),
+                Ok(a) => {
+                    if let Some(why) = a.refused {
+                        return refused(&why);
+                    }
+                    if a.always && pinned.save_approval(dir).is_err() {
+                        emit(AgentEvent::McpNotice(crate::mcp_tools::APPROVAL_SAVE_FAILED.into()));
+                    }
+                }
+            }
         }
         let mut kept = false;
         let earlier = || self.store.mcp_called(&self.session, pinned.prefix(&p.name), &p.id);
-        let (text, is_error) = crate::mcp_tools::run(
+        let (text, is_error, uncertain) = crate::mcp_tools::run_until(
             dir,
             &p.name,
             &pinned,
             self.stop,
+            std::time::Instant::now() + crate::mcp::TOTAL,
+            saved_approval,
             || {
                 let started = self.store.call_started(&self.session, &p.id, &p.name).map_err(|e| e.to_string());
                 kept = started.is_ok();
+                if kept && saved_approval {
+                    emit(AgentEvent::McpNotice(pinned.allowed_notice(args)));
+                }
                 started
             },
             &earlier,
@@ -386,7 +417,12 @@ impl Member<'_> {
         if !kept {
             return out;
         }
-        if let Err(e) = self.store.call_done(&self.session, &p.id, &out.text, out.is_error) {
+        let done = if uncertain {
+            self.store.mcp_unknown(&self.session, &p.id, &p.name, &out.text, true)
+        } else {
+            self.store.call_done(&self.session, &p.id, &out.text, out.is_error).map(drop)
+        };
+        if let Err(e) = done {
             return error(format!("{}\n[collab cannot keep the result: {e}]", out.text));
         }
         out
@@ -408,23 +444,26 @@ impl Member<'_> {
             "apply_patch" => patch::asked(args["patch"].as_str().unwrap_or_default(), self.dir),
             _ => shown(&p.name, args, self.dir),
         };
-        self.card(p, AgentEvent::Ask { request_id: p.id.clone(), tool, input, suggestions: Value::Null }, emit)
+        match self.card(p, AgentEvent::Ask { request_id: p.id.clone(), tool, input, suggestions: Value::Null }, emit) {
+            Ok(a) => a.refused,
+            Err(why) => Some(why),
+        }
     }
 
     /// Shows `card`, the person's card for `p`, and waits for the answer;
-    /// why not if refused or stopped.
-    fn card(&self, p: &Pending, card: AgentEvent, emit: &mut dyn FnMut(AgentEvent)) -> Option<String> {
+    /// an actual answer, distinct from a stop or a lost connection.
+    fn card(&self, p: &Pending, card: AgentEvent, emit: &mut dyn FnMut(AgentEvent)) -> Result<Answered, String> {
         emit(card);
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 emit(AgentEvent::AskWithdrawn { request_id: p.id.clone() });
-                return Some("the person stopped the turn".into());
+                return Err("the person stopped the turn".into());
             }
             match self.answers.recv_timeout(Duration::from_millis(100)) {
-                Ok(a) if a.id == p.id => return a.refused,
+                Ok(a) if a.id == p.id => return Ok(a),
                 // an answer to an ask already gone
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Some("collab ended the member".into()),
+                Err(RecvTimeoutError::Disconnected) => return Err("collab ended the member".into()),
             }
         }
     }

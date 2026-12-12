@@ -213,7 +213,7 @@ fn turn_with_login(
     let mut events = Vec::new();
     m.turn("hi", &Settings { model: "gpt-test", effort: Some("low"), mode, window: None }, &mut items, &mut |e| {
         if let AgentEvent::Ask { request_id, .. } = &e {
-            tx.send(Answered { id: request_id.clone(), refused: Some("not now".into()) }).unwrap();
+            tx.send(Answered { id: request_id.clone(), refused: Some("not now".into()), always: false }).unwrap();
         }
         on(&e);
         events.push(e);

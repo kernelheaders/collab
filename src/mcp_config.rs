@@ -14,6 +14,7 @@
 
 //! The person's approved remote MCP servers, independent of any provider.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -70,6 +71,8 @@ pub struct Server {
     /// takes them from here, not from a process.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     definitions: Vec<Tool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    always_allow: BTreeMap<String, String>,
 }
 
 impl Server {
@@ -112,7 +115,24 @@ impl Server {
     }
 
     pub fn allows(&self, tool: &Tool) -> bool {
-        self.tools.contains(&fingerprint(tool))
+        self.approved_fingerprint(tool).is_some()
+    }
+
+    pub(crate) fn approved_fingerprint(&self, tool: &Tool) -> Option<String> {
+        let hash = fingerprint(tool);
+        self.has_fingerprint(&hash).then_some(hash)
+    }
+
+    pub(crate) fn has_fingerprint(&self, hash: &str) -> bool {
+        self.tools.iter().any(|approved| approved == hash)
+    }
+
+    pub(crate) fn always_allows(&self, tool: &str, hash: &str) -> bool {
+        self.always_allow.get(tool).is_some_and(|saved| saved == hash)
+    }
+
+    pub fn always_allowed_tools(&self) -> impl Iterator<Item = &str> {
+        self.always_allow.keys().map(String::as_str)
     }
 
     /// Compare the usable tool definitions, not their order in the reply.
@@ -143,11 +163,12 @@ pub fn read(dir: &Path, name: &str) -> io::Result<Option<Server>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(io::Error::other(format!("Cannot read MCP settings for {name}."))),
     };
-    let server: Server = serde_json::from_slice(&file).map_err(|_| io::Error::other(format!("Invalid MCP settings for {name}.")))?;
+    let mut server: Server = serde_json::from_slice(&file).map_err(|_| io::Error::other(format!("Invalid MCP settings for {name}.")))?;
     if !matches!(server.v, FORMAT | STDIO_FORMAT) || server.protocol != mcp::PROTOCOL {
         return Err(io::Error::other(format!("Unsupported MCP settings or protocol version for {name}.")));
     }
     server.check().map_err(io::Error::other)?;
+    server.always_allow.retain(|tool, hash| !tool.is_empty() && tool.len() <= mcp::NAME_MAX && server.tools.contains(hash));
     Ok(Some(server))
 }
 
@@ -269,6 +290,7 @@ pub fn save(dir: &Path, name: &str, address: &str, token: Option<&str>, tools: &
         args: Vec::new(),
         env: Vec::new(),
         definitions: Vec::new(),
+        always_allow: BTreeMap::new(),
     };
     publish(dir, name, server, token.map(|t| ("token", move |id: &str| format!("{id}\n{t}"))))
 }
@@ -291,6 +313,7 @@ pub fn save_stdio(dir: &Path, name: &str, program: &str, args: &[String], env: &
         args: args.to_vec(),
         env: env.iter().map(|(k, _)| k.clone()).collect(),
         definitions: tools.to_vec(),
+        always_allow: BTreeMap::new(),
     };
     let secrets = |id: &str| serde_json::to_string(&Secrets { id: id.to_owned(), env: env.to_vec() }).unwrap_or_default();
     publish(dir, name, server, (!env.is_empty()).then_some(("env", secrets)))
@@ -344,6 +367,56 @@ fn publish(dir: &Path, name: &str, mut server: Server, secret: Option<(&str, imp
         }
         return Err(io::Error::other(format!("Cannot save MCP server {name}.")));
     }
+    Ok(())
+}
+
+/// Save approval for a pinned tool, not a later registration or definition.
+pub(crate) fn allow_always(dir: &Path, name: &str, id: &str, tool: &str, hash: &str) -> io::Result<()> {
+    let _guard = lock(dir)?;
+    let mut server = read(dir, name)?
+        .filter(|s| s.registration() == id && s.has_fingerprint(hash))
+        .ok_or_else(|| io::Error::other("The MCP registration or approved tool changed."))?;
+    if !server.always_allows(tool, hash) {
+        server.always_allow.insert(tool.into(), hash.into());
+        rewrite(dir, name, &server)?;
+    }
+    Ok(())
+}
+
+pub fn revoke_always(dir: &Path, name: &str, tool: &str) -> io::Result<bool> {
+    revoke_matching(dir, name, tool, None)
+}
+
+pub(crate) fn revoke_matching(dir: &Path, name: &str, tool: &str, approval: Option<(&str, &str)>) -> io::Result<bool> {
+    checked_name(name)?;
+    if !settings_dir(dir)? {
+        return Ok(false);
+    }
+    let _guard = lock(dir)?;
+    let Some(mut server) = read(dir, name)? else { return Ok(false) };
+    if let Some((id, hash)) = approval
+        && (server.registration() != id || !server.always_allows(tool, hash))
+    {
+        return Ok(false);
+    }
+    if server.always_allow.remove(tool).is_none() {
+        return Ok(false);
+    }
+    rewrite(dir, name, &server)?;
+    Ok(true)
+}
+
+/// Replace the record atomically under the settings lock. Leave its secrets alone.
+fn rewrite(dir: &Path, name: &str, server: &Server) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(server)?;
+    if bytes.len() > mcp::BODY_MAX {
+        return Err(io::Error::other(format!("The settings of MCP server {name} are too large to save.")));
+    }
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    protect(pending.path())?;
+    pending.write_all(&bytes)?;
+    pending.as_file().sync_all()?;
+    pending.persist(dir.join(format!("{name}.json"))).map_err(|_| io::Error::other(format!("Cannot save MCP server {name}.")))?;
     Ok(())
 }
 

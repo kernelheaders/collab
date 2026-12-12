@@ -241,6 +241,7 @@ usage: collab mcp-server add NAME URL
        collab mcp-server add NAME [--env VAR]... -- COMMAND [ARG]...
        collab mcp-server list
        collab mcp-server remove NAME
+       collab mcp-server revoke NAME TOOL
 
 Add discovers tools at URL and asks before saving. Enter a bearer token at
 the hidden prompt, or leave it blank for a server that needs no token. Use
@@ -734,6 +735,15 @@ fn configure_mcp_server(args: &[String]) -> std::io::Result<()> {
             )?;
             if added {
                 mcp_server::added(name, io::stdout().lock())?;
+            }
+            Ok(())
+        }
+        ["revoke", name, tool] => {
+            person()?;
+            if mcp_config::revoke_always(&dir, name, tool)? {
+                println!("Revoked Always Allow for {}.", collab::mcp_tools::title(name, tool));
+            } else {
+                println!("No Always Allow approval for {}.", collab::mcp_tools::title(name, tool));
             }
             Ok(())
         }

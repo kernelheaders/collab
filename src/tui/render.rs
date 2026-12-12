@@ -834,6 +834,7 @@ pub(super) const ANSWERS: [(&str, bool, bool); 3] = [("Allow", true, false), ("A
 pub(super) const AGY_COMMAND_ANSWERS: [(&str, bool, bool); 3] =
     [("Allow once", true, false), ("Always allow “Run a command” (rule-approved Antigravity, this group)", true, true), ("Deny", false, false)];
 pub(super) const AGY_COMMAND_WARNING: &str = "Scripts can write to paths that collab cannot check.";
+pub(super) const MCP_ANSWERS: [(&str, bool, bool); 3] = [("Allow once", true, false), ("Always Allow", true, true), ("Deny", false, false)];
 
 /// The title and the previous target summary, separated when the ask arrives.
 /// Keep the wire key out of the title of known actions, but show unknown keys.

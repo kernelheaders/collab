@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::mcp::Tool;
-use crate::mcp_tools::{self, COLLAB, Pinned};
+use crate::mcp_tools::{self, Approval, COLLAB, Pinned};
 use crate::runtime::agents::AgentEvent;
 use crate::runtime::grant::Grants;
 use crate::runtime::hub::Hub;
@@ -47,6 +47,7 @@ pub(crate) struct Asked {
     full: String,
     args: Value,
     pinned: Pinned,
+    saved: AtomicBool,
 }
 
 /// An ask, pinned, or why its call cannot be pinned; an allowance.
@@ -159,7 +160,7 @@ fn titles(dir: &Path, tools: &[Tool]) -> Vec<(String, String)> {
 /// refuses it, `refusal`).
 pub(crate) fn asked(name: &str, dir: Option<&Path>, request_id: &str, call: &str, full: &str, args: &Value) -> Result<(String, String, String), String> {
     let pinned = pin(name, dir, full, args);
-    let ask = pinned.map(|pinned| Arc::new(Asked { full: full.to_owned(), args: args.clone(), pinned }));
+    let ask = pinned.map(|pinned| Arc::new(Asked { full: full.to_owned(), args: args.clone(), pinned, saved: AtomicBool::new(false) }));
     let target = ask.as_ref().map_err(Clone::clone).map(|a| {
         let (server, address, tool) = a.pinned.target();
         (server.to_owned(), address.to_owned(), tool.to_owned())
@@ -206,8 +207,43 @@ pub(crate) fn refusal(name: &str, request_id: &str) -> Option<String> {
 /// Member `name`'s answer to request `request_id`: allowed with `input`,
 /// the call may run once if `input` is the one pinned. The call's id when
 /// it may.
+pub(crate) fn answer_with_pin(name: &str, request_id: &str, input: Option<&Value>) -> Option<(String, Arc<Asked>)> {
+    let mut pinned = None;
+    let id = grants().answer(name, request_id, |ask| {
+        let ask = ask.ok().filter(|a| input.is_some_and(|i| *i == a.args))?;
+        pinned = Some(ask.clone());
+        Some(ask)
+    })?;
+    pinned.map(|pinned| (id, pinned))
+}
+
+#[cfg(test)]
 pub(crate) fn answered(name: &str, request_id: &str, input: Option<&Value>) -> Option<String> {
-    grants().answer(name, request_id, |ask| ask.ok().filter(|a| input.is_some_and(|i| *i == a.args)))
+    answer_with_pin(name, request_id, input).map(|(id, _)| id)
+}
+
+/// Mark this pending Claude request for one send under its saved approval.
+/// The worker checks the approval again before it sends the call.
+pub(crate) fn use_saved(name: &str, request_id: &str, input: &Value) -> bool {
+    let grants = grants();
+    let Some(Ok(ask)) = grants.asked(name, request_id) else { return false };
+    if ask.args != *input || !ask.pinned.always_allowed() {
+        return false;
+    }
+    ask.saved.store(true, Ordering::SeqCst);
+    true
+}
+
+impl Asked {
+    pub(crate) fn answer_notice(&self, dir: &Path, always: bool) -> Option<String> {
+        if self.saved.load(Ordering::SeqCst) {
+            Some(self.pinned.allowed_notice(&self.args))
+        } else if always && self.pinned.save_approval(dir).is_err() {
+            Some(mcp_tools::APPROVAL_SAVE_FAILED.into())
+        } else {
+            None
+        }
+    }
 }
 
 /// Member `name`'s allowance for `call` ends unused.
@@ -292,11 +328,13 @@ fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, 
     }
     let mut kept = false;
     let earlier = || store.mcp_called(&session, given.pinned.prefix(full), call);
-    let (text, is_error) = mcp_tools::run(
+    let (text, is_error, uncertain) = mcp_tools::run_until(
         dir,
         full,
         &given.pinned,
         stop,
+        Instant::now() + crate::mcp::TOTAL,
+        given.saved.load(Ordering::SeqCst),
         || {
             let started = store.call_started(&session, call, full).map_err(|e| e.to_string());
             kept = started.is_ok();
@@ -304,7 +342,10 @@ fn run(store: &Session, dir: Option<&Path>, name: &str, call: &str, full: &str, 
         },
         &earlier,
     );
-    if kept && let Err(e) = store.call_done(&session, call, &text, is_error) {
+    if kept
+        && let Err(e) =
+            if uncertain { store.mcp_unknown(&session, call, full, &text, true) } else { store.call_done(&session, call, &text, is_error).map(drop) }
+    {
         return (format!("{text}\n[collab cannot keep the result: {e}]"), true);
     }
     (text, is_error)
@@ -324,7 +365,7 @@ pub(crate) fn cut(store: &Session, name: &str) -> stoolap::Result<Vec<(String, S
 pub(crate) fn told(store: &Session, name: &str, cut: &[(String, String)]) -> stoolap::Result<()> {
     let session = mcp_calls(name);
     for (call, full) in cut {
-        store.call_done(&session, call, &unknown(full), true)?;
+        store.mcp_unknown(&session, call, full, &unknown(full), true)?;
     }
     Ok(())
 }
@@ -345,9 +386,9 @@ impl AcpNotices {
     pub(crate) fn pending(&mut self) -> stoolap::Result<Vec<(String, String)>> {
         let running = |id: &str| grants().is_running(&self.name, id);
         if !self.recovered {
-            for (id, _) in self.store.calls_started_in(&self.session)? {
+            for (id, full) in self.store.calls_started_in(&self.session)? {
                 if AcpKey::is_acp(&id) && !running(&id) {
-                    self.store.mcp_unknown(&self.session, &id, UNCERTAIN)?;
+                    self.store.mcp_unknown(&self.session, &id, AcpKey::selector(&id).unwrap_or(&full), UNCERTAIN, false)?;
                 }
             }
             self.recovered = true;
@@ -371,8 +412,9 @@ pub(crate) const ACP_APPROVAL: Duration = Duration::from_secs(170);
 pub(crate) const ACP_TOTAL: Duration = Duration::from_secs(178);
 
 pub(crate) enum Card {
-    Ask { event: AgentEvent, answer: Sender<bool>, warning: bool, stop: Arc<AtomicBool> },
+    Ask { event: AgentEvent, answer: Sender<Approval>, warning: bool, stop: Arc<AtomicBool> },
     Closed { request_id: String, expired: bool },
+    Notice(String),
 }
 
 struct AcpKey {
@@ -404,6 +446,11 @@ impl AcpKey {
     }
     fn prefix(&self) -> &str {
         &self.id[..self.fingerprint_end]
+    }
+
+    fn selector(id: &str) -> Option<&str> {
+        let (fingerprint, _) = id.rsplit_once(':')?;
+        id.get(..fingerprint.len() + 1)
     }
 }
 
@@ -445,58 +492,78 @@ impl AcpCall {
             Ok(pinned) => pinned,
             Err(why) => return (format!("{full} not run: {why}."), true, false),
         };
-        let session = mcp_calls(&self.name);
-        let warning = match store.mcp_has_unknown(&session, self.key.prefix()) {
-            Ok(warning) => warning,
-            Err(e) => return (format!("{full} not run: Collab cannot read its calls: {e}"), true, false),
-        };
-        let (server, address, name) = pinned.target();
-        let (answer, reply) = mpsc::channel();
-        if Instant::now() >= answer_by {
-            return refuse(EXPIRED);
-        }
-        if !hub.forwarded(
-            &self.name,
-            Card::Ask {
-                event: AgentEvent::McpAsk {
-                    request_id: self.key.id.clone(),
-                    tool: full.into(),
-                    input: args,
-                    server: server.into(),
-                    address: address.into(),
-                    name: name.into(),
-                },
-                answer,
-                warning,
-                stop: self.stop.clone(),
-            },
-        ) {
-            return refuse("Collab cannot show the approval card.");
-        }
-        let decision = loop {
-            if self.stop.load(Ordering::SeqCst) || hub.stop_flag().load(Ordering::SeqCst) {
-                break Err("Collab stopped the call.");
-            }
-            let left = answer_by.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break Err(EXPIRED);
-            }
-            match reply.recv_timeout(left.min(Duration::from_millis(20))) {
-                Ok(_) if Instant::now() >= answer_by => break Err(EXPIRED),
-                Ok(false) => break Err("The person denied the call in Collab."),
-                Ok(true) => break Ok(()),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break Err("Collab closed the approval card."),
-            }
-        };
-        drop(reply);
-        if let Err(why) = decision {
-            hub.forwarded(&self.name, Card::Closed { request_id: self.key.id.clone(), expired: why == EXPIRED });
-            return refuse(why);
-        }
         let Some(dir) = dir else {
             return refuse("This member has no MCP server settings.");
         };
+        let session = mcp_calls(&self.name);
+        let warning = match store.mcp_warning(&session, self.key.prefix()) {
+            Ok(warning) => warning,
+            Err(e) => return (format!("{full} not run: Collab cannot read its calls: {e}"), true, false),
+        };
+        let saved_approval = pinned.always_allowed() && warning.is_none();
+        if !saved_approval {
+            let (server, address, name) = pinned.target();
+            let (answer, reply) = mpsc::channel();
+            if Instant::now() >= answer_by {
+                return refuse(EXPIRED);
+            }
+            if !hub.forwarded(
+                &self.name,
+                Card::Ask {
+                    event: AgentEvent::McpAsk {
+                        request_id: self.key.id.clone(),
+                        tool: full.into(),
+                        input: args.clone(),
+                        server: server.into(),
+                        address: address.into(),
+                        name: name.into(),
+                        warning: false,
+                    },
+                    answer,
+                    warning: warning.is_some(),
+                    stop: self.stop.clone(),
+                },
+            ) {
+                return refuse("Collab cannot show the approval card.");
+            }
+            let decision = loop {
+                if self.stop.load(Ordering::SeqCst) || hub.stop_flag().load(Ordering::SeqCst) {
+                    break Err("Collab stopped the call.");
+                }
+                let left = answer_by.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break Err(EXPIRED);
+                }
+                match reply.recv_timeout(left.min(Duration::from_millis(20))) {
+                    Ok(_) if Instant::now() >= answer_by => break Err(EXPIRED),
+                    Ok(approval) => break Ok(approval),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break Err("Collab closed the approval card."),
+                }
+            };
+            drop(reply);
+            let approval = match decision {
+                Ok(approval) => approval,
+                Err(why) => {
+                    hub.forwarded(&self.name, Card::Closed { request_id: self.key.id.clone(), expired: why == EXPIRED });
+                    return refuse(why);
+                }
+            };
+            if plan() || self.stop.load(Ordering::SeqCst) || hub.stop_flag().load(Ordering::SeqCst) {
+                return refuse("Collab stopped the call.");
+            }
+            if let Some(call) = warning
+                && let Err(e) = store.mcp_reviewed(&session, self.key.prefix(), &call)
+            {
+                return (format!("{full} not run: Collab cannot keep the approval: {e}"), true, false);
+            }
+            if approval == Approval::Deny {
+                return refuse("The person denied the call in Collab.");
+            }
+            if approval == Approval::Always && pinned.save_approval(dir).is_err() {
+                hub.forwarded(&self.name, Card::Notice(mcp_tools::APPROVAL_SAVE_FAILED.into()));
+            }
+        }
         if plan() {
             return refuse("A personal MCP tool cannot run in plan mode.");
         }
@@ -508,12 +575,16 @@ impl AcpCall {
             &pinned,
             &self.stop,
             end_by,
+            saved_approval,
             || {
                 if plan() {
                     return Err("A personal MCP tool cannot run in plan mode".into());
                 }
                 store.call_started(&session, &self.key.id, full).map_err(|e| e.to_string())?;
                 kept.set(true);
+                if saved_approval {
+                    hub.forwarded(&self.name, Card::Notice(pinned.allowed_notice(&args)));
+                }
                 Ok(())
             },
             &earlier,
@@ -524,8 +595,11 @@ impl AcpCall {
             (false, _) => text,
         };
         if kept.get() {
-            let done =
-                if uncertain { store.mcp_unknown(&session, &self.key.id, &text) } else { store.call_done(&session, &self.key.id, &text, is_error).map(drop) };
+            let done = if uncertain {
+                store.mcp_unknown(&session, &self.key.id, self.key.prefix(), &text, false)
+            } else {
+                store.call_done(&session, &self.key.id, &text, is_error).map(drop)
+            };
             if let Err(e) = done {
                 return (format!("{text}\n[Collab cannot keep the result: {e}]"), true, false);
             }

@@ -761,6 +761,11 @@ fn answer_open(store: &Session, session: &str, items: &mut Vec<Box<RawValue>>) -
     for (id, name) in open {
         let text = match store.call_of(session, &id).map_err(io::Error::other)? {
             Some(store::Call::Done { text, .. }) => text,
+            Some(store::Call::Started(_)) if name.starts_with(crate::mcp_tools::OPENAI) && !name.starts_with(crate::mcp_tools::COLLAB) => {
+                let text = super::turn::unknown(&name);
+                store.mcp_unknown(session, &id, &name, &text, true).map_err(io::Error::other)?;
+                text
+            }
             // kept for none: it changed nothing
             None if super::turn::UNKEPT.contains(&&*name) => format!("{name} not run: collab stopped first. Call it again."),
             _ => super::turn::unknown(&name),
@@ -1145,11 +1150,11 @@ impl Harness for OpenAi {
         if request_id.starts_with(super::turn::PLAN_ASK) {
             return Ok(());
         }
-        let refused = match answer {
-            Answer::Allow { .. } => None,
-            Answer::Deny(why) => Some(why.to_owned()),
+        let (refused, always) = match answer {
+            Answer::Allow { always, .. } => (None, always),
+            Answer::Deny(why) => (Some(why.to_owned()), false),
         };
-        self.answers.send(Answered { id: request_id.to_owned(), refused }).map_err(|_| io::Error::other("the member has ended"))
+        self.answers.send(Answered { id: request_id.to_owned(), refused, always }).map_err(|_| io::Error::other("the member has ended"))
     }
 
     /// Ends the turn and the thread: the stream and a running command see

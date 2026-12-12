@@ -226,6 +226,7 @@ impl Session {
     pub fn items_drop(&self, session: &str) -> Result<()> {
         self.items_drop.execute((session,))?;
         self.prompt_drop.execute((session,))?;
+        self.mcp_warnings_drop(session)?;
         Ok(())
     }
 

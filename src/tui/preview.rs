@@ -265,6 +265,7 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
                     server: "docs".into(),
                     address: "https://docs.example.invalid/mcp/v1".into(),
                     name: "search".into(),
+                    warning: false,
                 },
             );
         }
@@ -283,6 +284,7 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
                     server: "orders".into(),
                     address: crate::mcp::stdio::shown("/opt/tools/stoolap-mcp/node_modules/.bin/stoolap-mcp", &args),
                     name: "query".into(),
+                    warning: false,
                 },
             );
         }

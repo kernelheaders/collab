@@ -73,6 +73,7 @@ fn cache_ttl(route: Route, model: &str, usage: &responses::Usage) -> Option<Dura
 pub struct Answered {
     pub id: String,
     pub refused: Option<String>,
+    pub always: bool,
 }
 
 /// Member::fresh: the instructions and tools from the web search's offer

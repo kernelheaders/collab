@@ -50,6 +50,39 @@ fn card(name: &str, dir: &Path, request: &str, call: &str, args: &Value, allow: 
     answered(name, request, allow.then_some(args));
 }
 
+#[test]
+fn a_claude_saved_approval_still_needs_the_bound_permission_and_can_be_revoked() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("mcp");
+    let log = fixture(&dir);
+    let s = store();
+    let member = "claude-saved";
+    let args = json!({"text":"one"});
+    let changed = json!({"text":"two"});
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
+    asked(member, Some(&dir), "r1", "c1", FULL, &args).unwrap();
+    assert!(!use_saved(member, "r1", &args));
+    let (_, once) = answer_with_pin(member, "r1", Some(&args)).unwrap();
+    assert!(once.answer_notice(&dir, true).is_none());
+    assert!(!send(&s, &dir, member, "c1", &args).1);
+    assert!(send(&s, &dir, member, "unasked", &changed).1);
+    asked(member, Some(&dir), "r2", "c2", FULL, &changed).unwrap();
+    assert!(!use_saved(member, "r2", &args));
+    assert!(use_saved(member, "r2", &changed));
+    let (_, saved) = answer_with_pin(member, "r2", Some(&changed)).unwrap();
+    assert!(saved.answer_notice(&dir, false).unwrap().contains("Arguments: {\"text\":\"two\"}"));
+    assert!(!send(&s, &dir, member, "c2", &changed).1);
+    assert!(!send(&s, &dir, member, "c2", &changed).1);
+    asked(member, Some(&dir), "r3", "c3", FULL, &args).unwrap();
+    assert!(use_saved(member, "r3", &args));
+    answered(member, "r3", Some(&args)).unwrap();
+    assert!(mcp_config::revoke_always(&dir, "fixture", "fixture_echo").unwrap());
+    assert!(send(&s, &dir, member, "c3", &args).0.contains("revoked"));
+    asked(member, Some(&dir), "r4", "c4", FULL, &args).unwrap();
+    assert!(!use_saved(member, "r4", &args));
+    assert_eq!(requests(&log, "tools/call"), 2);
+}
+
 /// The server's `tools/list` names a person's tool `<server>__<tool>`:
 /// none of collab's own tools has `__`, so the hook tells them apart.
 #[test]
@@ -269,22 +302,22 @@ fn acp_cards_stop_expire_and_send_once_per_answer() {
         let (id1, yes) = card();
         let (id2, no) = card();
         assert_ne!(id1, id2);
-        yes.send(true).unwrap();
-        no.send(false).unwrap();
+        yes.send(Approval::Once).unwrap();
+        no.send(Approval::Deny).unwrap();
     });
     assert_eq!(requests(&log, "tools/call"), 1);
     std::thread::scope(|scope| {
         let running = scope.spawn(|| run(&offer(), Duration::from_secs(5)));
         let (_, yes) = card();
         revoke(member);
-        let _ = yes.send(true);
+        let _ = yes.send(Approval::Once);
         assert!(running.join().unwrap().0.contains("stopped"));
     });
     std::thread::scope(|scope| {
         let running = scope.spawn(|| run(&offer(), Duration::from_millis(200)));
         let (id, yes) = card();
         assert_eq!(running.join().unwrap(), (EXPIRED.into(), true, false));
-        assert!(yes.send(true).is_err());
+        assert!(yes.send(Approval::Once).is_err());
         assert!(matches!(rx.recv_timeout(Duration::from_secs(1)).unwrap().1, Card::Closed { request_id, expired: true } if request_id == id));
     });
     assert_eq!(requests(&log, "tools/call"), 1);
@@ -309,7 +342,7 @@ fn acp_stop_after_send_ends_it_and_leaves_an_undelivered_notice() {
         let running =
             scope.spawn(|| call.run(&hub, &s, Some(&dir), FULL, input.clone(), now + Duration::from_secs(3), now + Duration::from_secs(15), || false));
         let (_, Card::Ask { answer, .. }) = rx.recv_timeout(Duration::from_secs(3)).unwrap() else { panic!("expected a card") };
-        answer.send(true).unwrap();
+        answer.send(Approval::Once).unwrap();
         while requests(&log, "tools/call") == 0 {
             assert!(Instant::now() < now + Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));
@@ -330,7 +363,9 @@ fn acp_stop_after_send_ends_it_and_leaves_an_undelivered_notice() {
 fn acp_deadline_returns_uncertainty_but_does_not_send_twice() {
     let disk = tempfile::tempdir().unwrap();
     let dir = &disk.path().join("mcp");
-    let (url, log) = serve(|req| if req.json()["method"] == "tools/call" { None } else { recorded("call_json")(req) });
+    let first = AtomicBool::new(true);
+    let (url, log) =
+        serve(move |req| if req.json()["method"] == "tools/call" && first.swap(false, Ordering::SeqCst) { None } else { recorded("call_json")(req) });
     mcp_config::save(dir, "fixture", &url, Some(TOKEN), &[echo()]).unwrap();
     let s = store();
     let hub = Hub::new(store()).unwrap();
@@ -345,7 +380,7 @@ fn acp_deadline_returns_uncertainty_but_does_not_send_twice() {
         let running =
             scope.spawn(|| call.run(&hub, &s, Some(dir), FULL, args.clone(), started + Duration::from_secs(2), started + Duration::from_secs(3), || false));
         let (_, Card::Ask { answer, warning: false, .. }) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!("expected first card") };
-        answer.send(true).unwrap();
+        answer.send(Approval::Always).unwrap();
         assert_eq!(running.join().unwrap(), (UNCERTAIN.into(), true, true));
     });
     assert_eq!(requests(&log, "tools/call"), 1);
@@ -359,10 +394,17 @@ fn acp_deadline_returns_uncertainty_but_does_not_send_twice() {
     std::thread::scope(|scope| {
         let running = scope.spawn(|| again.run(&hub, &s, Some(dir), FULL, args.clone(), now + Duration::from_secs(2), now + Duration::from_secs(3), || false));
         let (_, Card::Ask { answer, warning: true, .. }) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!("uncertain call needs a warning") };
-        answer.send(false).unwrap();
+        answer.send(Approval::Deny).unwrap();
         assert!(running.join().unwrap().0.contains("denied"));
     });
     assert_eq!(requests(&log, "tools/call"), 1);
+    let now = Instant::now();
+    let saved = AcpCall::begin(member, FULL, &args, Arc::default()).unwrap();
+    let result = saved.run(&hub, &s, Some(dir), FULL, args, now, now + Duration::from_secs(2), || false);
+    assert!(!result.1, "{result:?}");
+    assert!(matches!(rx.try_recv().unwrap().1, Card::Notice(note) if note.contains("fixture · fixture_echo") && note.contains("Always Allow")));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(requests(&log, "tools/call"), 2);
 }
 
 #[test]
@@ -376,12 +418,6 @@ fn acp_effect_cut_between_send_and_reply_is_not_retried() {
         let dir = at.join("mcp");
         list(&s, Some(&dir), MEMBER, &AtomicBool::new(false));
         let hub = Hub::new(store()).unwrap();
-        let (tx, rx) = mpsc::channel();
-        hub.set_forwarded(tx, false);
-        let _answer = std::thread::spawn(move || {
-            let (_, Card::Ask { answer, .. }) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("expected a card") };
-            answer.send(true).unwrap();
-        });
         let acp = AcpCall::begin(MEMBER, FULL, &input, Arc::default()).unwrap();
         let t = Instant::now();
         panic!("the call is held: {:?}", acp.run(&hub, &s, Some(&dir), FULL, input, t + Duration::from_secs(15), t + Duration::from_secs(30), || false));
@@ -389,7 +425,9 @@ fn acp_effect_cut_between_send_and_reply_is_not_retried() {
     let disk = tempfile::tempdir().unwrap();
     let dir = disk.path().join("mcp");
     let (url, log) = serve(|req| if req.json()["method"] == "tools/call" { None } else { recorded("call_json")(req) });
-    mcp_config::save(&dir, "fixture", &url, Some(TOKEN), &[echo()]).unwrap();
+    let tool = echo();
+    mcp_config::save(&dir, "fixture", &url, Some(TOKEN), std::slice::from_ref(&tool)).unwrap();
+    mcp_tools::pin(&dir, MEMBER, COLLAB, FULL, &tool.description, &tool.input_schema, &input).unwrap().save_approval(&dir).unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "runtime::forward::tests::acp_effect_cut_between_send_and_reply_is_not_retried"])
         .env(CHILD, disk.path())
@@ -411,9 +449,21 @@ fn acp_effect_cut_between_send_and_reply_is_not_retried() {
     notices.delivered(&pending[0].0).unwrap();
     assert!(notices.pending().unwrap().is_empty());
     let key = AcpKey::new(FULL, &input).unwrap();
-    assert!(s.mcp_has_unknown(&mcp_calls(MEMBER), key.prefix()).unwrap());
-    assert!(!s.mcp_has_unknown(&mcp_calls("other"), key.prefix()).unwrap());
-    assert!(!s.mcp_has_unknown(&mcp_calls(MEMBER), AcpKey::new(FULL, &json!({"text":"different"})).unwrap().prefix()).unwrap());
+    assert!(s.mcp_warning(&mcp_calls(MEMBER), key.prefix()).unwrap().is_some());
+    assert!(s.mcp_warning(&mcp_calls("other"), key.prefix()).unwrap().is_none());
+    assert!(s.mcp_warning(&mcp_calls(MEMBER), AcpKey::new(FULL, &json!({"text":"different"})).unwrap().prefix()).unwrap().is_none());
+    list(&s, Some(&dir), MEMBER, &AtomicBool::new(false));
+    let hub = Hub::new(store()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    hub.set_forwarded(tx, false);
+    let again = AcpCall::begin(MEMBER, FULL, &input, Arc::default()).unwrap();
+    let now = Instant::now();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| again.run(&hub, &s, Some(&dir), FULL, input, now + Duration::from_secs(3), now + Duration::from_secs(4), || false));
+        let (_, Card::Ask { answer, warning: true, .. }) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!("crash must require a warning") };
+        answer.send(Approval::Deny).unwrap();
+        assert!(waiting.join().unwrap().0.contains("denied"));
+    });
     assert_eq!(requests(&log, "tools/call"), 1);
 }
 
@@ -716,7 +766,7 @@ fn claude_and_antigravity_members_read_what_their_earlier_call_wrote_to_a_real_l
             let running =
                 scope.spawn(|| acp_call.run(&hub, &s, Some(&dir), &full, args.clone(), now + Duration::from_secs(10), now + Duration::from_secs(20), || false));
             let (_, Card::Ask { answer, .. }) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("expected a card") };
-            answer.send(true).unwrap();
+            answer.send(Approval::Once).unwrap();
             running.join().unwrap()
         });
         assert!(by_acp.starts_with(mcp_tools::OUTPUT_HEAD) && !uncertain, "{by_acp}");
@@ -746,7 +796,7 @@ fn an_antigravity_call_to_a_local_server_past_its_deadline_is_uncertain_and_the_
         std::thread::scope(|scope| {
             let running = scope.spawn(|| call.run(&hub, &s, Some(&f.dir), LOCAL, args.clone(), now + answer_by, now + end_by, || false));
             let (_, Card::Ask { answer, .. }) = rx.recv_timeout(Duration::from_secs(3)).unwrap() else { panic!("expected a card") };
-            answer.send(true).unwrap();
+            answer.send(Approval::Once).unwrap();
             running.join().unwrap()
         })
     };

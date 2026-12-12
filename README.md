@@ -320,6 +320,7 @@ Add a server for all members from your terminal, outside collab:
 collab mcp-server add docs https://docs.example.com/mcp
 collab mcp-server add notes --env NOTES_TOKEN -- notes-mcp --stdio
 collab mcp-server list
+collab mcp-server revoke docs search
 collab mcp-server remove docs
 ```
 
@@ -375,15 +376,22 @@ in collab: collab sends every request and runs every command itself. A member do
 whose full name is longer than 64 characters. `collab doctor` names each
 such tool.
 
-Every call needs your approval, even in `auto`. The card shows the full
+Calls ask for your approval by default, even in `auto`. The card shows the full
 destination and the data to send. It controls whether collab sends the data,
-not what the server does after it receives it. Each yes allows one call. On
-an Antigravity member, a card that you do not answer in 170 seconds closes,
+not what the server does after it receives it. **Allow once** approves only
+that call. **Always Allow** approves this tool on this server for all members
+and conversations, with any arguments. The stream shows when Collab uses this
+approval. Use `collab mcp-server list` to see saved approvals and
+`collab mcp-server revoke NAME TOOL` to remove one without removing the server.
+Revoking an approval does not recall a request already sent. If the tool
+definition changes or you remove and re-add the server, the approval ends.
+An unknown result can bring back the card with a warning before another call.
+On an Antigravity member, a card that you do not answer in 170 seconds closes,
 and collab sends nothing: Antigravity 1.5.30 ends a tool call after 180
 seconds. Plan mode, subagents and `/btw` do not call these
 tools. If collab stops while a call runs, it does not send the call again:
 the member reads the result or that the result is unknown. Collab does not
-support permanent approval, servers from repository files, or a server's
+support servers from repository files or a server's
 own requests, resources and prompts. The member rules that protect your
 settings are not an operating system sandbox.
 
@@ -391,7 +399,7 @@ Claude Code and Antigravity members also keep the MCP servers in their own
 settings. Collab does not change those servers or show a card for them.
 Collab checks repository launch files before it starts either kind of
 member. This check does not apply to the servers added here or replace
-the per-call approval card.
+approval for personal MCP tools.
 
 ### Repository trust
 

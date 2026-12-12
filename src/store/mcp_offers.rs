@@ -40,6 +40,10 @@ pub fn move_calls(name: &str) -> String {
     format!("move:{name}")
 }
 
+fn warning_key(session: &str, tool: &str) -> String {
+    format!("{}:{session}{tool}", session.len())
+}
+
 impl Session {
     /// What member `name`'s conversation is offered: as kept; due when
     /// none is kept and the member has no conversation to go on with.
@@ -91,11 +95,30 @@ impl Session {
     }
 
     /// Keep an uncertain MCP call separately from a server's actual error.
-    pub(crate) fn mcp_unknown(&self, session: &str, call: &str, result: &str) -> Result<()> {
-        self.db.execute(
-            "UPDATE calls SET status = 'mcp_unknown', result = $3, is_error = TRUE WHERE session = $1 AND call = $2 AND status = 'started'",
-            (session, call, result),
+    pub(crate) fn mcp_unknown(&self, session: &str, call: &str, tool: &str, result: &str, notified: bool) -> Result<()> {
+        let mut tx = self.db.begin()?;
+        let changed = tx.execute(
+            "UPDATE calls SET status = $4, result = $3, is_error = TRUE WHERE session = $1 AND call = $2 AND status = 'started'",
+            (session, call, result, if notified { "mcp_notified" } else { "mcp_unknown" }),
         )?;
+        if changed != 0 {
+            tx.execute(
+                "INSERT INTO mcp_warnings (scope, session, call) VALUES ($1, $2, $3) ON CONFLICT (scope) DO UPDATE SET call = $3",
+                (warning_key(session, tool), session, call),
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub(crate) fn mcp_warning(&self, session: &str, tool: &str) -> Result<Option<String>> {
+        let mut rows = self.db.query("SELECT call FROM mcp_warnings WHERE scope = $1", (warning_key(session, tool),))?;
+        if rows.advance() { Ok(Some(text(rows.current_row(), 0).to_owned())) } else { rows.error().map_or(Ok(None), Err) }
+    }
+
+    /// A card answered by the person acknowledges the warning it showed,
+    /// not a later call whose result became unknown while the card was open.
+    pub(crate) fn mcp_reviewed(&self, session: &str, tool: &str, call: &str) -> Result<()> {
+        self.db.execute("DELETE FROM mcp_warnings WHERE scope = $1 AND call = $2", (warning_key(session, tool), call))?;
         Ok(())
     }
 
@@ -114,12 +137,9 @@ impl Session {
         rows.error().map_or(Ok(out), Err)
     }
 
-    pub(crate) fn mcp_has_unknown(&self, session: &str, prefix: &str) -> Result<bool> {
-        let mut rows = self.db.query(
-            "SELECT call FROM calls WHERE session = $1 AND status IN ('mcp_unknown', 'mcp_notified') AND call LIKE $2 LIMIT 1",
-            (session, format!("{prefix}%")),
-        )?;
-        if rows.advance() { Ok(true) } else { rows.error().map_or(Ok(false), Err) }
+    pub(super) fn mcp_warnings_drop(&self, session: &str) -> Result<()> {
+        self.db.execute("DELETE FROM mcp_warnings WHERE session = $1", (session,))?;
+        Ok(())
     }
 
     /// Whether `session` has a call other than `call` of a tool whose
@@ -142,6 +162,7 @@ impl Session {
     pub(super) fn mcp_offer_drop(&self, name: &str) -> Result<()> {
         self.db.execute("DELETE FROM mcp_offers WHERE name = $1", (name,))?;
         self.db.execute("DELETE FROM calls WHERE session = $1", (mcp_calls(name),))?;
+        self.mcp_warnings_drop(&mcp_calls(name))?;
         Ok(())
     }
 }
@@ -159,4 +180,30 @@ fn offer_reads_take_their_indexes() {
     check(&db, "offered", "SELECT tools, notes FROM mcp_offers WHERE name = $1", ("ann",), "Index", false);
     check(&db, "dropped", "DELETE FROM mcp_offers WHERE name = $1", ("ann",), "Index", false);
     check(&db, "started", "SELECT call, tool FROM calls WHERE session = $1 AND status = 'started'", ("mcp:ann",), "calls_key", false);
+    check(&db, "warning", "SELECT call FROM mcp_warnings WHERE scope = $1", ("7:mcp:annt",), "Index", false);
+}
+
+#[cfg(test)]
+#[test]
+fn reviews_do_not_erase_a_later_warning_and_the_journal_changes_atomically() {
+    let db = Database::open("memory://").unwrap();
+    init_schema(&db).unwrap();
+    let s = Session::new(db.clone()).unwrap();
+    let (session, tool) = ("mcp:ann", "mcp__collab__example__echo");
+    s.call_started(session, "lost", tool).unwrap();
+    db.execute("DROP TABLE mcp_warnings", ()).unwrap();
+    assert!(s.mcp_unknown(session, "lost", tool, "unknown", false).is_err());
+    assert!(matches!(s.call_of(session, "lost").unwrap(), Some(Call::Started(_))));
+    init_schema(&db).unwrap();
+    s.mcp_unknown(session, "lost", tool, "unknown", false).unwrap();
+    let shown = s.mcp_warning(session, tool).unwrap().unwrap();
+    assert_eq!(shown, "lost");
+    s.call_started(session, "later", tool).unwrap();
+    s.mcp_unknown(session, "later", tool, "unknown too", false).unwrap();
+    s.mcp_unknown_notified(session, "later").unwrap();
+    s.mcp_reviewed(session, tool, &shown).unwrap();
+    assert_eq!(s.mcp_warning(session, tool).unwrap().as_deref(), Some("later"));
+    assert!(s.mcp_warning("mcp:bob", tool).unwrap().is_none());
+    s.mcp_offer_drop("ann").unwrap();
+    assert!(s.mcp_warning(session, tool).unwrap().is_none());
 }

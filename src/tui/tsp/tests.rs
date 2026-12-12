@@ -204,10 +204,12 @@ fn an_mcp_card_names_the_server_and_the_tool_in_tern() {
             server: "stoolap".into(),
             address: "https://mcp.example.invalid/v1".into(),
             name: "version".into(),
+            warning: false,
         },
     );
     let screen = app.view().regions().iter().flatten().map(|n| n.to_json().to_string()).collect::<String>();
     assert!(screen.contains("\"title\":\"stoolap\"") && screen.contains("· version") && !screen.contains("mcp__"), "{screen}");
+    assert!(screen.contains("\"always\":\"Always Allow\"") && screen.contains(crate::mcp_tools::APPROVAL_SCOPE), "{screen}");
 }
 
 #[test]
@@ -5950,4 +5952,32 @@ fn tern_pickers_show_preloaded_antigravity_models_on_first_frame_and_send_zero_b
             "{after_fail}"
         );
     }
+}
+#[cfg(test)]
+#[test]
+#[ignore]
+fn mcp_card_frame_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = crate::tui::staged("mcp-ask").unwrap();
+    app.tern = std::env::var_os("TERN_UI").is_some();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    let mut draw = || {
+        if app.tern {
+            drop(std::hint::black_box(app.view()));
+        } else {
+            std::hint::black_box(term.draw(|frame| app.draw(frame)).unwrap());
+        }
+    };
+    draw();
+    let n = 3000;
+    let (a, b, start) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), Instant::now());
+    for _ in 0..n {
+        draw();
+    }
+    println!(
+        "MCP card: {} allocations, {} B, {:?} per frame",
+        (crate::ALLOCS.load(Relaxed) - a) / u64::from(n),
+        (crate::ALLOC_BYTES.load(Relaxed) - b) / u64::from(n),
+        start.elapsed() / n
+    );
 }

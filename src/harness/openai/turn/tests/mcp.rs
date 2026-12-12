@@ -51,6 +51,20 @@ fn mcp_turn(
     mcp: &Path,
     tools: &mut Box<RawValue>,
     stop: &AtomicBool,
+    answer: impl FnMut(&AgentEvent) -> Option<Option<String>>,
+) -> Vec<AgentEvent> {
+    mcp_turn_answer(url, store, mode, mcp, tools, stop, false, answer)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mcp_turn_answer(
+    url: &str,
+    store: &Session,
+    mode: &str,
+    mcp: &Path,
+    tools: &mut Box<RawValue>,
+    stop: &AtomicBool,
+    always: bool,
     mut answer: impl FnMut(&AgentEvent) -> Option<Option<String>>,
 ) -> Vec<AgentEvent> {
     let (tx, rx): (Sender<Answered>, _) = channel();
@@ -88,15 +102,15 @@ fn mcp_turn(
         if let AgentEvent::McpAsk { request_id, .. } = &e
             && let Some(refused) = answer(&e)
         {
-            tx.send(Answered { id: request_id.clone(), refused }).unwrap();
+            tx.send(Answered { id: request_id.clone(), refused, always }).unwrap();
         }
         events.push(e);
     });
     events
 }
 
-/// In default, acceptEdits and auto each call asks on a card, with no
-/// lasting choice; approved, the server gets the body the card showed,
+/// In default, acceptEdits and auto a call without a grant asks on a card;
+/// approved, the server gets the body the card showed,
 /// and the model reads its result as data. In plan mode it is refused,
 /// with no card and no request.
 #[test]
@@ -126,6 +140,63 @@ fn an_mcp_call_asks_in_each_mode_but_plan_and_sends_what_the_card_showed() {
             assert_eq!(mcp_calls(&log), [crate::mcp::call_body("fixture_echo", &args)], "{mode}");
         }
     }
+}
+
+#[test]
+fn always_allow_is_one_send_and_an_unknown_result_requires_a_new_card() {
+    let (_disk, dir, address, log) = approved();
+    let s = db();
+    let stop = AtomicBool::new(false);
+    let turn = |id, value, mode, always, reply: Option<&str>| {
+        let (url, _) = server(vec![Some(calls(id, FULL, serde_json::json!({"text": value}))), Some(answer("ok"))]);
+        mcp_turn_answer(&url, &s, mode, &dir, &mut offered(), &stop, always, |_| Some(reply.map(str::to_owned)))
+    };
+    let first = turn("c1", "first", "default", true, None);
+    assert!(first.iter().any(|e| matches!(e, AgentEvent::McpAsk { warning: false, .. })));
+    assert_eq!(mcp_calls(&log).len(), 1);
+    let next = turn("c2", "different", "auto", false, None);
+    assert!(!next.iter().any(|e| matches!(e, AgentEvent::McpAsk { .. })));
+    assert!(next.iter().any(|e| matches!(e, AgentEvent::McpNotice(note) if note.contains("fixture · fixture_echo") && note.contains("different"))));
+    assert_eq!(mcp_calls(&log).len(), 2);
+    let plan = turn("plan", "none", "plan", false, None);
+    assert!(!plan.iter().any(|e| matches!(e, AgentEvent::McpAsk { .. } | AgentEvent::McpNotice(_))));
+    assert_eq!(mcp_calls(&log).len(), 2);
+
+    s.call_started("s1", "lost", FULL).unwrap();
+    s.mcp_unknown("s1", "lost", FULL, "unknown outcome", true).unwrap();
+    let reviewed = turn("c3", "changed args", "auto", false, Some("not now"));
+    assert!(reviewed.iter().any(|e| matches!(e, AgentEvent::McpAsk { warning: true, .. })));
+    assert_eq!(mcp_calls(&log).len(), 2);
+    let after = turn("c4", "after review", "auto", false, None);
+    assert!(!after.iter().any(|e| matches!(e, AgentEvent::McpAsk { .. })));
+    assert_eq!(mcp_calls(&log).len(), 3);
+    assert!(mcp_config::revoke_always(&dir, "fixture", "fixture_echo").unwrap());
+    assert!(turn("c5", "after revoke", "auto", false, Some("not now")).iter().any(|e| matches!(e, AgentEvent::McpAsk { .. })));
+    assert_eq!(mcp_calls(&log).len(), 3);
+    s.call_started("s1", "lost-again", FULL).unwrap();
+    s.mcp_unknown("s1", "lost-again", FULL, "unknown outcome", true).unwrap();
+    mcp_config::remove(&dir, "fixture").unwrap();
+    mcp_config::save(&dir, "fixture", &address, None, &[echo()]).unwrap();
+    assert!(turn("c6", "after re-add", "auto", false, Some("not now")).iter().any(|e| matches!(e, AgentEvent::McpAsk { warning: true, .. })));
+    assert!(turn("c7", "after review", "auto", false, Some("not now")).iter().any(|e| matches!(e, AgentEvent::McpAsk { warning: false, .. })));
+    assert_eq!(mcp_calls(&log).len(), 3);
+}
+
+#[test]
+fn a_failed_approval_save_allows_one_call_and_reports_it() {
+    let (_disk, dir, _, log) = approved();
+    let s = db();
+    let lock = std::fs::File::options().read(true).write(true).open(dir.join(".lock")).unwrap();
+    lock.try_lock().unwrap();
+    let (url, _) = server(vec![Some(calls("c1", FULL, serde_json::json!({"text":"once"}))), Some(answer("ok"))]);
+    let events = mcp_turn_answer(&url, &s, "auto", &dir, &mut offered(), &AtomicBool::new(false), true, |_| Some(None));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::McpNotice(note) if note == mcp_tools::APPROVAL_SAVE_FAILED)));
+    assert_eq!(mcp_calls(&log).len(), 1);
+    drop(lock);
+    let (url, _) = server(vec![Some(calls("c2", FULL, serde_json::json!({"text":"ask again"}))), Some(answer("ok"))]);
+    let events = mcp_turn(&url, &s, "auto", &dir, &mut offered(), &AtomicBool::new(false), |_| Some(Some("not now".into())));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::McpAsk { .. })));
+    assert_eq!(mcp_calls(&log).len(), 1);
 }
 
 /// The person refuses the card, or /stop takes it back: no request.

@@ -309,7 +309,7 @@ fn a_server_that_reads_no_stdin_ends_a_stopped_or_late_call_in_bounded_time() {
                 });
             }
             let end_by = Instant::now() + Duration::from_millis(if deadline { 500 } else { 60_000 });
-            run_until(&f.dir, FULL, &pinned, &stop, end_by, || Ok(()), &|| false).0
+            run_until(&f.dir, FULL, &pinned, &stop, end_by, false, || Ok(()), &|| false).0
         });
         assert!(started.elapsed() < Duration::from_secs(1), "{text}");
         assert!(text.starts_with(UNKNOWN), "{text}");
@@ -332,7 +332,7 @@ fn a_call_whose_deadline_passes_while_it_waits_its_turn_is_not_sent() {
             kept.store(true, Ordering::SeqCst);
             Ok(())
         };
-        let (text, _, uncertain) = run_until(&f.dir, FULL, &pinned, &no_stop(), Instant::now() + Duration::from_millis(300), mark, &|| false);
+        let (text, _, uncertain) = run_until(&f.dir, FULL, &pinned, &no_stop(), Instant::now() + Duration::from_millis(300), false, mark, &|| false);
         assert!(started.elapsed() < Duration::from_millis(800));
         assert!(text.contains("it was not sent") && !uncertain && !kept.load(Ordering::SeqCst), "{text}");
         running.join().unwrap();

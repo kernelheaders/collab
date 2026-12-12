@@ -81,7 +81,10 @@ impl<A, G> Grants<A, G> {
         let at = self.at(name, request_id)?;
         let (_, _, call, data, seq) = self.asked.remove(at);
         let revoked = self.revoked.iter().find(|(n, _)| n == name).map_or(0, |(_, s)| *s);
-        let given = allow(data).filter(|_| seq > revoked)?;
+        if seq <= revoked {
+            return None;
+        }
+        let given = allow(data)?;
         keep(&mut self.allowed, (name.to_owned(), call.clone(), given));
         Some(call)
     }

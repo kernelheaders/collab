@@ -313,7 +313,18 @@ impl App {
             a.since.get_or_insert_with(Instant::now);
         }
         match e {
-            AgentEvent::McpNotice(text) | AgentEvent::RequestRetry(text) => self.info(format!("@{name}: {text}")),
+            AgentEvent::McpNotice(text) => {
+                let mut text = secrets::mask(&text);
+                // Keep a bounded notice in the stream without showing the
+                // unmasked prefix of a secret that crosses the cut.
+                const NOTICE_MAX: usize = 4096;
+                if text.len() > NOTICE_MAX {
+                    text.truncate(text.floor_char_boundary(NOTICE_MAX));
+                    text.push_str("… (arguments truncated)");
+                }
+                self.info(format!("@{name}: {text}"));
+            }
+            AgentEvent::RequestRetry(text) => self.info(format!("@{name}: {text}")),
             AgentEvent::ApiAttempt(attempt) => self.api_attempt(i, attempt),
             AgentEvent::LoginNeeded(provider, need, reply) => {
                 // signed out on purpose: no wake opens the window; the
@@ -575,26 +586,58 @@ impl App {
                 }
             }
             event @ (AgentEvent::Ask { .. } | AgentEvent::GroupCommandAsk { .. } | AgentEvent::McpAsk { .. }) => {
+                let mut mcp_warning = None;
+                let mut warning_shown = false;
                 let (request_id, tool, input, suggestions, group_commands, target, title) = match event {
                     AgentEvent::Ask { request_id, tool, input, suggestions } => (request_id, tool, input, suggestions, false, None, None),
                     AgentEvent::GroupCommandAsk { request_id, tool, input } => {
                         (request_id, tool, input, Value::Null, self.agents[i].harness == harness::Kind::Antigravity, None, None)
                     }
                     // where the call goes, as pinned for it: not read again from the settings
-                    AgentEvent::McpAsk { request_id, tool, input, server, address, name } => {
+                    AgentEvent::McpAsk { request_id, tool, input, server, address, name: mcp_name, warning } => {
+                        warning_shown = warning;
+                        if self.agents[i].harness == harness::Kind::Claude {
+                            use crate::runtime::forward;
+                            let why = if self.agents[i].stopped || self.agents[i].mode(&self.opts) == "plan" {
+                                Some("A personal MCP tool cannot run here.".into())
+                            } else {
+                                let session = crate::store::mcp_calls(&name);
+                                match self.hub.read(|s| s.mcp_warning(&session, &tool)) {
+                                    Ok(Some(call)) => {
+                                        warning_shown = true;
+                                        mcp_warning = Some((tool.clone(), call));
+                                        None
+                                    }
+                                    Ok(None) if forward::use_saved(&name, &request_id, &input) => {
+                                        if let Err(e) = self.agents[i].answer(&request_id, &input, &Value::Null, true, false) {
+                                            self.error(format!("could not answer @{name}: {e}"));
+                                        }
+                                        return;
+                                    }
+                                    Ok(None) => None,
+                                    Err(e) => Some(format!("Collab cannot read its calls: {e}")),
+                                }
+                            };
+                            if let Some(why) = why {
+                                if let Err(e) = self.agents[i].refuse(&request_id, &why) {
+                                    self.error(format!("could not answer @{name}: {e}"));
+                                }
+                                return;
+                            }
+                        }
                         let target = match harness::http::split(&address) {
                             Ok((tls, authority, host, port, path)) => {
                                 let scheme = if tls { "https" } else { "http" };
                                 let host = if authority.starts_with('[') { format!("[{host}]") } else { host.to_owned() };
                                 let endpoint = format!("{scheme}://{host}:{port}{path}");
-                                format!("Send to MCP server {server} at {}, tool {name}", endpoint.escape_debug())
+                                format!("Send to MCP server {server} at {}, tool {}", endpoint.escape_debug(), mcp_name.escape_debug())
                             }
                             // a local server's program and arguments, each
                             // quoted with every character visible already
-                            Err(_) if address.starts_with('"') => format!("Send to MCP server {server}, command {address}, tool {name}"),
-                            Err(_) => format!("Send to MCP server {server} at {}, tool {name}", address.escape_debug()),
+                            Err(_) if address.starts_with('"') => format!("Send to MCP server {server}, command {address}, tool {}", mcp_name.escape_debug()),
+                            Err(_) => format!("Send to MCP server {server} at {}, tool {}", address.escape_debug(), mcp_name.escape_debug()),
                         };
-                        let title = crate::mcp_tools::title(&server, &name);
+                        let title = crate::mcp_tools::title(&server, &mcp_name);
                         (request_id, tool, input, Value::Null, false, Some(secrets::mask(&target)), Some(title))
                     }
                     _ => unreachable!(),
@@ -603,7 +646,8 @@ impl App {
                 // Keep the destination before the arguments so it stays
                 // visible even when the terminal cuts a long card short.
                 let detail = if let Some(target) = &target {
-                    format!("{s}\n\n{target}\nArguments: {}", secrets::mask(&input.to_string()))
+                    let warning = if warning_shown { format!("\n{}", crate::mcp_tools::UNKNOWN_WARNING) } else { String::new() };
+                    format!("{s}\n\n{target}\n{}{warning}\nArguments: {}", crate::mcp_tools::APPROVAL_SCOPE, secrets::mask(&input.to_string()))
                 } else if tool == "mcp__collab__post" && input["body"].as_str().is_some() {
                     format!("{}\n\n{}", s, secrets::mask(input["body"].as_str().unwrap_or_default()))
                 } else if tool.starts_with("mcp__collab__") {
@@ -621,7 +665,8 @@ impl App {
                     return;
                 }
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
-                self.entries[ix].ask = Some(AskReq { request_id, input, suggestions, group_commands, rule: None, mcp: target.is_some(), server_answer: None });
+                self.entries[ix].ask =
+                    Some(AskReq { request_id, input, suggestions, group_commands, rule: None, mcp: target.is_some(), mcp_warning, server_answer: None });
                 self.asks.push_back(ix);
                 self.agents[i].status = Status::Asking;
                 self.bell();
@@ -632,8 +677,16 @@ impl App {
                 let s = approval_text(&tool, &input, &self.agents[i].dir);
                 let detail = format!("{s}\n\n{}\n\n{}", secrets::mask(&rule), rule_change(&tool, &input));
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
-                self.entries[ix].ask =
-                    Some(AskReq { request_id, input, suggestions: Value::Null, group_commands: false, rule: Some(rule), mcp: false, server_answer: None });
+                self.entries[ix].ask = Some(AskReq {
+                    request_id,
+                    input,
+                    suggestions: Value::Null,
+                    group_commands: false,
+                    rule: Some(rule),
+                    mcp: false,
+                    mcp_warning: None,
+                    server_answer: None,
+                });
                 self.asks.push_back(ix);
                 self.agents[i].status = Status::Asking;
                 self.bell();
@@ -1170,13 +1223,16 @@ impl App {
         use crate::runtime::forward::Card;
         let Some(i) = agents::find(&self.agents, name) else { return };
         match card {
-            Card::Ask { event, answer, warning, stop } => {
+            Card::Ask { mut event, answer, warning, stop } => {
                 if stop.load(std::sync::atomic::Ordering::SeqCst)
                     || self.agents[i].stopped
                     || self.agents[i].mode(&self.opts) == "plan"
                     || !matches!(self.agents[i].status, Status::Working | Status::Asking)
                 {
                     return;
+                }
+                if let AgentEvent::McpAsk { warning: shown, .. } = &mut event {
+                    *shown = warning;
                 }
                 let next = self.entries.len();
                 self.agent_event(i, event);
@@ -1185,13 +1241,9 @@ impl App {
                     && let Some(req) = &mut self.entries[ix].ask
                 {
                     req.server_answer = Some(answer);
-                    if warning {
-                        let detail = &mut self.entries[ix].detail;
-                        let at = detail.find("\nArguments:").unwrap_or(detail.len());
-                        detail.insert_str(at, "\nThe previous call's result is unknown. The server may have received it.");
-                    }
                 }
             }
+            Card::Notice(note) => self.agent_event(i, AgentEvent::McpNotice(note)),
             Card::Closed { request_id, expired } => {
                 self.agent_event(i, AgentEvent::AskWithdrawn { request_id });
                 if expired {
@@ -1223,7 +1275,7 @@ impl App {
         let Some(ix) = self.asks.pop_front() else { return };
         let (Some(a), Some(req)) = (self.entries[ix].agent, self.entries[ix].ask.as_mut()) else { return };
         if let Some(answer) = req.server_answer.take() {
-            let state = match (answer.send(allow), allow) {
+            let state = match (answer.send(crate::mcp_tools::Approval::chosen(allow, always)), allow) {
                 (Ok(()), true) => AskState::Allowed,
                 (Ok(()), false) => AskState::Denied,
                 (Err(_), _) => AskState::Withdrawn,
@@ -1250,6 +1302,11 @@ impl App {
         if let Err(e) = self.agents[a].answer(&req.request_id, &req.input, &req.suggestions, allow, always) {
             let name = self.agents[a].name.clone();
             self.error(format!("could not answer @{name}: {e}"));
+        } else if let Some((tool, call)) = req.mcp_warning.take() {
+            let name = self.agents[a].name.clone();
+            if let Err(e) = self.hub.read(|s| s.mcp_reviewed(&crate::store::mcp_calls(&name), &tool, &call)) {
+                self.error(format!("could not keep @{name}'s MCP warning review: {e}"));
+            }
         }
         if !rules.is_empty()
             && let Err(e) = agents::keep_allowed(&self.paths, &rules)

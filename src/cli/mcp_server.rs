@@ -214,6 +214,9 @@ pub fn list(dir: &Path, mut output: impl Write) -> io::Result<()> {
             Some((program, _)) => writeln!(output, "{name}\t{}", quoted(program))?,
             None => writeln!(output, "{name}\t{}", mcp_config::endpoint(&server.address).map_err(io::Error::other)?.escape_debug())?,
         }
+        for tool in server.always_allowed_tools() {
+            writeln!(output, "  Always Allow: {}", tool.escape_debug())?;
+        }
     }
     Ok(())
 }
@@ -341,5 +344,23 @@ mod tests {
         assert!(require_person(true, false).is_ok());
         assert!(require_person(false, false).is_err());
         assert!(require_person(true, true).is_err());
+    }
+
+    #[test]
+    fn list_shows_the_grant_until_the_person_revokes_it() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        let tool = Tool { name: "read".into(), description: "Read".into(), input_schema: serde_json::json!({"type":"object"}) };
+        mcp_config::save(&dir, "test", "https://example.invalid/mcp", None, std::slice::from_ref(&tool)).unwrap();
+        let id = mcp_config::read(&dir, "test").unwrap().unwrap().registration().to_owned();
+        mcp_config::allow_always(&dir, "test", &id, &tool.name, &mcp_config::fingerprint(&tool)).unwrap();
+        let mut out = Vec::new();
+        list(&dir, &mut out).unwrap();
+        assert_eq!(out, b"test\texample.invalid\n  Always Allow: read\n");
+        assert!(mcp_config::revoke_always(&dir, "test", "read").unwrap());
+        assert!(!mcp_config::revoke_always(&dir, "test", "read").unwrap());
+        let mut out = Vec::new();
+        list(&dir, &mut out).unwrap();
+        assert_eq!(out, b"test\texample.invalid\n");
     }
 }
