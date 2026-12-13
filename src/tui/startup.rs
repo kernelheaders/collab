@@ -445,6 +445,9 @@ impl App {
         // in tern, what collab waits on shows in its tab, inbox and Agents widget
         let tern = std::env::var_os("TERM_PROGRAM").is_some_and(|t| t == "tern");
         let (mut reported, mut status, mut scratch) = (String::new(), String::new(), StatusMsg::default());
+        // the last events changed nothing drawn: the next frame waits for
+        // the tick, not the same frame drawn again
+        let (mut drawn_at, mut skip) = (std::time::Instant::now(), false);
         self.prepare_report(tern);
         while !self.quit {
             self.poll_sign_in();
@@ -482,24 +485,30 @@ impl App {
             if !matches!(self.panel, Some((Panel::Diff | Panel::Plan, _))) {
                 self.drop_note();
             }
-            term.draw(|f| {
-                if self.close_screen.confirming {
-                    self.draw_close_prompt(f);
-                } else {
-                    self.draw(f);
-                }
-            })?;
+            if !skip {
+                term.draw(|f| {
+                    if self.close_screen.confirming {
+                        self.draw_close_prompt(f);
+                    } else {
+                        self.draw(f);
+                    }
+                })?;
+                drawn_at = std::time::Instant::now();
+            }
             // a working member's spinner and turn time move on their own,
             // and a check's bar
             // the welcome's logo blooms in frames of 34ms
             let bloom = self.blooming().is_some();
-            let ev = if self.sign_in.is_some() || self.agents.iter().any(|a| a.since.is_some()) || !self.hub.checks().is_empty() || bloom {
+            let ticks = self.sign_in.is_some() || self.agents.iter().any(|a| a.since.is_some()) || !self.hub.checks().is_empty() || bloom;
+            let tick = drawn_at + Duration::from_millis(if bloom { 34 } else { 100 });
+            let ev = if ticks {
                 // the spinner's comet steps a dot each 100ms
-                match rx.recv_timeout(Duration::from_millis(if bloom { 34 } else { 100 })) {
+                match rx.recv_timeout(tick.saturating_duration_since(std::time::Instant::now())) {
                     Ok(ev) => ev,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         // a waiting restart gives up on time, with no event
                         self.restart_if_idle();
+                        skip = false;
                         continue;
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -508,16 +517,18 @@ impl App {
                 let Ok(ev) = rx.recv() else { break };
                 ev
             };
-            self.handle(ev);
+            let mut drawn = self.handle_drawn(ev);
             // take everything already waiting before drawing again
             while let Ok(ev) = rx.try_recv() {
-                self.handle(ev);
+                drawn |= self.handle_drawn(ev);
                 if self.quit {
                     break;
                 }
             }
             self.restart_if_idle();
             self.prepare_report(tern);
+            // with no tick, nothing would draw what waits
+            skip = ticks && !drawn && std::time::Instant::now() < tick;
         }
         if tern {
             let _ = io::stdout().write_all(b"\x1b]7501;state=idle:app=collab\x1b\\");

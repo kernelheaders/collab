@@ -1,0 +1,9 @@
+# thinkingticks.txt on the terminal screen (UI=terminal): the split's
+# command lets time pass, as receiptopenaiterm.txt does; the shot comes
+# about 9 s into the 20 s summary
+type "@ann run the tests"
+key Return
+settle 1
+split down
+run "sleep 3" done
+shot thinkingticksterm

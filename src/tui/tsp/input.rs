@@ -490,6 +490,9 @@ impl App {
         let mut scanned = 0;
         let mut gone = false;
         let mut visible = true;
+        // the last wake brought nothing the screen shows: wait on to the
+        // same deadline, not draw the same frame again
+        let (mut drawn_at, mut deadline, mut skip) = (Instant::now(), None, false);
         self.prepare_report(true);
         while !self.quit {
             let was_signing_in = self.sign_in.is_some();
@@ -530,8 +533,8 @@ impl App {
             if !matches!(self.panel, Some((Panel::Inbox, _))) && self.reading.take().is_some() {
                 self.left_post();
             }
-            let drawn_at = Instant::now();
-            if visible {
+            if visible && !skip {
+                drawn_at = Instant::now();
                 // a done's png goes to tern once, as the blob its card shows;
                 // looked for only when entries came
                 // the oldest half dropped (push): the last SHOWN again
@@ -553,6 +556,10 @@ impl App {
                     }
                 }
                 s.render(sf, self.view()).map_err(io::Error::other)?;
+                #[cfg(test)]
+                {
+                    self.surface.frames += 1;
+                }
                 if !self.close_screen.confirming {
                     if let Some(i) = reveal.take() {
                         s.reveal(sf, &format!("main.{i}"), RevealAt::Start).map_err(io::Error::other)?;
@@ -561,15 +568,20 @@ impl App {
                         s.focus(sf, Some(id)).map_err(io::Error::other)?;
                     }
                 }
-            } else {
+            } else if !visible {
                 // The transcript can roll over while hidden. Rescan the visible window once it returns.
                 scanned = 0;
             }
-            let mut timeout = if self.sign_in.is_some() { Some(Duration::from_millis(100)) } else { wait };
-            if visible && let Some(redraw) = crate::tui::wait_redraw(&self.agents, Instant::now(), drawn_at) {
-                timeout = Some(timeout.map_or(redraw, |t| t.min(redraw)));
+            if !skip {
+                let mut timeout = if self.sign_in.is_some() { Some(Duration::from_millis(100)) } else { wait };
+                if visible && let Some(redraw) = crate::tui::wait_redraw(&self.agents, Instant::now(), drawn_at) {
+                    timeout = Some(timeout.map_or(redraw, |t| t.min(redraw)));
+                }
+                deadline = timeout.map(|t| Instant::now() + t);
             }
-            let input = s.next(timeout);
+            let input = s.next(deadline.map(|d| d.saturating_duration_since(Instant::now())));
+            // only a wake before the deadline, with events that change nothing drawn, skips the frame
+            let mut drawn = !matches!(input, Ok(None)) || self.sign_in.is_some() || deadline.is_some_and(|d| Instant::now() >= d);
             // a button of the person's, counted; typing and sending are not
             if let Ok(Some(Input::Msg(m, _))) = &input
                 && let Some(name) = button(m)
@@ -641,7 +653,7 @@ impl App {
                 Err(e) => return Err(io::Error::other(e)),
             }
             while let Ok(ev) = events.try_recv() {
-                self.handle(ev);
+                drawn |= self.handle_drawn(ev);
             }
             self.restart_if_idle();
             self.prepare_report(true);
@@ -652,7 +664,9 @@ impl App {
                 // kept as it goes too, so a crash loses no more than this
                 let _ = self.keep();
                 self.checked = Some(Instant::now());
+                drawn = true;
             }
+            skip = !drawn;
         }
         if gone {
             self.restart = false;

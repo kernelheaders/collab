@@ -1,0 +1,8 @@
+# An OpenAI member while its reasoning summary streams, with
+# MODEL=openai/gpt-6.2-sol PREPARE=1: thinkingticks.py sends a delta each
+# 100 ms for 20 s; the shot comes about 6 s in. thinkingticksterm.txt is
+# the terminal's.
+type "@ann run the tests"
+key Return
+settle 1
+shot thinkingticks

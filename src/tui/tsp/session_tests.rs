@@ -209,3 +209,69 @@ fn tern_session_event_cost() {
         output.iter().map(String::len).sum::<usize>() / count as usize,
     );
 }
+
+/// Sends each read's member events as the read comes, so that they wake
+/// the loop apart: a send returns only once the forwarder took the one
+/// before it and woke the loop for it.
+struct Ticks(Rc<RefCell<Peer>>, mpsc::SyncSender<Ev>, std::collections::VecDeque<Vec<Ev>>, tern_sdk::term::Waker);
+
+impl Terminal for Ticks {
+    fn waker(&self) -> Option<tern_sdk::term::Waker> {
+        Some(self.3.clone())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.borrow_mut().writes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn read(&mut self, buf: &mut [u8], _: Option<Duration>) -> io::Result<Option<usize>> {
+        let Some(next) = self.0.borrow_mut().input.pop_front() else { return Ok(Some(0)) };
+        for ev in self.2.pop_front().unwrap_or_default() {
+            self.1.send(ev).unwrap();
+        }
+        buf[..next.len()].copy_from_slice(&next);
+        Ok(Some(next.len()))
+    }
+}
+
+/// The frames the Tern loop draws for a working member's events, one read
+/// of them at a time; each read's own input is an ack, which wakes nothing.
+fn frames_for(reads: Vec<Vec<Ev>>) -> usize {
+    let mut app = conversation();
+    app.agents[0].status = Status::Working;
+    app.agents[0].since = Some(Instant::now());
+    app.agents[0].request_state = Some((Instant::now(), crate::runtime::agents::RequestState::Progress));
+    let (hub, server) = crate::runtime::server::start(&app.paths).unwrap();
+    app.hub = hub;
+    let hello = serde_json::json!({"r":"hello","v":1,"term":"tern","apc":65536,"credits":1000000,"cols":100,"features":["tray"]});
+    let ack = serde_json::json!({"ev":"ack","sf":"s1","s":1});
+    let gone = serde_json::json!({"ev":"gone","sf":"s1","ids":["s1"]});
+    let input = std::iter::once(format!("\x1b_tsp;r;{hello}\x1b\\"))
+        .chain(reads.iter().map(|_| format!("\x1b_tsp;e;{ack}\x1b\\")))
+        .chain(std::iter::once(format!("\x1b_tsp;e;{gone}\x1b\\")))
+        .map(String::into_bytes)
+        .collect();
+    let peer = Rc::new(RefCell::new(Peer { input, ..Peer::default() }));
+    let (tx, rx) = mpsc::sync_channel(0);
+    let reads = std::iter::once(Vec::new()).chain(reads).collect();
+    let session = Session::with_terminal(Ticks(peer, tx, reads, tern_sdk::term::Waker::new().unwrap()), options().record(None)).unwrap().unwrap();
+    app.run_tsp(session, rx, &mut Some(server), &mut false, None).unwrap();
+    app.surface.frames
+}
+
+#[test]
+fn progress_ticks_that_change_no_label_draw_no_frame_and_the_next_text_draws_one() {
+    use crate::runtime::agents::{AgentEvent, RequestState};
+    let tick = || vec![Ev::Agent(0, AgentEvent::RequestState(RequestState::Progress))];
+    let text = || vec![Ev::Agent(0, AgentEvent::Delta("Checking the test".into()))];
+    // the last tick makes sure the loop was woken for what came before it
+    let quiet: Vec<_> = (0..50).map(|_| tick()).chain([tick()]).collect();
+    let ticks_then_text: Vec<_> = (0..50).map(|_| tick()).chain([text(), tick()]).collect();
+    // the first wake draws in each run: the loop's first check of the group comes with it
+    let text_alone: Vec<_> = std::iter::once(tick()).chain((1..50).map(|_| Vec::new())).chain([text(), tick()]).collect();
+    let (quiet, ticks_then_text, text_alone) = (frames_for(quiet), frames_for(ticks_then_text), frames_for(text_alone));
+    let counts = format!("quiet {quiet}, ticks then text {ticks_then_text}, text alone {text_alone}");
+    assert_eq!(ticks_then_text, text_alone, "{counts}");
+    assert_eq!(ticks_then_text, quiet + 1, "{counts}");
+}

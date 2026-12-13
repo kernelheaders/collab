@@ -121,6 +121,38 @@ fn held_claims_cost() {
     println!("held_claims: {events} events, {allocs} allocations, {bytes} bytes, {took:?} per start");
 }
 
+/// What a turn's receipt reads under the hub's lock: its own requests,
+/// after 50,000 of four sessions. N=0 gives the setup alone.
+#[test]
+#[ignore]
+fn turn_requests_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = std::env::var("N").ok().and_then(|n| n.parse().ok()).unwrap_or(20u64);
+    let db = Database::open_in_memory().unwrap();
+    init_schema(&db).unwrap();
+    let s = Session::new(db.clone()).unwrap();
+    let usage = crate::harness::openai::responses::Usage::default();
+    let ended = Ended { usage: &usage, status: Some(200), error: None, tries: 1, ms: 1 };
+    db.execute("BEGIN", ()).unwrap();
+    for i in 0..50_000_u32 {
+        let session = ["s1", "s2", "s3", "s4"][i as usize % 4];
+        s.request_add(&Request { name: "ann", session, turn: i64::from(i / 40), seq: 0, kind: "turn", model: "m", effort: None }, &ended).unwrap();
+    }
+    db.execute("COMMIT", ()).unwrap();
+    let after = db.query_one::<i64, _>("SELECT MAX(id) FROM openai_requests", ()).unwrap();
+    for seq in 0..30 {
+        s.request_add(&Request { name: "ann", session: "s1", turn: 2000, seq, kind: "turn", model: "m", effort: None }, &ended).unwrap();
+    }
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = std::time::Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(s.turn_requests("s1", after).unwrap());
+    }
+    let took = start.elapsed() / n.max(1) as u32;
+    let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / n.max(1), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / n.max(1));
+    println!("turn_requests: {allocs} allocations, {bytes} bytes, {took:?} per receipt");
+}
+
 #[test]
 fn an_openai_call_is_kept_from_its_start_to_its_result() {
     let db = Database::open_in_memory().unwrap();

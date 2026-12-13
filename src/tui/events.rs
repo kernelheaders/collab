@@ -38,6 +38,19 @@ fn suggestion_body<'a>(name: &str, text: &'a str) -> Option<&'a str> {
 }
 
 impl App {
+    /// Handles `ev`, and says if the screen can show it. A member's request
+    /// state changes only its wait label: false when that label stays the
+    /// same, as on each piece of a reasoning summary.
+    pub(super) fn handle_drawn(&mut self, ev: Ev) -> bool {
+        let Ev::Agent(i, AgentEvent::RequestState(_)) = ev else {
+            self.handle(ev);
+            return true;
+        };
+        let before = screen_activity(&self.agents[i]);
+        self.handle(ev);
+        screen_activity(&self.agents[i]) != before
+    }
+
     pub(super) fn handle(&mut self, ev: Ev) {
         if self.close_screen.confirming {
             match ev {

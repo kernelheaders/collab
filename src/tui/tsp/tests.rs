@@ -132,6 +132,32 @@ fn waiting_member_timer_starts_at_the_threshold_and_keeps_normal_activity() {
 }
 
 #[test]
+fn a_request_state_draws_only_when_it_changes_the_wait_label() {
+    use crate::runtime::agents::RequestState;
+    let mut app = waiting_member_app();
+    let state = |state| Ev::Agent(0, AgentEvent::RequestState(state));
+    let now = Instant::now();
+    // a label a stall shows goes with the first tick; the ticks after it keep "thinking"
+    for stalled in [RequestState::Response, RequestState::FirstEvent, RequestState::Progress] {
+        app.agents[0].request_state = Some((now - Duration::from_secs(21), stalled));
+        assert!(app.handle_drawn(state(RequestState::Progress)));
+        for _ in 0..100 {
+            assert!(!app.handle_drawn(state(RequestState::Progress)));
+        }
+        assert_eq!(screen_activity(&app.agents[0]), "thinking");
+    }
+    // a fresh wait shows the same label as progress
+    assert!(!app.handle_drawn(state(RequestState::Response)));
+    // a retry counts down
+    assert!(app.handle_drawn(state(RequestState::Retry { status: Some(429), next: 1, limit: 2, until: now + Duration::from_secs(18) })));
+    assert!(app.handle_drawn(state(RequestState::Progress)));
+    // any other event can change the screen
+    assert!(app.handle_drawn(Ev::Agent(0, AgentEvent::Delta("Checking".into()))));
+    assert!(app.handle_drawn(Ev::Agent(0, AgentEvent::Thinking("**Check**".into()))));
+    assert!(app.handle_drawn(Ev::Redraw));
+}
+
+#[test]
 fn waiting_member_fake_retry_is_screen_only_and_omits_response_secrets() {
     use crate::harness::openai::turn::tests::{RETRY_FIXTURE_SECRETS, fake_busy_retry};
     let mut app = waiting_member_app();
@@ -6844,6 +6870,46 @@ fn frame_cost() {
     }
     let render = t.elapsed() / n;
     eprintln!("view {view:?}; key + render {render:?}, {} bytes out (first frame {first})", out.get() / n as usize);
+}
+
+/// What a working member's progress tick costs the Tern loop with a long
+/// stream: one wake per tick, as OpenAI's reasoning summary sends them.
+/// TICKS=0 gives the setup alone, to take off `perf stat`'s count.
+#[test]
+#[ignore]
+fn quiet_progress_cost() {
+    use crate::runtime::agents::{AgentEvent, RequestState};
+    use crate::runtime::hub::Posted;
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::Instant;
+    let mut app = app();
+    let post = "**Task 22** is ready for review. The commit is on master: `dbc8d22`.\n\n- `done` moves the task to **review**.\n- A new tool, `review(id, approve, note, findings)`.";
+    for i in 0..400 {
+        app.posted(Posted { id: i, author: "bob".into(), kind: "review".into(), body: post.into(), mentions: Vec::new(), about: Default::default() });
+        let input = serde_json::json!({ "command": "cargo test 2>&1 | grep -E 'test result' | head -3" });
+        app.agent_event(0, AgentEvent::ToolUse { id: format!("t{i}"), name: "Bash".into(), input });
+        app.agent_event(0, AgentEvent::ToolResult { id: format!("t{i}"), is_error: false, text: "test result: ok. 47 passed\n".repeat(80) });
+        app.agent_event(0, AgentEvent::Text(post.into()));
+    }
+    let out = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut s: Session<Msg> = Session::with_terminal(Fake(out.clone(), Vec::new()), Options::new().app("collab").record(None)).unwrap().expect("hello");
+    let sf = s.open(SurfaceOptions::inline().title("collab")).unwrap();
+    s.render(sf, app.view()).unwrap();
+    out.set(0);
+    let n: u32 = std::env::var("TICKS").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let mut renders = 0;
+    let t = Instant::now();
+    for _ in 0..n {
+        if app.handle_drawn(Ev::Agent(0, AgentEvent::RequestState(RequestState::Progress))) {
+            s.render(sf, app.view()).unwrap();
+            renders += 1;
+        }
+    }
+    let took = t.elapsed() / n.max(1);
+    let n = u64::from(n.max(1));
+    let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / n, (crate::ALLOC_BYTES.load(Relaxed) - bytes) / n);
+    eprintln!("per tick: {allocs} allocations, {bytes} bytes, {took:?}; {renders} renders, {} bytes out", out.get());
 }
 
 #[test]
