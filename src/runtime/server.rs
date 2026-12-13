@@ -50,7 +50,7 @@ use news::*;
 use review::*;
 use tools::*;
 
-pub use checks::resume_checks;
+pub use checks::{finish_rebases, resume_checks};
 pub(crate) use merge::git;
 pub use merge::{Merged, merge, merge_on_ready};
 pub use news::read_for;
@@ -167,6 +167,9 @@ pub fn start(paths: &Paths) -> io::Result<(Arc<Hub>, Server)> {
     let listener = bind(paths)?;
     let root: Arc<Path> = paths.root.clone().into();
     let data: Arc<Path> = paths.data.clone().into();
+    // a branch's move to its rebase, cut by a stop, ends before any
+    // member commits or a check runs
+    finish_rebases(&hub, &root, &data);
     resume_checks(&hub, &root, &data);
     // a scheduled task comes on the board at its time; one whose time
     // passed while collab was not running, at once

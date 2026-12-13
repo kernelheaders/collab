@@ -413,15 +413,71 @@ pub(super) fn rebase_approved(hub: &Hub, root: &Path, data: &Path, owner: &str) 
     // goes back. A commit made in the few ms between
     // the two lands on the rebased commit with the approved tree's index:
     // far narrower than a reset after a HEAD check
+    // a stop between the two would leave the approved tree's index under
+    // the rebased commit, and the owner's next commit would take out what
+    // the rebase brought in: a marker, kept until the files follow, lets
+    // the next start finish the move (finish_rebases)
+    let marker = data.join("rebase").join(format!("{owner}.moving"));
+    if let Some(w) = at {
+        let part = marker.with_extension("part");
+        std::fs::create_dir_all(data.join("rebase")).ok()?;
+        std::fs::write(&part, format!("{approved}\n{rebased}\n{}\n", w.display())).ok()?;
+        std::fs::rename(&part, &marker).ok()?;
+    }
     let r = format!("refs/heads/{branch}");
-    git(root, &["update-ref", &r, &rebased, &approved])?;
+    if git(root, &["update-ref", &r, &rebased, &approved]).is_none() {
+        let _ = std::fs::remove_file(&marker);
+        return None;
+    }
     if let Some(w) = at
         && git(w, &["read-tree", "-m", "-u", &approved, &rebased]).is_none()
     {
-        let _ = git(root, &["update-ref", &r, &approved, &rebased]);
+        // the branch back; the marker stays while it is not
+        if git(root, &["update-ref", &r, &approved, &rebased]).is_some() {
+            let _ = std::fs::remove_file(&marker);
+        }
         return None;
     }
+    let _ = std::fs::remove_file(&marker);
     Some(rebased)
+}
+
+/// Finishes each move of a branch to its rebase that a stop cut between
+/// the branch and its worktree's files (rebase_approved's marker): the
+/// files follow, or the owner is told what to check. Run at start, before
+/// any member works; a marker it cannot read is dropped.
+pub fn finish_rebases(hub: &Hub, root: &Path, data: &Path) {
+    let Ok(dir) = std::fs::read_dir(data.join("rebase")) else { return };
+    for entry in dir.flatten() {
+        let path = entry.path();
+        let Some(owner) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".moving")) else { continue };
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut lines = text.lines();
+        let (Some(approved), Some(rebased), Some(w), None) = (lines.next(), lines.next(), lines.next(), lines.next()) else {
+            crate::log!("collab: a rebase marker that cannot be read was dropped: {}", path.display());
+            let _ = std::fs::remove_file(&path);
+            continue;
+        };
+        let branch = format!("collab/{owner}");
+        let at = git(root, &["rev-parse", "--verify", "--quiet", &branch]);
+        // the branch never moved, or its files follow now: the two-tree
+        // read leaves files that already followed as they are
+        let done =
+            at.as_deref() == Some(approved) || (at.as_deref() == Some(rebased) && git(Path::new(w), &["read-tree", "-m", "-u", approved, rebased]).is_some());
+        if !done {
+            let short = &rebased[..rebased.len().min(7)];
+            let text = format!(
+                "@{owner} collab moved {branch} to its rebase {short} and stopped before your worktree's files moved. \
+                 A commit from that worktree can take out changes from the rebase. \
+                 Run `git diff {short} {branch}`. Restore each line that you did not change."
+            );
+            if let Err(e) = hub.notice_to("merge", &text, Some(owner), About { sha: Some(rebased.to_owned()), ..About::of(owner, None, Some("rebase.left")) }) {
+                crate::log!("collab: @{owner}'s rebase: {e}");
+                continue;
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 /// The lines `commit` adds and takes out since it left the main checkout's

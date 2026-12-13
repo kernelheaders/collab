@@ -2345,6 +2345,8 @@ fn a_rebase_keeps_the_owners_index_and_one_that_fails_its_check_is_not_merged() 
     assert!(t.contains("collab rebased collab/alice"), "{t}");
     assert_eq!(git_in(&tree, &["diff", "--cached", "--name-only"]), "s");
     assert!(tree.join("g").exists());
+    // its files followed: no marker is left for the next start
+    assert!(!g.paths.data.join("rebase").join("alice.moving").exists());
     // its check fails on the rebase: held by alice again, and ready refuses
     waited(&mut a, "on collab's rebase of collab/alice, so it is not merged");
     let (t, err) = a.call("ready", json!({}));

@@ -1292,6 +1292,64 @@ mod check_queue {
         assert_eq!(f.status(1), "claimed");
     }
 
+    #[test]
+    fn a_start_finishes_a_rebase_s_move_a_stop_cut_or_tells_its_owner() {
+        let f = Fixture::new();
+        let root = &f.paths.root;
+        let at = |dir: &Path, args: &[&str]| git(dir, &[&["-c", "user.name=t", "-c", "user.email=t@t"][..], args].concat()).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let w = tmp.path().join("bob");
+        at(root, &["worktree", "add", "-q", "-b", "collab/bob", &w.to_string_lossy()]);
+        std::fs::write(w.join("parser"), "bob's").unwrap();
+        at(&w, &["add", "parser"]);
+        at(&w, &["commit", "-qm", "parser"]);
+        let approved = at(root, &["rev-parse", "collab/bob"]);
+        std::fs::write(root.join("lexer"), "main's").unwrap();
+        at(root, &["add", "lexer"]);
+        at(root, &["commit", "-qm", "lexer"]);
+        // the rebase, made aside as rebase_approved makes it
+        let aside = tmp.path().join("aside");
+        at(root, &["worktree", "add", "-q", "--detach", &aside.to_string_lossy(), "main"]);
+        at(&aside, &["cherry-pick", &approved]);
+        let rebased = at(&aside, &["rev-parse", "HEAD"]);
+        let marker = f.paths.data.join("rebase").join("bob.moving");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        let cut = |to: &str| {
+            at(root, &["update-ref", "refs/heads/collab/bob", to]);
+            std::fs::write(&marker, format!("{approved}\n{rebased}\n{}\n", w.display())).unwrap();
+        };
+        // cut after the branch moved: bob's index is the approved tree's,
+        // so his next commit would take out main's lexer
+        cut(&rebased);
+        assert_eq!(at(&w, &["diff", "--cached", "--name-status"]), "D\tlexer");
+        finish_rebases(&f.hub, root, &f.paths.data);
+        assert_eq!(at(&w, &["status", "--porcelain"]), "");
+        assert_eq!(std::fs::read_to_string(w.join("lexer")).unwrap(), "main's");
+        assert!(!marker.exists());
+        assert!(f.posts.try_recv().is_err());
+        // a commit made on it before the start: bob is told what to check
+        at(&w, &["read-tree", &approved]);
+        at(&w, &["commit", "-qm", "takes out the lexer"]);
+        cut(&at(root, &["rev-parse", "collab/bob"]));
+        finish_rebases(&f.hub, root, &f.paths.data);
+        let post = f.posts.try_recv().unwrap();
+        let short = &rebased[..7];
+        assert_eq!(
+            post.body,
+            format!(
+                "@bob collab moved collab/bob to its rebase {short} and stopped before your worktree's files moved. \
+                 A commit from that worktree can take out changes from the rebase. \
+                 Run `git diff {short} collab/bob`. Restore each line that you did not change."
+            )
+        );
+        assert_eq!((post.mentions, post.about.step.as_deref()), (vec!["bob".to_owned()], Some("rebase.left")));
+        assert!(!marker.exists());
+        // a marker cut while it was written is dropped, and nothing is said
+        std::fs::write(&marker, format!("{approved}\n")).unwrap();
+        finish_rebases(&f.hub, root, &f.paths.data);
+        assert!(!marker.exists() && f.posts.try_recv().is_err());
+    }
+
     fn wait_until(probe: impl Fn() -> bool) {
         let start = Instant::now();
         while !probe() {

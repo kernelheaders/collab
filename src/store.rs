@@ -115,7 +115,8 @@ pub struct About {
     /// owner); assign.busy (the user's /assign came in its member's turn);
     /// review.approve,
     /// review.back, review.hand (a review handed to another member);
-    /// merge.ok, merge.fail; drop.drop, drop.give; restart.ask,
+    /// merge.ok, merge.fail; rebase.left (a rebase's move a stop cut, its
+    /// worktree's files not moved); drop.drop, drop.give; restart.ask,
     /// restart.wait (whose turns it waits for), restart.failed (its build),
     /// restart.giveup (it waited too long).
     pub step: Option<String>,
