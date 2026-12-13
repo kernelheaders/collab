@@ -3035,9 +3035,9 @@ fn a_subagents_steps_are_in_its_sheet_not_the_stream() {
     app.agent_event(0, AgentEvent::ToolResult { id: "x1".into(), is_error: false, text: "a.txt".into() });
     assert!(app.tools.contains_key("r2"));
     app.agent_event(0, AgentEvent::ToolResult { id: "t1".into(), is_error: false, text: "It is in tui.rs.".into() });
-    assert!(app.tools.is_empty());
-    let r2 = app.entries.iter().rfind(|e| e.text.starts_with("Bash sleep 99")).expect("its step");
-    assert!(r2.kind == Kind::Tool(ToolState::Failed) && r2.detail.contains("ended before its result"));
+    assert_eq!(app.tools.len(), 1);
+    let r2 = &app.entries[app.tools["r2"]];
+    assert!(r2.kind == Kind::Tool(ToolState::Interrupted) && r2.took.is_some());
 }
 
 #[test]
@@ -3148,14 +3148,13 @@ fn a_background_subagent_runs_on_its_call_until_its_report() {
     app.agent_event(0, AgentEvent::SubAgentDone { id: "t2".into(), is_error: true, report: "a shell".into() });
     assert_eq!(card(&app)["status"], "done");
     assert!(app.tools.contains_key("t2"));
-    // the member's process ends before a subagent reports: its call fails
+    // The process ends before a subagent reports: its result is unknown.
     let input = serde_json::json!({ "description": "Look again", "subagent_type": "Explore" });
     app.agent_event(0, AgentEvent::ToolUse { id: "t3".into(), name: "Agent".into(), input });
     app.agent_event(0, AgentEvent::ToolResult { id: "t3".into(), is_error: false, text: "Async agent launched successfully.".into() });
     app.agent_event(0, AgentEvent::Exited);
-    assert!(!app.tools.contains_key("t3"));
-    let ix = app.entries.iter().rposition(|e| e.text.starts_with("Agent Look again")).unwrap();
-    assert!(app.entries[ix].kind == Kind::Tool(ToolState::Failed));
+    assert!(app.subs().next().is_none());
+    assert!(app.entries[app.tools["t3"]].kind == Kind::Tool(ToolState::Interrupted));
 }
 
 #[test]

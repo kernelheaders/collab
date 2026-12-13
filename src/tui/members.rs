@@ -17,6 +17,18 @@
 use super::*;
 use crate::runtime::forward;
 
+impl Entry {
+    pub(super) fn interrupt_tool(&mut self, now: Instant) -> bool {
+        if self.kind != Kind::Tool(ToolState::Running) {
+            return false;
+        }
+        self.kind = Kind::Tool(ToolState::Interrupted);
+        self.took = Some(now.saturating_duration_since(self.since));
+        self.bg = None;
+        true
+    }
+}
+
 impl App {
     /// Member `i`'s kept /context table against the model it runs now: of
     /// it, its context size is the member's, and its tokens while none is
@@ -172,10 +184,9 @@ impl App {
             if !exited && (e.bg.is_some() || self.tools.get(&e.under).is_some_and(|&parent| self.entries[parent].bg.is_some())) {
                 continue;
             }
-            let e = &mut self.entries[ix];
-            e.kind = Kind::Tool(ToolState::Interrupted);
-            e.took = Some(now.saturating_duration_since(e.since));
-            self.runs[agent] = None;
+            if self.entries[ix].interrupt_tool(now) {
+                self.runs[agent] = None;
+            }
         }
     }
 

@@ -588,14 +588,13 @@ impl App {
                     return;
                 }
                 let Some(ix) = self.tools.remove(&id) else { return };
-                // its subagent's steps whose results never came (cut short,
-                // refused) end with it
+                // Close unanswered steps without guessing their results.
                 if !self.entries[ix].call.is_empty() {
-                    let call = self.entries[ix].call.clone();
-                    let open: Vec<String> = self.tools.iter().filter(|&(_, &s)| self.entries[s].under == call).map(|(s, _)| s.clone()).collect();
-                    for s in open {
-                        let k = self.tools.remove(&s).expect("found");
-                        self.tool_ended(k, true, "its subagent ended before its result");
+                    let now = Instant::now();
+                    for &s in self.tools.values() {
+                        if self.entries[s].agent == Some(i) && self.entries[s].under == id {
+                            self.entries[s].interrupt_tool(now);
+                        }
                     }
                 }
                 // on GitHub every pull request is the person's: collab says
@@ -1267,17 +1266,6 @@ impl App {
                 a.resuming = false;
                 if let Some(text) = a.first.take().filter(|_| !report) {
                     a.queue.insert(0, (0, text));
-                }
-                // its subagents ended with it: their reports, and their own
-                // calls' results, never come
-                let subs: Vec<String> = self
-                    .tools
-                    .iter()
-                    .filter(|&(_, &ix)| self.entries[ix].agent == Some(i) && (self.entries[ix].sub.is_some() || !self.entries[ix].under.is_empty()))
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                for id in subs {
-                    self.agent_event(i, AgentEvent::ToolResult { id, is_error: true, text: "its member's process ended before the report".into() });
                 }
                 self.interrupt_tools(i, true);
                 self.withdraw_asks(i);

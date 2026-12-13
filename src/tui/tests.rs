@@ -4779,7 +4779,11 @@ fn unfinished_tool_bands_close_at_the_end_of_work() {
         assert!(span_width(&app, other).is_none());
         for ix in [sub, child] {
             assert_eq!(span_width(&app, ix).is_some(), end == "exit", "{end}: wrong state for background work");
+            let expected = if end == "exit" { ToolState::Interrupted } else { ToolState::Running };
+            assert!(app.entries[ix].kind == Kind::Tool(expected), "{end}: wrong result for background work");
         }
+        assert!(closed.spans.iter().all(|s| s.state != "err"));
+        assert_eq!(app.subs().count(), usize::from(end != "exit"));
         let check_card = |app: &App, ix| {
             let e = &app.entries[ix];
             let term = app.tool_lines(ix, e, ToolState::Interrupted, false, 8, 80)[0].to_string();
@@ -4815,6 +4819,31 @@ fn unfinished_tool_bands_close_at_the_end_of_work() {
             assert!(app.entries.iter().any(|e| e.agent == Some(1) && e.kind == Kind::Tool(ToolState::Interrupted) && e.took.is_none()));
         }
     }
+}
+
+#[test]
+fn a_subagent_report_keeps_real_results_and_interrupts_unanswered_steps() {
+    let mut app = App::offline(&["alice"]);
+    let call = |id: &str, name: &str| AgentEvent::ToolUse { id: id.into(), name: name.into(), input: serde_json::json!({"command":"ls"}) };
+    app.agent_event(0, call("sub", "Agent"));
+    for id in ["answered", "missing"] {
+        app.agent_event(0, AgentEvent::Step { parent: "sub".into(), event: Box::new(call(id, "Bash")) });
+    }
+    let [sub, answered, missing] = ["sub", "answered", "missing"].map(|id| app.tools[id]);
+    let result = |id: &str, is_error| AgentEvent::Step {
+        parent: "sub".into(),
+        event: Box::new(AgentEvent::ToolResult { id: id.into(), is_error, text: "actual result".into() }),
+    };
+    app.agent_event(0, result("answered", true));
+    app.agent_event(0, AgentEvent::SubAgentDone { id: "sub".into(), is_error: false, report: "finished".into() });
+    assert!(app.entries[sub].kind == Kind::Tool(ToolState::Ok));
+    assert!(app.entries[answered].kind == Kind::Tool(ToolState::Failed));
+    assert!(app.entries[missing].kind == Kind::Tool(ToolState::Interrupted));
+    let ended = app.entries[missing].took.unwrap();
+    app.entries[missing].since -= Duration::from_secs(30);
+    app.agent_event(0, result("missing", false));
+    assert!(app.entries[missing].kind == Kind::Tool(ToolState::Ok));
+    assert_eq!(app.entries[missing].took, Some(ended));
 }
 
 #[test]
