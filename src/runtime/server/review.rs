@@ -195,6 +195,18 @@ pub fn review(
     nits: &[&str],
     out: &mut String,
 ) -> stoolap::Result<bool> {
+    // a check that has ended gives its result under check_result: an
+    // approval waits for it. A send-back takes no lock, as a check's own
+    // send-back holds it
+    let result = if approve {
+        let Some(guard) = hub.lock_check_result(|| false) else {
+            out.push_str("collab is stopping: call review again after it starts");
+            return Ok(false);
+        };
+        Some(guard)
+    } else {
+        None
+    };
     if approve && hub.checking(id) {
         let _ = write!(out, "task {id}'s check still runs: approve it once collab says it passed");
         return Ok(false);
@@ -224,6 +236,7 @@ pub fn review(
         s.review(id, approve, note)?;
         Ok(Ok((owner, title, s.pr(id)?, s.no_commit(id)?, accept)))
     })?;
+    drop(result);
     let (owner, title, pr, none, accept) = match task {
         Ok(t) => t,
         Err(why) => {

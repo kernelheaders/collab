@@ -1268,6 +1268,30 @@ mod check_queue {
         assert_eq!(f.hub.approved_at("bob").as_deref(), Some(&*done));
     }
 
+    #[test]
+    fn an_approval_waits_for_a_finished_check_s_result() {
+        let f = Fixture::new();
+        f.prepare(1, "bob");
+        let head = f.commit();
+        f.hub.set_done_at(1, &head).unwrap();
+        // the check has ended and left the queue; its failure, which it
+        // gives under check_result, is not given yet
+        let guard = f.hub.lock_check_result(|| false).unwrap();
+        let (hub, root, data) = (f.hub.clone(), f.paths.root.clone(), f.paths.data.clone());
+        let approval = thread::spawn(move || {
+            let mut out = String::new();
+            let ok = review(&hub, &root, &data, "ann", 1, true, "ok", &[], &[], &[], &mut out).unwrap();
+            (ok, out)
+        });
+        thread::sleep(Duration::from_millis(200));
+        let mut out = String::new();
+        review(&f.hub, &f.paths.root, &f.paths.data, SYSTEM, 1, false, "its check failed", &["exit 1"], &[], &[], &mut out).unwrap();
+        drop(guard);
+        let (ok, out) = approval.join().unwrap();
+        assert!(!ok && out.contains("not in review"), "{out}");
+        assert_eq!(f.status(1), "claimed");
+    }
+
     fn wait_until(probe: impl Fn() -> bool) {
         let start = Instant::now();
         while !probe() {
