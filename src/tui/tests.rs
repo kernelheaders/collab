@@ -6957,18 +6957,12 @@ fn a_repeated_openai_policy_refusal_leaves_one_active_retry_and_no_timer() {
     let turns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     app.agents[0].run_on(Box::new(Suggests(turns.clone())));
     let refusal = |app: &mut App| {
+        let reason = "OpenAI blocked this request under its cybersecurity policy.";
         app.agents[0].status = Status::Working;
-        app.agent_event(
-            0,
-            AgentEvent::TurnEnd {
-                is_error: true,
-                cost: 0.0,
-                window: 0,
-                error: "OpenAI blocked this request under its cybersecurity policy.".into(),
-                retry: Never,
-            },
-        );
+        app.events.retries.insert("alice".into(), 1);
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: reason.into(), retry: agents::TurnRetry::Refused(reason) });
         assert!(app.events.retries.is_empty());
+        assert!(!app.agents[0].limited);
     };
     refusal(&mut app);
     let first = app.entries.iter().position(|e| e.topic == "failed").unwrap();
@@ -7895,17 +7889,13 @@ fn tern_reports_launch_and_active_exit_but_not_stop_or_idle_exit() {
 
 #[test]
 fn tern_only_uses_local_reasons_for_openai_turn_errors() {
+    let refusal = "OpenAI blocked this request under its cybersecurity policy.";
     let mut app = App::offline(&["alice", "bob"]);
     app.tern = true;
     app.paused = true;
     let (mut out, mut msg) = (String::new(), StatusMsg::default());
     for (member, retry, why, expected) in [
-        (
-            0,
-            agents::TurnRetry::Never,
-            crate::harness::openai::CYBER_REFUSAL_REASON,
-            "@alice's turn failed: OpenAI blocked this request under its cybersecurity policy.",
-        ),
+        (0, agents::TurnRetry::Refused(refusal), refusal, "@alice's turn failed: OpenAI blocked this request under its cybersecurity policy."),
         (1, agents::TurnRetry::PlanLimit, "usage limit", "@bob's turn failed: the ChatGPT plan's usage is used up. Choose Retry when it resets."),
     ] {
         app.agents[member].works();
@@ -7923,7 +7913,11 @@ fn tern_only_uses_local_reasons_for_openai_turn_errors() {
     app.agents[0].works();
     app.agents[0].begin_turn();
     assert!(app.inbox().is_empty());
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "A new failure".into(), retry: agents::TurnRetry::Never });
+    // Prose from a provider cannot select a reason, even when it quotes the
+    // adapter's exact words.
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: refusal.into(), retry: agents::TurnRetry::Never });
+    app.program_status(&mut out, &mut msg);
+    assert_eq!(msg.text, "@alice's turn failed: See the error in the transcript.");
     let rows = app.inbox();
     assert_eq!(rows.len(), 1);
     assert_ne!(rows[0].0, previous);

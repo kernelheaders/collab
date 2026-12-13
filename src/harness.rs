@@ -189,6 +189,19 @@ impl Kind {
     pub(crate) fn keeps_session_on(self, to: Self, session: Option<&str>) -> bool {
         matches!((self, to), (Self::Wrapper, Self::OpenAi)) && session.is_some_and(|s| !crate::store::openai_migration::is_openai_session(s))
     }
+
+    /// The first wake after this program keeps a plan marker.
+    pub(crate) fn plan_turn(self) -> Option<&'static str> {
+        match self {
+            Self::Antigravity => Some(antigravity::PLAN_TURN),
+            _ => None,
+        }
+    }
+}
+
+/// A heading for a tool named by a provider, rather than by collab.
+pub(crate) fn external_tool_summary(name: &str, input: &Value, dir: &Path) -> Option<String> {
+    antigravity::tool_summary(name, input, dir)
 }
 
 /// A model as collab runs it for OpenAI: the wrapper's "codex/X" and

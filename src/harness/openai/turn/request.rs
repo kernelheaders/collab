@@ -395,6 +395,10 @@ impl Tried {
         self.api_failures.last().filter(|f| f.try_no == self.tries)
     }
 
+    fn unretried_failure(&self) -> Option<&responses::ApiFailure> {
+        self.api_failures.last().filter(|f| !f.retried)
+    }
+
     fn attempt_code(&self) -> Option<&str> {
         self.code.as_deref().or_else(|| self.last_failure()?.code.as_deref())
     }
@@ -411,7 +415,15 @@ impl Tried {
     }
 
     pub(super) fn retry(&self, result: &Result<responses::Usage, Error>) -> TurnRetry {
-        if result.as_ref().err().and_then(|e| self.refused(e)) == Some(super::super::USAGE_LIMIT) { TurnRetry::PlanLimit } else { TurnRetry::Never }
+        if result.as_ref().err().and_then(|e| self.refused(e)) == Some(super::super::USAGE_LIMIT) {
+            TurnRetry::PlanLimit
+        } else if matches!(result, Err(Error::Failed(_) | Error::Status(_, _)))
+            && self.unretried_failure().is_some_and(|f| f.refusal() == responses::ApiRefusal::CyberPolicy)
+        {
+            TurnRetry::Refused(super::super::CYBER_REFUSAL_REASON)
+        } else {
+            TurnRetry::Never
+        }
     }
 
     pub(super) fn typed_error(&self, error: Error) -> Error {
@@ -445,7 +457,7 @@ pub(super) fn keep_on(
             Some(path) => format!(" Details: {}", path.display()),
             None => " Collab cannot write the OpenAI API error log.".to_owned(),
         };
-        if let Some(last) = tried.api_failures.last().filter(|f| !f.retried) {
+        if let Some(last) = tried.unretried_failure() {
             if last.refusal() == responses::ApiRefusal::CyberPolicy {
                 if let Err(Error::Failed(said) | Error::Status(_, said)) = got {
                     *said = format!("{} Collab did not retry it. Retry asks the member to continue.", super::super::CYBER_REFUSAL_REASON);

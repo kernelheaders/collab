@@ -2634,7 +2634,10 @@ fn policy_refusal_keeps_its_code_without_retrying_or_exposing_the_message() {
     let row: Value = serde_json::from_str(log.trim()).unwrap();
     assert_eq!((row["code"].as_str(), row["type"].as_str()), (Some("cyber_policy"), Some("invalid_request")), "{row}");
     assert_eq!(row["retried"], false);
-    assert!(matches!(result.events.last(), Some(AgentEvent::TurnEnd { is_error: true, retry: TurnRetry::Never, .. })));
+    assert!(matches!(
+        result.events.last(),
+        Some(AgentEvent::TurnEnd { is_error: true, retry: TurnRetry::Refused("OpenAI blocked this request under its cybersecurity policy."), .. })
+    ));
     assert!(!result.events.iter().any(|e| matches!(e, AgentEvent::RequestRetry(_))));
     let (_, why) = end(&result.events);
     assert_eq!(why, "OpenAI blocked this request under its cybersecurity policy. Collab did not retry it. Retry asks the member to continue.");

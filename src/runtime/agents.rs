@@ -184,6 +184,8 @@ pub enum RequestState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TurnRetry {
     Never,
+    /// A permanent refusal with a local, safe notification reason.
+    Refused(&'static str),
     /// The ChatGPT plan is held until the person chooses Retry.
     PlanLimit,
     /// The harness has only a provider message, not a structured failure.
@@ -1376,7 +1378,7 @@ pub fn summary(name: &str, input: &Value, dir: &Path) -> String {
             .unwrap_or_default()
             .to_owned(),
         _ => {
-            if let Some(heading) = harness::antigravity::tool_summary(name, input, dir) {
+            if let Some(heading) = harness::external_tool_summary(name, input, dir) {
                 return heading;
             }
             let mut s = input.to_string();

@@ -789,8 +789,12 @@ impl App {
                 let read_quota = a.harness.features().billing == harness::Billing::Quota && !a.stopped && !self.waiting && !self.paused;
                 let reported = std::mem::take(&mut a.compaction_usage_reported);
                 let record = !a.harness.features().turn_tokens || !a.compacting || reported;
-                if a.remember_antigravity_plan(&self.paths) && !is_error && !a.stopped {
-                    a.queue.push((0, harness::antigravity::PLAN_TURN.into()));
+                if a.remember_antigravity_plan(&self.paths)
+                    && !is_error
+                    && !a.stopped
+                    && let Some(text) = a.harness.plan_turn()
+                {
+                    a.queue.push((0, text.into()));
                 }
                 let report = self.report_turn_ended(&name, !is_error && !self.agents[i].stopped);
                 self.recap_turn_ended(report);
@@ -934,7 +938,7 @@ impl App {
                             thread::sleep(after);
                             let _ = tx.send(Ev::Retry(who, tries + 1));
                         });
-                    } else if retry == agents::TurnRetry::Never {
+                    } else if matches!(retry, agents::TurnRetry::Never | agents::TurnRetry::Refused(_)) {
                         self.events.retries.remove(&name);
                     }
                     if self.tern && !retrying && !self.agents[i].limited {
@@ -949,8 +953,8 @@ impl App {
                     if self.tern && !retrying {
                         let why = if self.agents[i].limited {
                             "the ChatGPT plan's usage is used up. Choose Retry when it resets."
-                        } else if self.entries[ix].detail.contains(crate::harness::openai::CYBER_REFUSAL_REASON) {
-                            crate::harness::openai::CYBER_REFUSAL_REASON
+                        } else if let agents::TurnRetry::Refused(why) = retry {
+                            why
                         } else {
                             "See the error in the transcript."
                         };
