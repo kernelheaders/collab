@@ -1,0 +1,257 @@
+use std::io;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc::Sender;
+
+use super::{Agent, AgentEvent, NEWCOMER, Options, Status, base_mode, workdir};
+use crate::harness::{self, Kind};
+use crate::platform::paths::Paths;
+
+impl Agent {
+    /// What its program starts with; `place` is its place's text, as
+    /// `place` gives it.
+    pub(super) fn launch<'a>(&'a self, paths: &'a Paths, opts: &'a Options, place: &'a str, rewind_at: Option<&'a str>) -> harness::Launch<'a> {
+        harness::Launch {
+            name: &self.name,
+            dir: &self.dir,
+            paths,
+            model: self.model.as_deref().or(opts.model.as_deref()),
+            effort: self.effort.as_deref(),
+            session: self.session.as_deref(),
+            origin: self.origin.as_deref(),
+            rewind_at,
+            place,
+            mode: self.mode(opts),
+            edits: matches!(base_mode(opts), "auto" | "acceptEdits" | "accept-edits"),
+            group: opts.name.as_deref(),
+            hub: opts.hub.as_ref(),
+        }
+    }
+
+    /// A new session begins with this process's system prompt and tool
+    /// list; one it continues began with those kept in the data, else with
+    /// an outside session's.
+    pub(super) fn prompt_check(&mut self, paths: &Paths) {
+        if self.session.is_none() && self.origin.is_none() {
+            self.prompt_taken(paths);
+        } else {
+            self.prompt_stale = std::fs::read_to_string(prompt_file(paths, &self.name)).ok().as_deref() != Some(self.prompt.as_str());
+        }
+    }
+
+    /// Its session has this process's system prompt and tool list now: a
+    /// new session began with them, or a compaction took them.
+    pub fn prompt_taken(&mut self, paths: &Paths) {
+        self.prompt_stale = false;
+        if self.prompt.is_empty() {
+            return;
+        }
+        let file = prompt_file(paths, &self.name);
+        let kept = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &self.prompt));
+        if let Err(e) = kept {
+            crate::log!("collab: keeping @{}'s prompt: {e}", self.name);
+        }
+    }
+
+    pub(super) fn start(&mut self, paths: &Paths, opts: &Options, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Result<()> {
+        self.harness = Kind::of(self.model.as_deref().or(opts.model.as_deref()));
+        if self.project_blocked.is_some_and(|(provider, _)| provider != self.harness) {
+            self.project_blocked = None;
+        }
+        self.remember_antigravity_plan(paths);
+        // a unit test starts no real member: each was a paid Opus session
+        // in /tmp, thousands a day
+        if cfg!(test) {
+            return Err(test_start(self.harness, &self.launch(paths, opts, "", self.rewind_at.as_deref())));
+        }
+        // a new session counts from nothing: its spend so far is left behind
+        if self.session.is_none() {
+            self.cost_before += self.cost_now;
+            self.cost_now = 0.0;
+        }
+        if self.harness.features().plan_marker.is_some() && self.planning {
+            let file = crate::platform::paths::planning_file(&paths.data, &self.name);
+            // A restart between removing the marker and recording approval
+            // finds the plan still waiting. Restore its hook protection.
+            if !file.is_file() {
+                file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+                std::fs::write(file, "")?;
+            }
+        }
+        if let Some(note) = self.first_note() {
+            self.brief_note = note;
+            self.brief_due = true;
+        }
+        if self.renamed_from.take().is_some() {
+            let _ = std::fs::remove_file(renamed_file(paths, &self.name));
+        }
+        let place = self.place(paths, &opts.human);
+        let started = self.harness.start(&self.launch(paths, opts, &place, self.rewind_at.as_deref()), ix, tx)?;
+        if self.harness.features().trust_blocks_start {
+            self.project_blocked = None;
+        }
+        self.rewind_at = None;
+        self.resuming = started.resuming;
+        match started.prompt {
+            // a new session begins with this system prompt and tool list;
+            // one it continues began with those kept in the data
+            Some(p) => {
+                self.prompt = p;
+                self.prompt_check(paths);
+            }
+            None => {
+                self.prompt.clear();
+                self.prompt_stale = false;
+            }
+        }
+        self.proc = Some(started.proc);
+        self.status = Status::Idle;
+        self.crashed = false;
+        // a new process says anew how it started: a collab server failing
+        // again after a restart is said again
+        self.init = None;
+        self.login = crate::store::Paid::Unknown;
+        self.paid_from = None;
+        Ok(())
+    }
+
+    /// What a member starting a conversation is told with its first message:
+    /// one continuing an outside session, that it now goes on in the group,
+    /// whose brief its system prompt has now; a new one, to understand the
+    /// group before it acts. A resumed Antigravity session gets the new tool.
+    pub(super) fn first_note(&self) -> Option<String> {
+        let note = match (&self.session, &self.origin) {
+            (Some(_), _) => self.renamed_from.as_ref().map(|old| {
+                format!(
+                    "[collab] The user renamed you: you were @{old}, from now on you are @{name}. Your branch, \
+                     worktree, tasks and reviews go with you under your new name; what you posted before stays \
+                     as @{old}.",
+                    name = self.name
+                )
+            }),
+            (None, Some(_)) => Some(format!(
+                "[collab] This conversation now goes on inside collab: from here on you are @{name}, a member of \
+                 the group your system prompt describes, with collab's tools (read, post, task, claim, done). \
+                 What came before stays yours: bring it to the group where it helps.",
+                name = self.name
+            )),
+            // one cleared with its plan waiting knows no plan of its own
+            (None, None) if self.planning => Some(format!(
+                "{NEWCOMER} A plan you posted before this conversation waits for its approval, and you are in plan \
+                 mode until it is approved: `query` the group's messages of kind plan for it."
+            )),
+            (None, None) => Some(NEWCOMER.to_owned()),
+        };
+        if let (Some(plan), Some(_)) = (self.harness.features().plan_marker, &self.session) {
+            return Some(note.map_or_else(|| plan.to_owned(), |note| format!("{note}\n\n{plan}")));
+        }
+        note
+    }
+
+    /// Where this member works, for its system prompt.
+    pub(super) fn place(&self, paths: &Paths, human: &str) -> String {
+        let who = format!(
+            "collab: the user is @{human} in the group; messages from collab start with [collab]. \
+             The user watches your conversation and the group's messages in one stream: end a turn with \
+             at most a short line, and never repeat what you posted to the group. "
+        );
+        // a member that continues an outside session runs where it began, the
+        // root, and works in a worktree of its own like the others
+        let joined = self.origin.as_ref().map(|_| workdir(paths, &self.name)).filter(|w| *w != paths.root);
+        if self.origin.is_some() && joined.is_none() {
+            return who
+                + &format!(
+                    "You work in the main checkout, {root}, where your conversation began. The other members \
+                     work in git worktrees under {data}/worktrees/<name>, each on the branch \
+                     collab/<name>: review their work there.",
+                    root = paths.root.display(),
+                    data = paths.data.display()
+                );
+        }
+        let who = match &joined {
+            Some(w) => who + &format!("Your conversation began in the main checkout, so your shell starts there: your worktree is {}. ", w.display()),
+            None => who,
+        };
+        if self.dir == paths.root && joined.is_none() {
+            return who
+                + "Every member works in this same directory, so coordinate before editing a file \
+                   another member may be editing.";
+        }
+        let base = Command::new("git")
+            .arg("-C")
+            .arg(&paths.root)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|b| !b.is_empty() && b != "HEAD")
+            .map_or_else(String::new, |b| {
+                format!(
+                    " It was made from {b}, the main checkout's branch: compare with {b}. Before asking for \
+                     review, rebase your branch on {b} and resolve any conflicts yourself. After approval, \
+                     skip `ready` for a PR or a task with no commit. Skip it if collab announces a merge \
+                     now or after checks. Otherwise rebase on {b} and call `ready`."
+                )
+            });
+        who + &format!(
+            "You work in your own git worktree, on the branch collab/{name}.{base} Every member has one \
+             next to yours: ../<name> is theirs. Read their work in their worktree. The main checkout \
+             is {root}: do not change it unless the user asks. {data}/main is the main checkout's last commit, kept by collab: \
+             build, measure or try the main branch there (a before, a review's compare), never change it. \
+             Each merge moves it, even mid-build, and a pull made outside collab reaches it only at collab's next \
+             merge or start: `git -C {data}/main log -1` shows where it is.",
+            name = self.name,
+            root = paths.root.display(),
+            data = paths.data.display()
+        )
+    }
+}
+
+/// Where member `name`'s session's system prompt and tool list are kept.
+fn prompt_file(paths: &Paths, name: &str) -> PathBuf {
+    paths.data.join("prompt").join(name)
+}
+
+/// Where the name member `name` had until /rename is kept until it is
+/// told: a restart before its next start does not lose it.
+fn renamed_file(paths: &Paths, name: &str) -> PathBuf {
+    paths.data.join("renamed").join(name)
+}
+
+/// Keeps that member `new` was `old`, for its next start to tell it.
+pub fn keep_renamed(paths: &Paths, old: &str, new: &str) {
+    let file = renamed_file(paths, new);
+    let kept = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, old));
+    if let Err(e) = kept {
+        crate::log!("collab: keeping @{new}'s old name: {e}");
+    }
+    // renamed again before it was told: only its last name is told
+    let _ = std::fs::remove_file(renamed_file(paths, old));
+}
+
+/// The name member `name` had, if it was renamed and not told yet.
+pub fn kept_renamed(paths: &Paths, name: &str) -> Option<String> {
+    std::fs::read_to_string(renamed_file(paths, name)).ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
+}
+
+/// A start a unit test asked for: (program, model, session).
+#[cfg(test)]
+pub(crate) type TestStart = (Kind, Option<String>, Option<String>);
+
+#[cfg(test)]
+thread_local! {
+    /// Each start a unit test asked for.
+    pub(crate) static STARTS: std::cell::RefCell<Vec<TestStart>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A unit test's start: kept in `STARTS`, and refused.
+#[cfg(test)]
+fn test_start(kind: Kind, l: &harness::Launch) -> io::Error {
+    STARTS.with_borrow_mut(|s| s.push((kind, l.model.map(str::to_owned), l.session.map(str::to_owned))));
+    io::Error::other(format!("a unit test starts no {kind:?} member"))
+}
+
+#[cfg(not(test))]
+fn test_start(_: Kind, _: &harness::Launch) -> io::Error {
+    unreachable!("only a unit test refuses a start")
+}

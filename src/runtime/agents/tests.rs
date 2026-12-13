@@ -1,3 +1,5 @@
+use std::process::Stdio;
+
 use super::*;
 use crate::harness::claude::{self, NO_CONNECTORS, TOOLS, events, resume_args, set_effort, set_model, stop_task, tools};
 use crate::harness::read;

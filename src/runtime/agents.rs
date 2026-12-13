@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -34,6 +34,14 @@ pub use crate::harness::claude::btw_result;
 use crate::harness::{self, Answer, Harness, Kind};
 use crate::platform::paths::Paths;
 use crate::runtime::hub::Hub;
+
+mod launch;
+mod worktree;
+
+#[cfg(test)]
+pub(crate) use launch::STARTS;
+pub use launch::{keep_renamed, kept_renamed};
+pub use worktree::{BUILD_LIMIT, clean_builds, finish_tree, main_tree, rename_free, rename_tree, workdir};
 
 /// Permission choices the person saved for the group, one per line.
 pub const ALLOWED: &str = "allowed";
@@ -1097,26 +1105,6 @@ impl Agent {
         self.context_asked = false;
     }
 
-    /// What its program starts with; `place` is its place's text, as
-    /// `place` gives it.
-    fn launch<'a>(&'a self, paths: &'a Paths, opts: &'a Options, place: &'a str, rewind_at: Option<&'a str>) -> harness::Launch<'a> {
-        harness::Launch {
-            name: &self.name,
-            dir: &self.dir,
-            paths,
-            model: self.model.as_deref().or(opts.model.as_deref()),
-            effort: self.effort.as_deref(),
-            session: self.session.as_deref(),
-            origin: self.origin.as_deref(),
-            rewind_at,
-            place,
-            mode: self.mode(opts),
-            edits: matches!(base_mode(opts), "auto" | "acceptEdits" | "accept-edits"),
-            group: opts.name.as_deref(),
-            hub: opts.hub.as_ref(),
-        }
-    }
-
     /// A side question to this member (/btw): one answer from a fork of its
     /// session that is not kept, so neither its conversation nor the group
     /// sees it; no tool runs (dontAsk with nothing allowed), and one turn
@@ -1149,98 +1137,11 @@ impl Agent {
         (chat.prepare)(&self.launch(paths, opts, &place, None), side).map(Some)
     }
 
-    /// A new session begins with this process's system prompt and tool
-    /// list; one it continues began with those kept in the data, else with
-    /// an outside session's.
-    fn prompt_check(&mut self, paths: &Paths) {
-        if self.session.is_none() && self.origin.is_none() {
-            self.prompt_taken(paths);
-        } else {
-            self.prompt_stale = std::fs::read_to_string(prompt_file(paths, &self.name)).ok().as_deref() != Some(self.prompt.as_str());
-        }
-    }
-
-    /// Its session has this process's system prompt and tool list now: a
-    /// new session began with them, or a compaction took them.
-    pub fn prompt_taken(&mut self, paths: &Paths) {
-        self.prompt_stale = false;
-        if self.prompt.is_empty() {
-            return;
-        }
-        let file = prompt_file(paths, &self.name);
-        let kept = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &self.prompt));
-        if let Err(e) = kept {
-            crate::log!("collab: keeping @{}'s prompt: {e}", self.name);
-        }
-    }
-
     /// A side answer joins the side thread, which keeps the last `SIDE`.
     pub fn side_answer(&mut self, question: String, answer: String) {
         self.side.push((question, answer));
         let over = self.side.len().saturating_sub(SIDE);
         self.side.drain(..over);
-    }
-
-    fn start(&mut self, paths: &Paths, opts: &Options, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Result<()> {
-        self.harness = Kind::of(self.model.as_deref().or(opts.model.as_deref()));
-        if self.project_blocked.is_some_and(|(provider, _)| provider != self.harness) {
-            self.project_blocked = None;
-        }
-        self.remember_antigravity_plan(paths);
-        // a unit test starts no real member: each was a paid Opus session
-        // in /tmp, thousands a day
-        if cfg!(test) {
-            return Err(test_start(self.harness, &self.launch(paths, opts, "", self.rewind_at.as_deref())));
-        }
-        // a new session counts from nothing: its spend so far is left behind
-        if self.session.is_none() {
-            self.cost_before += self.cost_now;
-            self.cost_now = 0.0;
-        }
-        if self.harness.features().plan_marker.is_some() && self.planning {
-            let file = crate::platform::paths::planning_file(&paths.data, &self.name);
-            // A restart between removing the marker and recording approval
-            // finds the plan still waiting. Restore its hook protection.
-            if !file.is_file() {
-                file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-                std::fs::write(file, "")?;
-            }
-        }
-        if let Some(note) = self.first_note() {
-            self.brief_note = note;
-            self.brief_due = true;
-        }
-        if self.renamed_from.take().is_some() {
-            let _ = std::fs::remove_file(renamed_file(paths, &self.name));
-        }
-        let place = self.place(paths, &opts.human);
-        let started = self.harness.start(&self.launch(paths, opts, &place, self.rewind_at.as_deref()), ix, tx)?;
-        if self.harness.features().trust_blocks_start {
-            self.project_blocked = None;
-        }
-        self.rewind_at = None;
-        self.resuming = started.resuming;
-        match started.prompt {
-            // a new session begins with this system prompt and tool list;
-            // one it continues began with those kept in the data
-            Some(p) => {
-                self.prompt = p;
-                self.prompt_check(paths);
-            }
-            None => {
-                self.prompt.clear();
-                self.prompt_stale = false;
-            }
-        }
-        self.proc = Some(started.proc);
-        self.status = Status::Idle;
-        self.crashed = false;
-        // a new process says anew how it started: a collab server failing
-        // again after a restart is said again
-        self.init = None;
-        self.login = crate::store::Paid::Unknown;
-        self.paid_from = None;
-        Ok(())
     }
 
     /// How a Claude Code member pays, as its process's init and its `claude
@@ -1265,97 +1166,6 @@ impl Agent {
         self.status = Status::Working;
     }
 
-    /// What a member starting a conversation is told with its first message:
-    /// one continuing an outside session, that it now goes on in the group,
-    /// whose brief its system prompt has now; a new one, to understand the
-    /// group before it acts. A resumed Antigravity session gets the new tool.
-    fn first_note(&self) -> Option<String> {
-        let note = match (&self.session, &self.origin) {
-            (Some(_), _) => self.renamed_from.as_ref().map(|old| {
-                format!(
-                    "[collab] The user renamed you: you were @{old}, from now on you are @{name}. Your branch, \
-                     worktree, tasks and reviews go with you under your new name; what you posted before stays \
-                     as @{old}.",
-                    name = self.name
-                )
-            }),
-            (None, Some(_)) => Some(format!(
-                "[collab] This conversation now goes on inside collab: from here on you are @{name}, a member of \
-                 the group your system prompt describes, with collab's tools (read, post, task, claim, done). \
-                 What came before stays yours: bring it to the group where it helps.",
-                name = self.name
-            )),
-            // one cleared with its plan waiting knows no plan of its own
-            (None, None) if self.planning => Some(format!(
-                "{NEWCOMER} A plan you posted before this conversation waits for its approval, and you are in plan \
-                 mode until it is approved: `query` the group's messages of kind plan for it."
-            )),
-            (None, None) => Some(NEWCOMER.to_owned()),
-        };
-        if let (Some(plan), Some(_)) = (self.harness.features().plan_marker, &self.session) {
-            return Some(note.map_or_else(|| plan.to_owned(), |note| format!("{note}\n\n{plan}")));
-        }
-        note
-    }
-
-    /// Where this member works, for its system prompt.
-    fn place(&self, paths: &Paths, human: &str) -> String {
-        let who = format!(
-            "collab: the user is @{human} in the group; messages from collab start with [collab]. \
-             The user watches your conversation and the group's messages in one stream: end a turn with \
-             at most a short line, and never repeat what you posted to the group. "
-        );
-        // a member that continues an outside session runs where it began, the
-        // root, and works in a worktree of its own like the others
-        let joined = self.origin.as_ref().map(|_| workdir(paths, &self.name)).filter(|w| *w != paths.root);
-        if self.origin.is_some() && joined.is_none() {
-            return who
-                + &format!(
-                    "You work in the main checkout, {root}, where your conversation began. The other members \
-                     work in git worktrees under {data}/worktrees/<name>, each on the branch \
-                     collab/<name>: review their work there.",
-                    root = paths.root.display(),
-                    data = paths.data.display()
-                );
-        }
-        let who = match &joined {
-            Some(w) => who + &format!("Your conversation began in the main checkout, so your shell starts there: your worktree is {}. ", w.display()),
-            None => who,
-        };
-        if self.dir == paths.root && joined.is_none() {
-            return who
-                + "Every member works in this same directory, so coordinate before editing a file \
-                   another member may be editing.";
-        }
-        let base = Command::new("git")
-            .arg("-C")
-            .arg(&paths.root)
-            .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-            .filter(|b| !b.is_empty() && b != "HEAD")
-            .map_or_else(String::new, |b| {
-                format!(
-                    " It was made from {b}, the main checkout's branch: compare with {b}. Before asking for \
-                     review, rebase your branch on {b} and resolve any conflicts yourself. After approval, \
-                     skip `ready` for a PR or a task with no commit. Skip it if collab announces a merge \
-                     now or after checks. Otherwise rebase on {b} and call `ready`."
-                )
-            });
-        who + &format!(
-            "You work in your own git worktree, on the branch collab/{name}.{base} Every member has one \
-             next to yours: ../<name> is theirs. Read their work in their worktree. The main checkout \
-             is {root}: do not change it unless the user asks. {data}/main is the main checkout's last commit, kept by collab: \
-             build, measure or try the main branch there (a before, a review's compare), never change it. \
-             Each merge moves it, even mid-build, and a pull made outside collab reaches it only at collab's next \
-             merge or start: `git -C {data}/main log -1` shows where it is.",
-            name = self.name,
-            root = paths.root.display(),
-            data = paths.data.display()
-        )
-    }
-
     /// Stops the member for good: /kill. A later /spawn of the name brings
     /// it back.
     pub fn remove(&mut self) {
@@ -1377,33 +1187,6 @@ impl Agent {
     pub(crate) fn take_process(&mut self) -> Option<Box<dyn Harness>> {
         self.proc.take()
     }
-}
-
-/// Where member `name`'s session's system prompt and tool list are kept.
-fn prompt_file(paths: &Paths, name: &str) -> PathBuf {
-    paths.data.join("prompt").join(name)
-}
-
-/// Where the name member `name` had until /rename is kept until it is
-/// told: a restart before its next start does not lose it.
-fn renamed_file(paths: &Paths, name: &str) -> PathBuf {
-    paths.data.join("renamed").join(name)
-}
-
-/// Keeps that member `new` was `old`, for its next start to tell it.
-pub fn keep_renamed(paths: &Paths, old: &str, new: &str) {
-    let file = renamed_file(paths, new);
-    let kept = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, old));
-    if let Err(e) = kept {
-        crate::log!("collab: keeping @{new}'s old name: {e}");
-    }
-    // renamed again before it was told: only its last name is told
-    let _ = std::fs::remove_file(renamed_file(paths, old));
-}
-
-/// The name member `name` had, if it was renamed and not told yet.
-pub fn kept_renamed(paths: &Paths, name: &str) -> Option<String> {
-    std::fs::read_to_string(renamed_file(paths, name)).ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
 }
 
 /// What a member does while its context is compacted: its card, and the
@@ -1465,199 +1248,6 @@ pub fn woken(items: &[(i64, String)], read: &str) -> String {
     out.push_str("Your read, done for you (no need to call read now):\n");
     out.push_str(read);
     out
-}
-
-/// A start a unit test asked for: (program, model, session).
-#[cfg(test)]
-pub(crate) type TestStart = (Kind, Option<String>, Option<String>);
-
-#[cfg(test)]
-thread_local! {
-    /// Each start a unit test asked for.
-    pub(crate) static STARTS: std::cell::RefCell<Vec<TestStart>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// A unit test's start: kept in `STARTS`, and refused.
-#[cfg(test)]
-fn test_start(kind: Kind, l: &harness::Launch) -> io::Error {
-    STARTS.with_borrow_mut(|s| s.push((kind, l.model.map(str::to_owned), l.session.map(str::to_owned))));
-    io::Error::other(format!("a unit test starts no {kind:?} member"))
-}
-
-#[cfg(not(test))]
-fn test_start(_: Kind, _: &harness::Launch) -> io::Error {
-    unreachable!("only a unit test refuses a start")
-}
-
-/// Gives each member a git worktree under `worktrees` in the data, on its own
-/// branch. Outside a git repository every member works in the root.
-pub fn workdir(paths: &Paths, name: &str) -> PathBuf {
-    let dir = paths.data.join("worktrees").join(name);
-    if dir.exists() {
-        // a move the last run left half done, before the member runs
-        if let Err(e) = crate::runtime::move_lines::recover_member(&paths.data, name) {
-            crate::log!("collab: @{name}'s interrupted move_lines: {e}");
-        }
-        return dir;
-    }
-    let git = |args: &[&str]| {
-        Command::new("git").arg("-C").arg(&paths.root).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-    };
-    if !git(&["rev-parse", "--verify", "HEAD"]) {
-        return paths.root.clone(); // no git, or no commit to branch from
-    }
-    let branch = format!("collab/{name}");
-    let d = dir.to_string_lossy();
-    if git(&["worktree", "add", "-b", &branch, &d]) || git(&["worktree", "add", &d, &branch]) {
-        dir
-    } else {
-        crate::log!("collab: no worktree for @{name}; it works in the root");
-        paths.root.clone()
-    }
-}
-
-/// Moves member `old`'s branch, worktree and env file to `new`'s names
-/// (/rename @old new); its uncommitted files go with the worktree. One
-/// that works in the root has none to move. All or nothing: a step that
-/// fails undoes those before it. The worktree it works in now.
-pub fn rename_tree(paths: &Paths, old: &str, new: &str) -> Result<PathBuf, String> {
-    let git = |args: &[&str]| {
-        let out = Command::new("git").arg("-C").arg(&paths.root).args(args).stdout(Stdio::null()).stderr(Stdio::piped()).output();
-        match out {
-            Ok(o) if o.status.success() => Ok(()),
-            Ok(o) => Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim())),
-            Err(e) => Err(format!("git: {e}")),
-        }
-    };
-    rename_free(paths, new)?;
-    let trees = paths.data.join("worktrees");
-    let (from, to) = (trees.join(old), trees.join(new));
-    let env = paths.data.join("env");
-    let (ob, nb) = (format!("collab/{old}"), format!("collab/{new}"));
-    let moved = from.exists();
-    if moved {
-        git(&["branch", "-m", &ob, &nb])?;
-        if let Err(e) = git(&["worktree", "move", &from.to_string_lossy(), &to.to_string_lossy()]) {
-            let _ = git(&["branch", "-m", &nb, &ob]);
-            return Err(e);
-        }
-    }
-    if env.join(old).exists()
-        && let Err(e) = std::fs::rename(env.join(old), env.join(new))
-    {
-        if moved {
-            let _ = git(&["worktree", "move", &to.to_string_lossy(), &from.to_string_lossy()]);
-            let _ = git(&["branch", "-m", &nb, &ob]);
-        }
-        return Err(format!("{}: {e}", env.join(old).display()));
-    }
-    Ok(if moved { to } else { paths.root.clone() })
-}
-
-/// Refused when a worktree or an env file is there under `new`'s name:
-/// a rename would move onto it.
-pub fn rename_free(paths: &Paths, new: &str) -> Result<(), String> {
-    if let Some(there) = [paths.data.join("worktrees").join(new), paths.data.join("env").join(new)].into_iter().find(|p| p.exists()) {
-        return Err(format!("{} is there already", there.display()));
-    }
-    // nor its branch: an undo would find one under both names
-    let branch = format!("refs/heads/collab/{new}");
-    let has =
-        Command::new("git").arg("-C").arg(&paths.root).args(["rev-parse", "--verify", "--quiet", &branch]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    match has {
-        Ok(s) if s.success() => Err(format!("branch collab/{new} is there already")),
-        _ => Ok(()),
-    }
-}
-
-/// Finishes what rename_tree began before collab stopped: each of the
-/// branch, the worktree and the env file still under `old`'s name moves
-/// to `new`'s; one there under both names is not this rename's to finish.
-pub fn finish_tree(paths: &Paths, old: &str, new: &str) -> Result<(), String> {
-    let git = |args: &[&str]| Command::new("git").arg("-C").arg(&paths.root).args(args).stdout(Stdio::null()).stderr(Stdio::piped()).output();
-    let has = |b: &str| git(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_ok_and(|o| o.status.success());
-    let run = |args: &[&str]| match git(args) {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim())),
-        Err(e) => Err(format!("git: {e}")),
-    };
-    let (ob, nb) = (format!("collab/{old}"), format!("collab/{new}"));
-    let (trees, env) = (paths.data.join("worktrees"), paths.data.join("env"));
-    let (from, to) = (trees.join(old), trees.join(new));
-    let branch = (has(&ob), has(&nb));
-    // nothing moves when one is
-    for (both, what) in [
-        (branch == (true, true), ob.clone()),
-        (from.exists() && to.exists(), from.display().to_string()),
-        (env.join(old).exists() && env.join(new).exists(), env.join(old).display().to_string()),
-    ] {
-        if both {
-            return Err(format!("{what} is there under both @{old}'s and @{new}'s names"));
-        }
-    }
-    if branch.0 {
-        run(&["branch", "-m", &ob, &nb])?;
-    }
-    if from.exists() {
-        run(&["worktree", "move", &from.to_string_lossy(), &to.to_string_lossy()])?;
-    }
-    if env.join(old).exists() {
-        std::fs::rename(env.join(old), env.join(new)).map_err(|e| format!("{}: {e}", env.join(old).display()))?;
-    }
-    Ok(())
-}
-
-/// Puts `main` in the data, a detached worktree, at the main checkout's
-/// HEAD: where members build, measure or try the main branch without a
-/// build of their own. Made at start, moved on each merge; its untracked
-/// files (a build) stay. Outside a git repository there is none.
-pub fn main_tree(paths: &Paths) {
-    let dir = paths.data.join("main");
-    let git = |at: &Path, args: &[&str]| Command::new("git").arg("-C").arg(at).args(args).stderr(Stdio::null()).output().ok().filter(|o| o.status.success());
-    let Some(head) = git(&paths.root, &["rev-parse", "--verify", "HEAD"]) else {
-        return;
-    };
-    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-    let moved = if dir.exists() {
-        git(&dir, &["checkout", "--quiet", "--force", "--detach", &head])
-    } else {
-        git(&paths.root, &["worktree", "add", "--quiet", "--detach", &dir.to_string_lossy(), &head])
-    };
-    if moved.is_none() {
-        crate::log!("collab: {} could not be put at {head}", dir.display());
-    }
-}
-
-/// How big a build may grow before a restart removes it.
-pub const BUILD_LIMIT: u64 = 10 << 30;
-
-/// Removes the builds in the data that grew past `limit` bytes: each
-/// member's `target`, main's and the check's. Members never clean them,
-/// so each grew to tens of gigabytes; at a restart none of them runs,
-/// and the next build makes it again.
-pub fn clean_builds(paths: &Paths, limit: u64) {
-    let mut builds = vec![paths.data.join("main").join("target"), paths.data.join("check-target")];
-    if let Ok(dirs) = std::fs::read_dir(paths.data.join("worktrees")) {
-        builds.extend(dirs.flatten().map(|d| d.path().join("target")));
-    }
-    for dir in builds {
-        let size = size(&dir);
-        if size > limit {
-            match std::fs::remove_dir_all(&dir) {
-                Ok(()) => crate::log!("collab: removed {} ({} GB)", dir.display(), size >> 30),
-                Err(e) => crate::log!("collab: could not remove {}: {e}", dir.display()),
-            }
-        }
-    }
-}
-
-/// The bytes of the files under `path`, its links not followed.
-fn size(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
-    if !meta.is_dir() {
-        return meta.len();
-    }
-    std::fs::read_dir(path).map_or(0, |dirs| dirs.flatten().map(|d| size(&d.path())).sum())
 }
 
 /// A member's running program, to be asked something; none running is an
