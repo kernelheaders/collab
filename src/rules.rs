@@ -805,9 +805,17 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
                     if let Some((option, reason)) = effect {
                         return Some(format!("Command {step} ({name}): {option} {reason}. Only reads can reach {}", lexical(&a).display()));
                     }
+                    let path = lexical(&a);
+                    if !known_write(name, rest) {
+                        return Some(format!(
+                            "Collab cannot check command {step} ({name}) as a read. {} is collab's. Run plain reads in separate calls without substitutions or variable paths{}",
+                            path.display(),
+                            hint(&a)
+                        ));
+                    }
                     return Some(format!(
                         "Command {step} ({name}) may write to {}. That path is collab's. Ask the person to make changes{}",
-                        lexical(&a).display(),
+                        path.display(),
                         hint(&a)
                     ));
                 }
@@ -816,6 +824,14 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         }
     }
     None
+}
+
+/// Use the write instruction only when the named operation writes.
+fn known_write(name: &str, rest: &[&str]) -> bool {
+    matches!(name, "rm" | "rmdir" | "mv" | "ln" | "mkdir" | "chmod" | "chown" | "touch" | "truncate" | "install")
+        || (name == "git"
+            && git_parts(rest)
+                .is_ok_and(|(sub, _)| matches!(sub, "add" | "checkout" | "commit" | "fetch" | "merge" | "rebase" | "reset" | "restore" | "switch")))
 }
 
 fn compound_read(args: &[&str], var: Option<(&str, &[Word])>, safe_path: impl Fn(&str) -> bool) -> bool {

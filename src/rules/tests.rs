@@ -106,6 +106,8 @@ fn known_reads_pass_in_a_protected_directory() {
     assert!(why.contains("rm") && why.contains("3") && !why.contains("null"), "{why}");
     let why = check("cd ../../main && >/dev/null rm x").unwrap();
     assert!(why.contains("rm") && why.contains("2") && !why.contains("null"), "{why}");
+    let why = check("cd ../../main && for f in $(ls); do cat \"$f\"; done").unwrap();
+    assert!(why.contains("command 2 (for)") && why.contains("Run plain reads in separate calls"), "{why}");
 }
 
 #[cfg(unix)]
