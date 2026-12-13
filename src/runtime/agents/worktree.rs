@@ -47,6 +47,7 @@ pub fn rename_tree(paths: &Paths, old: &str, new: &str) -> Result<PathBuf, Strin
     let trees = paths.data.join("worktrees");
     let (from, to) = (trees.join(old), trees.join(new));
     let env = paths.data.join("env");
+    let prompt = super::prompt_file(paths, old);
     let (ob, nb) = (format!("collab/{old}"), format!("collab/{new}"));
     let moved = from.exists();
     if moved {
@@ -65,13 +66,20 @@ pub fn rename_tree(paths: &Paths, old: &str, new: &str) -> Result<PathBuf, Strin
         }
         return Err(format!("{}: {e}", env.join(old).display()));
     }
+    if prompt.exists() {
+        // The caller rolls back the tree and env if moving the attestation
+        // fails, as it does when a later rename step fails.
+        std::fs::rename(&prompt, super::prompt_file(paths, new)).map_err(|e| format!("{}: {e}", prompt.display()))?;
+    }
     Ok(if moved { to } else { paths.root.clone() })
 }
 
-/// Refused when a worktree or an env file is there under `new`'s name:
+/// Refused when a worktree, env or prompt file is there under `new`'s name:
 /// a rename would move onto it.
 pub fn rename_free(paths: &Paths, new: &str) -> Result<(), String> {
-    if let Some(there) = [paths.data.join("worktrees").join(new), paths.data.join("env").join(new)].into_iter().find(|p| p.exists()) {
+    if let Some(there) =
+        [paths.data.join("worktrees").join(new), paths.data.join("env").join(new), super::prompt_file(paths, new)].into_iter().find(|p| p.exists())
+    {
         return Err(format!("{} is there already", there.display()));
     }
     // nor its branch: an undo would find one under both names
@@ -85,7 +93,7 @@ pub fn rename_free(paths: &Paths, new: &str) -> Result<(), String> {
 }
 
 /// Finishes what rename_tree began before collab stopped: each of the
-/// branch, the worktree and the env file still under `old`'s name moves
+/// branch, worktree, env file and prompt file still under `old`'s name moves
 /// to `new`'s; one there under both names is not this rename's to finish.
 pub fn finish_tree(paths: &Paths, old: &str, new: &str) -> Result<(), String> {
     let git = |args: &[&str]| Command::new("git").arg("-C").arg(&paths.root).args(args).stdout(Stdio::null()).stderr(Stdio::piped()).output();
@@ -98,12 +106,14 @@ pub fn finish_tree(paths: &Paths, old: &str, new: &str) -> Result<(), String> {
     let (ob, nb) = (format!("collab/{old}"), format!("collab/{new}"));
     let (trees, env) = (paths.data.join("worktrees"), paths.data.join("env"));
     let (from, to) = (trees.join(old), trees.join(new));
+    let (prompt, new_prompt) = (super::prompt_file(paths, old), super::prompt_file(paths, new));
     let branch = (has(&ob), has(&nb));
     // nothing moves when one is
     for (both, what) in [
         (branch == (true, true), ob.clone()),
         (from.exists() && to.exists(), from.display().to_string()),
         (env.join(old).exists() && env.join(new).exists(), env.join(old).display().to_string()),
+        (prompt.exists() && new_prompt.exists(), prompt.display().to_string()),
     ] {
         if both {
             return Err(format!("{what} is there under both @{old}'s and @{new}'s names"));
@@ -117,6 +127,9 @@ pub fn finish_tree(paths: &Paths, old: &str, new: &str) -> Result<(), String> {
     }
     if env.join(old).exists() {
         std::fs::rename(env.join(old), env.join(new)).map_err(|e| format!("{}: {e}", env.join(old).display()))?;
+    }
+    if prompt.exists() {
+        std::fs::rename(&prompt, new_prompt).map_err(|e| format!("{}: {e}", prompt.display()))?;
     }
     Ok(())
 }

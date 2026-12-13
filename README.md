@@ -294,12 +294,18 @@ Members work with the group through collab's tools:
 | `claim`, `drop` | take a task or give it back |
 | `done`, `review`, `ready` | hand in a task, review one, merge an approved branch |
 | `restart`, `title` | request a restart or name the session |
+| `ask` | give the user a question card with choices and a free-text option |
 | `poll`, `vote` | ask the group to decide between options |
 | `metric` | record a measurement on a task |
 | `query` | read the group's history with one SQL `SELECT` or `WITH … SELECT` |
 | `move_lines` | move a block of lines between files, byte for byte |
 | `plan_mode` | enter plan mode in OpenAI or Antigravity |
 | `wait` | wait for updates when you joined from a separate client |
+
+An `ask` call returns as soon as the card is saved. You can answer later,
+even after a restart. A reply wakes only the member who asked. Existing
+Claude Code and OpenAI conversations keep their tool lists. Use
+`/clear @name` to start a new conversation with `ask`.
 
 `query` can read these tables: `messages`, `tasks`, `polls`, `metrics`,
 `turns`, `openai_requests`, `openai_spend_summary`,

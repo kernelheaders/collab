@@ -66,6 +66,7 @@ fn antigravity_policy_checks_the_same_write_and_command_on_both_paths() {
         ("run_command", json!({"CommandLine":"echo x > a.txt"}), "deny"),
         ("run_command", json!({"CommandLine":"git status", "Cwd":22}), "deny"),
         ("call_mcp_tool", json!({"ServerName":"collab","ToolName":"board","Arguments":{}}), "allow"),
+        ("call_mcp_tool", json!({"ServerName":"collab","ToolName":"ask","Arguments":{}}), "allow"),
         ("call_mcp_tool", json!({"ServerName":"outside","ToolName":"board","Arguments":{}}), "force_ask"),
         ("call_mcp_tool", json!({"ServerName":"collab","ToolName":"move_lines","Arguments":{}}), "deny"),
         ("invoke_subagent", json!({"Prompt":"work", "Role":"writer"}), "deny"),

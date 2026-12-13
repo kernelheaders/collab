@@ -2,6 +2,104 @@ use super::*;
 use crate::runtime::hub::Pays;
 
 #[test]
+fn native_question_mcp_returns_before_the_user_and_recovers_across_restart() {
+    use crate::store::questions::Answer;
+    use serde_json::{Value, json};
+
+    fn read(socket: &mut BufReader<Stream>) -> Value {
+        let mut line = String::new();
+        socket.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned(), dir.path().join("socket"));
+    let connect = |name, mode| {
+        let sock = ipc::connect(&paths.sock).unwrap();
+        ipc::read_timeout(&sock, Some(Duration::from_secs(5))).unwrap();
+        let mut sender = sock.try_clone().unwrap();
+        writeln!(sender, "collab-hello {name} {mode}").unwrap();
+        writeln!(sender, "{}", json!({"jsonrpc":"2.0", "id":0, "method":"ping"})).unwrap();
+        let mut receiver = BufReader::new(sock);
+        assert_eq!(read(&mut receiver)["id"], 0);
+        (sender, receiver)
+    };
+    let questions: Value = serde_json::from_str(include_str!("../../tui/question-example.json")).unwrap();
+    let ask = |id| json!({"jsonrpc":"2.0", "id":id, "method":"tools/call", "params":{"name":"ask", "arguments":{"questions":questions}}});
+    let (hub, server) = start(&paths).unwrap();
+    hub.set_person("robin");
+    let (tx, posts) = mpsc::channel();
+    hub.set_listener(tx);
+    for (name, mode) in [("alice", "managed-ask"), ("bob", "acp"), ("legacy", "managed")] {
+        let (mut send, mut recv) = connect(name, mode);
+        writeln!(send, "{}", json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"})).unwrap();
+        let list = read(&mut recv);
+        let visible = list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "ask");
+        assert_eq!(visible, mode != "managed");
+        writeln!(send, "{}", ask(2)).unwrap();
+        let reply = read(&mut recv);
+        let result = &reply["result"];
+        if !visible {
+            assert_eq!(result["content"][0]["text"], mcp::ASK_FALLBACK);
+            assert_eq!(result["isError"], true);
+            continue;
+        }
+        let post = (0..8).map(|_| posts.recv_timeout(Duration::from_secs(5)).unwrap()).find(|p| p.kind == "ask").expect("the question must be posted");
+        assert_eq!(post.author, name);
+        assert_eq!(post.mentions, ["robin"]);
+        assert_eq!(result["content"][0]["text"], format!("Question #{} sent. The answer comes as a message. End your turn.", post.id));
+        writeln!(send, "{}", ask(3)).unwrap();
+        let reply = read(&mut recv);
+        assert_eq!(reply["result"]["content"][0]["text"], format!("Question #{} is still open. End your turn. Its answer wakes you.", post.id));
+    }
+    let (mut send, mut recv) = connect("stop", "acp");
+    hub.read(|_| {
+        // The ping marks that the server took the call while blocked on
+        // the write lock. /stop must not need this lock to cancel it.
+        writeln!(send, "{}", ask(2)).unwrap();
+        writeln!(send, "{}", json!({"jsonrpc":"2.0", "id":3, "method":"ping"})).unwrap();
+        assert_eq!(read(&mut recv)["id"], 3);
+        hub.stop_question_calls(&["stop".into()]);
+    });
+    assert_eq!(read(&mut recv)["result"]["content"][0]["text"], "Stopped. No question was sent.");
+    hub.read(|_| {
+        writeln!(send, "{}", ask(4)).unwrap();
+        writeln!(send, "{}", json!({"jsonrpc":"2.0", "method":"notifications/cancelled", "params":{"requestId":4}})).unwrap();
+        writeln!(send, "{}", json!({"jsonrpc":"2.0", "id":5, "method":"ping"})).unwrap();
+        assert_eq!(read(&mut recv)["id"], 5);
+    });
+    drop((send, recv));
+    server.close().unwrap();
+    drop(hub);
+
+    let (hub, server) = start(&paths).unwrap();
+    let pending = hub.read(Session::pending_questions).unwrap();
+    assert_eq!(pending.iter().map(|q| q.member.as_str()).collect::<Vec<_>>(), ["alice", "bob"]);
+    let (tx, posts) = mpsc::channel();
+    hub.set_listener(tx);
+    let answers = [Answer { selected: vec![0], other: String::new() }, Answer { selected: vec![0, 1], other: " Keep my exact @all text. ".into() }];
+    assert!(hub.answer_question(pending[0].id, "robin", Some(&answers), true).unwrap());
+    assert!(!hub.answer_question(pending[0].id, "robin", Some(&answers), true).unwrap());
+    let answer = posts.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(answer.mentions, ["alice"]);
+    assert!(answer.body.ends_with(" Keep my exact @all text. "));
+    assert!(hub.answer_question(pending[1].id, "robin", None, true).unwrap());
+    assert_eq!(posts.recv_timeout(Duration::from_secs(5)).unwrap().mentions, ["bob"]);
+    server.close().unwrap();
+    drop(hub);
+
+    // Restart between the human's commit and the member's read.
+    let (hub, server) = start(&paths).unwrap();
+    assert!(hub.read(Session::pending_questions).unwrap().is_empty());
+    let saved = hub.read(Session::unread_question_answers).unwrap();
+    assert_eq!(saved.iter().filter(|(name, id, body)| name == "alice" && *id == answer.id && *body == answer.body).count(), 1);
+    let _client = connect("alice", "managed-ask");
+    assert!(read_for(&hub, "alice", false).unwrap().contains(&answer.body));
+    assert!(!read_for(&hub, "alice", false).unwrap().contains(&answer.body));
+    server.close().unwrap();
+}
+
+#[test]
 fn plan_review_can_delegate_escalate_or_send_back() {
     let temp = tempfile::tempdir().unwrap();
     let paths = Paths::new(temp.path().to_owned(), temp.path().join("socket"));

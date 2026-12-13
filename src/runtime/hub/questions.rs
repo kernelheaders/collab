@@ -21,7 +21,33 @@ pub(crate) enum Ask {
     Stopped,
 }
 
+pub(crate) struct QuestionCall {
+    hub: Arc<Hub>,
+    pub(crate) stop: Arc<AtomicBool>,
+}
+
+impl Drop for QuestionCall {
+    fn drop(&mut self) {
+        self.hub.question_calls.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, flag)| !Arc::ptr_eq(flag, &self.stop));
+    }
+}
+
 impl Hub {
+    pub(crate) fn question_call(self: &Arc<Self>, name: &str) -> QuestionCall {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.question_calls.lock().unwrap_or_else(|e| e.into_inner()).push((name.to_owned(), stop.clone()));
+        QuestionCall { hub: self.clone(), stop }
+    }
+
+    pub(crate) fn stop_question_calls(&self, names: &[String]) {
+        let all = names.iter().any(|n| n == "all");
+        for (name, stop) in &*self.question_calls.lock().unwrap_or_else(|e| e.into_inner()) {
+            if all || names.contains(name) {
+                stop.store(true, Ordering::Release);
+            }
+        }
+    }
+
     pub(crate) fn open_question(&self, member: &str, questions: &[Question], stop: impl Fn() -> bool) -> stoolap::Result<Ask> {
         let Some(st) = self.lock_until(&self.state, &stop) else { return Ok(Ask::Stopped) };
         if let Some(id) = st.session.pending_question_id(member)? {

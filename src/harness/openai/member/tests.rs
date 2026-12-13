@@ -87,6 +87,7 @@ fn own_of(
     let (instructions, specs) = store.prompt_of(session).unwrap().map_or_else(|| (BASE.into(), tools(true, false)), |(text, specs)| (text, kept_tools(specs)));
     // as start() has it
     let estimate = estimated_context(&instructions, &specs, &items);
+    let questions = has_questions(&specs);
     let own = Own {
         name: "ann".into(),
         dir: dir.into(),
@@ -97,6 +98,7 @@ fn own_of(
         history_route: store.request_route(session).unwrap().unwrap_or_default(),
         instructions,
         specs,
+        questions,
         no_images: None,
         mcp: None,
         mcp_due: false,
@@ -897,7 +899,7 @@ fn the_tools_are_the_own_then_collab_s_in_order_without_wait() {
     let list = all[0]["tools"].as_array().unwrap();
     let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
     let mcp: Value = serde_json::from_str(crate::runtime::mcp::TOOLS).unwrap();
-    let collab: Vec<&str> = mcp["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).filter(|n| *n != "wait").collect();
+    let collab: Vec<&str> = mcp["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).filter(|n| !matches!(*n, "wait" | "ask")).collect();
     assert_eq!(names[..3], ["shell", "apply_patch", "view_image"]);
     assert_eq!(names[3..], collab[..]);
     assert!(names.contains(&"plan_mode"));
@@ -918,6 +920,8 @@ fn the_tools_are_the_own_then_collab_s_in_order_without_wait() {
     assert_eq!(kept_tools(Some("[1]".into())).get(), "[1]");
     assert_eq!(kept_tools(None).get(), tools(false, false).get());
     assert_eq!(kept_tools(Some("not json".into())).get(), tools(false, false).get());
+    assert!(!has_questions(&kept_tools(None)));
+    assert!(has_questions(&tools_with(true, false, &[], true)));
 }
 
 #[test]
@@ -1430,6 +1434,7 @@ fn a_session_saved_before_move_lines_goes_on_with_its_own_tools() {
     let sent: Value = serde_json::from_str(got[0]["_raw"].as_str().unwrap()).unwrap();
     assert_eq!(sent["tools"].to_string(), old, "the tools it was sent with");
     assert!(!sent["tools"].to_string().contains("move_lines"));
+    assert!(!sent["tools"].to_string().contains(r#""name":"ask""#));
     assert_eq!(sent["prompt_cache_key"], "before-1099");
     assert_eq!((sent["input"][0]["role"].as_str(), sent["input"][0]["content"][0]["text"].as_str()), (Some("developer"), Some(kept)));
     let body = got[0]["_raw"].as_str().unwrap();
@@ -1439,6 +1444,59 @@ fn a_session_saved_before_move_lines_goes_on_with_its_own_tools() {
     assert_eq!((pairs("function_call"), pairs("function_call_output")), (1, 1));
     // a new session gets move_lines
     assert!(tools(false, false).get().contains(r#""name":"move_lines""#));
+}
+
+#[test]
+fn native_question_runs_through_openai_in_plan_and_auto() {
+    use super::super::turn::tests::{answer, calls, server_on};
+    use crate::platform::paths::Paths;
+    use crate::runtime::{hub::Hub, server::Local};
+    use crate::store::questions::Answer;
+    use serde_json::json;
+
+    let questions: Value = serde_json::from_str(include_str!("../../../tui/question-example.json")).unwrap();
+    for mode in ["plan", "auto"] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().to_owned(), dir.path().join("sock"));
+        paths.make_data().unwrap();
+        let db = stoolap::Database::open(&paths.dsn).unwrap();
+        crate::store::init_schema(&db).unwrap();
+        let hub = Arc::new(Hub::new(Session::new(db.clone()).unwrap()).unwrap());
+        hub.set_person("robin");
+        hub.set_roster(vec!["ann".into(), "bob".into()]);
+        let (posts, listener) = mpsc::channel();
+        hub.set_listener(posts);
+        let (url, http) = server_on(vec![Some(calls("q1", "ask", json!({"questions": questions}))), Some(answer("asked")), Some(answer("continued"))], true);
+        let (tx, _events) = mpsc::channel();
+        let store = Session::new(db.clone()).unwrap();
+        let fresh = || (BASE.to_owned(), tools_with(true, false, &[], true));
+        let (_, kept, _) = prompt(&store, "s1", &[], fresh).unwrap();
+        let (mut own, mut items) = own_of(&url, Some("openai/gpt-test"), db, Box::new(auth::Token("sk-test".into())), "s1", dir.path(), &tx);
+        own.collab = Collab(Some(Local::join(hub.clone(), &paths, "ann").unwrap()));
+        own.live.planning.store(mode == "plan", Ordering::Release);
+        let (_, answers) = mpsc::channel();
+        let stop = AtomicBool::new(false);
+        let set = Settings { model: "gpt-test", effort: None, mode, window: None };
+        let mut events = Vec::new();
+        assert!(turn(&mut own, Some("ask for a choice"), &set, &mut items, &answers, &stop, &mut |e| events.push(e)));
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Ask { .. })));
+        let opening = listener.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(opening.mentions, ["robin"]);
+        let chosen = [Answer { selected: vec![0], other: String::new() }, Answer { selected: vec![0, 1], other: " @bob and @all are literal here. ".into() }];
+        assert!(hub.answer_question(opening.id, "robin", Some(&chosen), true).unwrap());
+        let outcome = listener.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(outcome.mentions, ["ann"]);
+        assert!(turn(&mut own, Some(&outcome.body), &set, &mut items, &answers, &stop, &mut |_| {}));
+        let http = http.lock().unwrap();
+        let requests: Vec<Value> = http.iter().map(|r| serde_json::from_str(r["_raw"].as_str().unwrap()).unwrap()).collect();
+        assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(|r| r["prompt_cache_key"] == "s1"));
+        let tools_field = format!(r#""tools":{}"#, kept.get());
+        assert!(http.iter().all(|r| r["_raw"].as_str().unwrap().contains(&tools_field)));
+        let reply = requests[1]["input"].as_array().unwrap().iter().find(|i| i["type"] == "function_call_output" && i["call_id"] == "q1").unwrap();
+        assert_eq!(reply["output"], format!("Question #{} sent. The answer comes as a message. End your turn.", opening.id));
+        assert_eq!(requests[2]["input"].as_array().unwrap().iter().filter(|i| i.to_string().contains("literal here")).count(), 1);
+    }
 }
 
 #[test]
@@ -1691,7 +1749,7 @@ fn a_new_session_s_first_turn_offers_the_approved_mcp_tools() {
     assert!(offer_mcp(&mut own, &items, &AtomicBool::new(false), &mut |_| {}));
     let mcp = super::super::turn::mcp_specs(&own.specs);
     assert_eq!(mcp, [super::super::turn::mcp_spec("mcp__fixture__fixture_echo", &echo())]);
-    assert_eq!(own.specs.get(), tools_with(true, false, &mcp).get());
+    assert_eq!(own.specs.get(), tools_with(true, false, &mcp, false).get());
     assert_eq!(own.store.prompt_of("s1").unwrap().unwrap().1.as_deref(), Some(own.specs.get()));
 }
 

@@ -1538,6 +1538,9 @@ pub fn hook(data: &Path, name: Option<&str>, event: &str) -> Option<String> {
         Err(why) => return Some(unread(&format!("the event is not JSON: {why}"))),
     };
     let Some(tool) = e["tool_name"].as_str() else { return Some(unread("the event has no tool_name")) };
+    if name.is_some() && tool == "AskUserQuestion" {
+        return Some(decided("deny", crate::runtime::mcp::ASK_FALLBACK));
+    }
     let cwd = Path::new(e["cwd"].as_str().unwrap_or(""));
     let moving = tool == "mcp__collab__move_lines";
     let forwarded = crate::runtime::forward::is_forwarded(tool);

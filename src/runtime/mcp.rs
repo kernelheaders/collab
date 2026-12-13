@@ -81,6 +81,7 @@ pub const SERVER_INFO: &str = concat!(r#"{"name":"collab","version":""#, env!("C
 /// What Claude Code keeps of a server's instructions, in chars: past it the
 /// rest is cut to "… [truncated]" (measured on this brief).
 pub const INSTRUCTIONS_MAX: usize = 4096;
+pub(crate) const ASK_FALLBACK: &str = "Use post to ask the user.";
 
 /// The parts of the brief that depend on the member's tools.
 pub(crate) struct Brief<'a> {
@@ -177,10 +178,15 @@ no goal kept (a rule is not one), end your turn.
 /// OpenAI and Antigravity use `plan_mode`. Claude Code has EnterPlanMode.
 /// `move_lines` is for `moves`, a managed member whose calls collab answers
 /// (an Antigravity member's hook refuses them).
-pub fn tools(managed: bool, plan_mode: bool, moves: bool) -> String {
+pub fn tools(managed: bool, plan_mode: bool, moves: bool, questions: bool) -> String {
     let mut list: serde_json::Value = serde_json::from_str(TOOLS).expect("TOOLS is JSON");
     if let Some(tools) = list["tools"].as_array_mut() {
-        tools.retain(|t| (!managed || t["name"] != "wait") && (moves || t["name"] != "move_lines") && (plan_mode || t["name"] != "plan_mode"));
+        tools.retain(|t| {
+            (!managed || t["name"] != "wait")
+                && (moves || t["name"] != "move_lines")
+                && (plan_mode || t["name"] != "plan_mode")
+                && (questions || t["name"] != "ask")
+        });
     }
     list.to_string()
 }
@@ -206,7 +212,7 @@ pub const TOOLS: &str = concat!(
     r#"{"name":"metric","description":"Record a measurement on a task (a benchmark's time or rate, a size, a count), at your branch's commit: the first before you change anything, then one after each change. The group sees it with the first of its name on that task, so a review sees what changed; the metrics table keeps them all.","inputSchema":{"type":"object","properties":{"task":{"type":"integer"},"name":{"type":"string","description":"What is measured, the same name each time, e.g. tpch_q6."},"value":{"type":"number"},"unit":{"type":"string","description":"e.g. ms, ops/s, MB."},"note":{"type":"string","description":"How it was measured or what changed, in one line."},"sha":{"type":"string","description":"The commit it was measured at, a sha or a ref, when not your branch's now: e.g. a before measured on the main branch's build."}},"required":["task","name","value"]}},"#,
     r#"{"name":"move_lines","description":"Move lines first to last of source into target, byte for byte: you do not write them again. Paths are relative to your worktree. first_text and last_text are those lines in full, as you read them; if one does not match, no file changes.","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"first":{"type":"integer"},"last":{"type":"integer"},"first_text":{"type":"string"},"last_text":{"type":"string"},"target":{"type":"string","description":"The same file or another; a new file takes at \"end\"."},"at":{"description":"\"end\", or {\"after\":{\"line\":N,\"text\":\"line N in full\"}}."}},"required":["source","first","last","first_text","last_text","target","at"]}},"#,
     r#"{"name":"plan_mode","description":"Enter plan mode for work wider than one commit or one area. End your turn. In the next turn, read what the work touches and write the plan. Collab posts it for member review and user approval. Approval ends plan mode.","inputSchema":{"type":"object","properties":{}}}"#,
-    r#"]}"#,
+    r#",{"name":"ask","description":"Use ask for a choice from the user, post for a plain question, and poll for a group decision.","inputSchema":{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"header":{"type":"string"},"question":{"type":"string"},"options":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"object","properties":{"label":{"type":"string"},"description":{"type":"string"}},"required":["label","description"]}},"multi":{"type":"boolean","description":"Allow more than one answer. The default is false."}},"required":["header","question","options"]}}},"required":["questions"]}}]}"#,
 );
 
 pub const KINDS: &[&str] = &["plan", "finding", "question", "answer", "decision", "review", "design"];
@@ -259,7 +265,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_plan_mode_tool_describes_the_same_scope_as_the_brief() {
-        let list: serde_json::Value = serde_json::from_str(&tools(true, true, false)).unwrap();
+        let list: serde_json::Value = serde_json::from_str(&tools(true, true, false, true)).unwrap();
         let tool = list["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "plan_mode").unwrap();
         let description = tool["description"].as_str().unwrap();
         assert!(description.starts_with("Enter plan mode for work wider than one commit or one area."));

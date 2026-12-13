@@ -58,6 +58,7 @@ impl App {
         if !self.agents[i].clear() {
             return self.info(format!("@{name} starts a new conversation once its turn ends"));
         }
+        self.hub.stop_question_calls(std::slice::from_ref(&name));
         if let Err(e) = self.hub.close_member_question(&name, &self.opts.human) {
             self.error(format!("could not close @{name}'s question: {e}"));
         }

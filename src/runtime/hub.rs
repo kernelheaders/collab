@@ -66,6 +66,9 @@ pub struct Hub {
     pub(crate) check_worker: Mutex<()>,
     /// Orders acceptance of a new done against publication of a check result.
     check_result: Mutex<()>,
+    /// Socket question calls that have not returned. `/stop` must reach
+    /// these even while a call waits for `state`.
+    question_calls: Mutex<Vec<(String, Arc<AtomicBool>)>>,
 }
 
 #[derive(Default)]
@@ -313,6 +316,7 @@ impl Hub {
             drained: Condvar::new(),
             check_worker: Mutex::new(()),
             check_result: Mutex::new(()),
+            question_calls: Mutex::new(Vec::new()),
         })
     }
 

@@ -2,11 +2,13 @@
   "claude": {
     "args": [
       "--mcp-config",
-      "{\"mcpServers\":{\"collab\":{\"command\":\"<exe>\",\"args\":[\"mcp\",\"--as\",\"ann\",\"--managed\",\"/w\"],\"alwaysLoad\":true}}}",
+      "{\"mcpServers\":{\"collab\":{\"command\":\"<exe>\",\"args\":[\"mcp\",\"--as\",\"ann\",\"--managed-ask\",\"/w\"],\"alwaysLoad\":true}}}",
       "--settings",
       "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"*\",\"hooks\":[{\"type\":\"command\",\"command\":\"'<exe>' hook '/w/.collab' 'ann'\"}]}]},\"skillListingMaxDescChars\":500,\"showThinkingSummaries\":true}",
       "--append-system-prompt",
       "<brief>\n\ncollab: the user is @robin in the group; messages from collab start with [collab]. The user watches your conversation and the group's messages in one stream: end a turn with at most a short line, and never repeat what you posted to the group. Every member works in this same directory, so coordinate before editing a file another member may be editing.",
+      "--disallowedTools",
+      "AskUserQuestion",
       "--model",
       "opus",
       "--effort",

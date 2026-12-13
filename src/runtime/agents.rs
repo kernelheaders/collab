@@ -36,6 +36,7 @@ use crate::platform::paths::Paths;
 use crate::runtime::hub::Hub;
 
 mod launch;
+pub(crate) use launch::prompt_file;
 mod worktree;
 
 #[cfg(test)]
@@ -1323,6 +1324,7 @@ pub const FOR_PLAN: &str = "everyone, for you to plan";
 /// What an advisor's wake for the user's message to no one adds, after the
 /// message.
 pub const PLAN_IT: &str = "\n\nPlan it and add its tasks; the writer claims them.";
+pub(crate) const QUESTION_REPLY: &str = " replied to your question";
 
 /// What a member is told with its read: each message's wake ("[collab] #7
 /// @ann wrote to you:\nbody\n\nCall `read` first…", `items` about message 7)
@@ -1333,6 +1335,11 @@ pub fn woken(items: &[(i64, String)], read: &str) -> String {
     let mut out = String::new();
     for (about, t) in items {
         match t.split_once(":\n").filter(|_| *about > 0) {
+            Some((head, body)) if head.ends_with(QUESTION_REPLY) && !read.contains(body.strip_suffix(READ_FIRST).unwrap_or(body)) => {
+                // A catch-up can omit or cut a long answer. Keep the exact
+                // text in the wake if the read did not carry it whole.
+                out.push_str(t.strip_suffix(READ_FIRST).unwrap_or(t));
+            }
             Some((head, _)) => {
                 out.push_str(head);
                 out.push('.');
@@ -1469,7 +1476,7 @@ fn heredoc_arg(cmd: &str) -> Option<String> {
 /// the group stream already, and Claude Code loading tool definitions.
 pub fn is_quiet_tool(name: &str) -> bool {
     // a Move Lines call changes files: it shows as an edit does
-    (name.starts_with("mcp__collab__") && name != "mcp__collab__move_lines") || name == "ToolSearch"
+    (name.starts_with("mcp__collab__") && name != "mcp__collab__move_lines") || matches!(name, "ToolSearch" | "AskUserQuestion")
 }
 
 /// Whether `name` is a member's name as the TUI handles it.

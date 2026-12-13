@@ -583,6 +583,16 @@ fn a_wake_with_its_read_keeps_only_its_first_line() {
 }
 
 #[test]
+fn a_question_wake_keeps_the_whole_answer_when_catch_up_omits_it() {
+    let raw = format!("The user answered question #3.\nOther:\n {} tail  ", "words ".repeat(20_000));
+    let items = [(7, format!("[collab] #7 @ann{QUESTION_REPLY}:\n{raw}{READ_FIRST}"))];
+    let cut = "#7 ann [ask] The user answered question #3…";
+    assert!(woken(&items, cut).contains(&raw));
+    let whole = format!("#7 ann [ask] {raw}\n");
+    assert_eq!(woken(&items, &whole).matches(&raw).count(), 1);
+}
+
+#[test]
 fn always_has_a_rule_to_keep_when_claude_code_suggests_none() {
     let ask = |tool: &str, input: Value, suggestions: Value| {
         let m = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input, "permission_suggestions": suggestions}});

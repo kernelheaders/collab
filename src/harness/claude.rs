@@ -48,6 +48,17 @@ const USER_SETTINGS: [&str; 2] = ["--setting-sources", "user"];
 /// collab's own tools come from its server, not this.
 pub(crate) const TOOLS: &str = "Bash,Read,Edit,Write,EnterPlanMode,ExitPlanMode,ToolSearch,WebSearch,WebFetch,AskUserQuestion,TaskStop,Skill";
 
+// Keep the legacy list until those conversations are cleared. This suffix is
+// stored in collab's prompt attestation, not sent to the model.
+const ASK_PROMPT: &str = "\ncollab tool set: ask";
+
+fn ask_tools(l: &Launch) -> bool {
+    if l.origin.is_some() {
+        return false;
+    }
+    l.session.is_none() || std::fs::read_to_string(crate::runtime::agents::prompt_file(l.paths, l.name)).is_ok_and(|p| p.ends_with(ASK_PROMPT))
+}
+
 /// The person's own list in `COLLAB_TOOLS` (`set`) over [`TOOLS`];
 /// `default` is Claude Code's full set, no `--tools` at all.
 pub(crate) fn tools(set: Option<&str>) -> Option<&str> {
@@ -93,7 +104,15 @@ pub(crate) fn command(l: &Launch, server: &str) -> io::Result<(Command, String, 
     // (16 KB came whole)
     let system = format!("{}\n\n{}", brief(l.name), l.place);
     let asked = std::env::var("COLLAB_TOOLS").ok();
+    let questions = server == "--managed-ask" || (server == "--btw" && ask_tools(l));
     let tools = tools(asked.as_deref());
+    let fresh_tools;
+    let tools = if questions && let Some(list) = tools {
+        fresh_tools = list.split(',').filter(|name| name.trim() != "AskUserQuestion").collect::<Vec<_>>().join(",");
+        Some(fresh_tools.as_str())
+    } else {
+        tools
+    };
     let mut prompt = format!("{hooks}\n{system}");
     if let Some(t) = tools {
         prompt.push('\n');
@@ -107,6 +126,9 @@ pub(crate) fn command(l: &Launch, server: &str) -> io::Result<(Command, String, 
     cmd.arg("--mcp-config").arg(mcp.to_string()).arg("--settings").arg(settings.to_string()).arg("--append-system-prompt").arg(system);
     if let Some(t) = tools {
         cmd.args(["--tools", t]);
+    }
+    if questions {
+        cmd.args(["--disallowedTools", "AskUserQuestion"]);
     }
     if let Some(m) = l.model {
         cmd.args(["--model", m]);
@@ -133,6 +155,9 @@ pub(crate) fn command(l: &Launch, server: &str) -> io::Result<(Command, String, 
             Some(reason)
         }
     };
+    if questions {
+        prompt.push_str(ASK_PROMPT);
+    }
     place(&mut cmd, l);
     Ok((cmd, prompt, blocked))
 }
@@ -225,7 +250,8 @@ fn ask_login(cmd: Command, name: &str, ix: usize, tx: &Sender<(usize, AgentEvent
 pub(crate) fn member(l: &Launch) -> io::Result<(Command, String, Option<Blocked>)> {
     // a new session begins with this system prompt and tool list; one
     // it continues began with those kept in the data
-    let (mut cmd, prompt, blocked) = command(l, "--managed")?;
+    let server = if ask_tools(l) { "--managed-ask" } else { "--managed" };
+    let (mut cmd, prompt, blocked) = command(l, server)?;
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .arg("--include-partial-messages")
         // after each turn, what its user would write next: the person's
@@ -627,6 +653,9 @@ pub(crate) fn member_events(name: &str, mcp: Option<&std::path::Path>, m: Value)
     let (Some("control_request"), Some("can_use_tool"), Some(tool)) = (m["type"].as_str(), r["subtype"].as_str(), r["tool_name"].as_str()) else {
         return events(m);
     };
+    if tool == "AskUserQuestion" {
+        return vec![AgentEvent::Refused { request_id, why: crate::runtime::mcp::ASK_FALLBACK.into() }];
+    }
     let Some(call) = r["tool_use_id"].as_str() else {
         if crate::runtime::forward::is_forwarded(tool) {
             return vec![AgentEvent::Refused { request_id, why: format!("{tool} refused: collab could not pin this call.") }];
@@ -977,6 +1006,62 @@ impl Harness for Claude {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_and_resumed_claude_sessions_keep_their_question_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::platform::paths::Paths::new(root.path().to_owned(), root.path().join("sock"));
+        let mut l = Launch {
+            name: "alice",
+            dir: root.path(),
+            paths: &paths,
+            model: Some("haiku"),
+            effort: None,
+            session: None,
+            origin: None,
+            rewind_at: None,
+            place: "place",
+            mode: "plan",
+            edits: false,
+            group: None,
+            hub: None,
+        };
+        let contains = |cmd: &Command, arg| cmd.get_args().any(|a| a == arg);
+        let server = |cmd: &Command| {
+            let arg = cmd.get_args().skip_while(|a| *a != "--mcp-config").nth(1).unwrap();
+            serde_json::from_str::<Value>(arg.to_str().unwrap()).unwrap()["mcpServers"]["collab"]["args"][3].clone()
+        };
+        let (fresh, prompt, _) = member(&l).unwrap();
+        assert_eq!(server(&fresh), "--managed-ask");
+        assert!(contains(&fresh, "--disallowedTools") && contains(&fresh, "AskUserQuestion") && contains(&fresh, "plan"));
+        assert!(!fresh.get_args().any(|a| a.to_string_lossy().contains(ASK_PROMPT)));
+        l.session = Some("old");
+        l.mode = "auto";
+        let (old, _, _) = member(&l).unwrap();
+        assert_eq!(server(&old), "--managed");
+        assert!(contains(&old, "--resume") && contains(&old, "old") && !contains(&old, "--disallowedTools"));
+        let past = json!({"type":"assistant", "message":{"content":[{"type":"tool_use", "id":"old-question", "name":"AskUserQuestion", "input":{}}]}});
+        assert!(member_events("alice", None, past).iter().any(|e| matches!(e, AgentEvent::ToolUse { name, .. } if name == "AskUserQuestion")));
+        let next = json!({"type":"control_request", "request_id":"q", "request":{"subtype":"can_use_tool", "tool_name":"AskUserQuestion", "input":{}}});
+        assert!(
+            matches!(&member_events("alice", None, next)[..], [AgentEvent::Refused { request_id, why }] if request_id == "q" && why == "Use post to ask the user.")
+        );
+
+        let kept = crate::runtime::agents::prompt_file(&paths, "alice");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(kept, &prompt).unwrap();
+        l.session = Some("new");
+        let (resumed, same, _) = member(&l).unwrap();
+        assert_eq!(server(&resumed), "--managed-ask");
+        assert!(contains(&resumed, "--resume") && contains(&resumed, "new") && contains(&resumed, "--disallowedTools"));
+        assert_eq!(same, prompt);
+        crate::runtime::agents::rename_tree(&paths, "alice", "newname").unwrap();
+        l.name = "newname";
+        assert_eq!(server(&member(&l).unwrap().0), "--managed-ask");
+        crate::runtime::agents::finish_tree(&paths, "newname", "alice").unwrap();
+        l.name = "alice";
+        assert_eq!(server(&member(&l).unwrap().0), "--managed-ask");
+    }
 
     #[test]
     fn the_brief_names_the_default_edit_and_plan_tools() {

@@ -338,6 +338,9 @@ struct Conn {
     /// An ACP member (Antigravity): its hook refuses `move_lines`, so it is
     /// not listed.
     acp: bool,
+    /// This conversation can open a question. Existing Claude sessions keep
+    /// the tool list they were started with.
+    questions: bool,
     /// The person's MCP server settings, whose tools a Claude Code
     /// member's conversation is offered (`forward`).
     mcp: Option<PathBuf>,
@@ -397,11 +400,12 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
     // "NAME", "NAME managed" (collab runs the member's process), "NAME acp"
     // (one it runs over ACP) or "NAME btw" (a side question's fork of it)
     let (name, mode) = match hello.trim_end().split_once(' ') {
-        Some((n, m @ ("managed" | "acp" | "btw"))) => (n, m),
+        Some((n, m @ ("managed" | "managed-ask" | "acp" | "btw"))) => (n, m),
         _ => (hello.trim_end(), ""),
     };
     let acp = mode == "acp";
-    let managed = mode == "managed" || acp;
+    let managed = matches!(mode, "managed" | "managed-ask") || acp;
+    let questions = mode == "managed-ask" || acp;
     if !hub::valid_name(name) {
         return Err(other(format!("refused the name {name:?}")));
     }
@@ -429,6 +433,7 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
         managed,
         codex: false,
         acp,
+        questions,
         mcp: hub.mcp().map(Path::to_owned),
         slot,
         writer: Some(Mutex::new(stream)),
@@ -523,6 +528,7 @@ impl Local {
             managed: true,
             codex: true,
             acp: false,
+            questions: true,
             mcp: None,
             slot,
             writer: None,
@@ -532,6 +538,11 @@ impl Local {
             forwarding: Mutex::new(Vec::new()),
         };
         Ok(Local { conn, b: Bufs::new() })
+    }
+
+    pub(crate) fn with_questions(mut self, questions: bool) -> Self {
+        self.conn.questions = questions;
+        self
     }
 
     /// Runs tool `name` with `args` (JSON) as call `id`: its answer, and
@@ -670,7 +681,7 @@ fn serve_btw(hub: &Hub, session: &Session, name: &str, mut reader: BufReader<Str
                 initialize(session, name, true, msg.id, msg.params, &mut b);
             }
             "ping" => mcp::result(&mut b.out, msg.id, "{}"),
-            "tools/list" => mcp::result(&mut b.out, msg.id, &mcp::tools(true, false, true)),
+            "tools/list" => mcp::result(&mut b.out, msg.id, &mcp::tools(true, false, true, false)),
             "tools/call" => mcp::tool_text(&mut b.out, msg.id.map_or("null", RawValue::get), "a side question runs no tool", true),
             _ if method.starts_with("notifications/") => {}
             _ => mcp::error(&mut b.out, msg.id, mcp::METHOD_NOT_FOUND, "method not found"),

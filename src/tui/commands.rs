@@ -549,6 +549,7 @@ impl App {
         let Some(i) = agents::find(&self.agents, name).filter(|&i| !self.agents[i].removed) else {
             return self.info(format!("/kill @name: @{name} is not a member"));
         };
+        self.hub.stop_question_calls(std::slice::from_ref(&self.agents[i].name));
         self.withdraw_asks(i);
         self.agents[i].remove();
         if let Err(e) = self.hub.close_member_question(name, &self.opts.human) {
@@ -602,6 +603,7 @@ impl App {
     }
 
     pub(super) fn stop_named(&mut self, named: &[String]) {
+        self.hub.stop_question_calls(named);
         if named.iter().any(|n| n == "all" || Some(n.as_str()) == self.branch_pick.strip_prefix("m:")) {
             self.stop_branch_preview(true);
         }

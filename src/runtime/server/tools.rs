@@ -62,7 +62,7 @@ impl Conn {
             "initialize" => initialize(&self.session, &self.name, self.managed, id, msg.params, b),
             "ping" => mcp::result(&mut b.out, id, "{}"),
             "tools/list" => {
-                let mut list = mcp::tools(self.managed, self.codex || self.acp, self.managed && !self.acp);
+                let mut list = mcp::tools(self.managed, self.codex || self.acp, self.managed && !self.acp, self.questions);
                 // A managed provider gets the personal MCP tools kept for this conversation.
                 if self.managed && !self.codex {
                     use crate::runtime::forward;
@@ -118,6 +118,9 @@ impl Conn {
         if self.managed && !self.codex && call.name.contains("__") {
             return self.forward(id_str, call, b);
         }
+        if call.name == "ask" && self.questions {
+            return self.ask_async(id_str, call.arguments, b);
+        }
         let ok = match self.tool(call, id_str, Some(jobs), None, b) {
             Ok(Some(ok)) => ok,
             Ok(None) => return, // `wait` answers from its own thread
@@ -141,6 +144,63 @@ impl Conn {
         for (_, stop) in self.forwarding().drain(..) {
             stop.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Read MCP cancellation and connection close while the question waits
+    /// for the hub. The answer to the user is not part of this request.
+    fn ask_async(self: &Arc<Self>, id: &str, raw: Option<&RawValue>, b: &mut Bufs) {
+        let conn = self.clone();
+        let key = id.to_owned();
+        let raw = raw.map(ToOwned::to_owned);
+        let work = self.hub.question_call(&self.name);
+        let stop = work.stop.clone();
+        self.forwarding().push((key.clone(), stop.clone()));
+        let spawned = thread::Builder::new().name("ask".into()).spawn(move || {
+            let (mut text, ok) = match conn.hub.admit() {
+                Some(_work) => conn.ask(raw.as_deref(), Some(&work.stop)).unwrap_or_else(|e| (e, false)),
+                None => ("Collab is closing.".into(), false),
+            };
+            // A canceled JSON-RPC request no longer wants an answer. A
+            // human /stop keeps the request so it can read what happened.
+            {
+                let mut running = conn.forwarding();
+                let Some(at) = running.iter().position(|(_, flag)| Arc::ptr_eq(flag, &work.stop)) else { return };
+                running.remove(at);
+            }
+            drop(work);
+            if conn.hub.restarting() {
+                text.insert_str(0, RESTART_WAITS);
+            }
+            let mut out = Vec::new();
+            mcp::tool_text(&mut out, &key, &text, !ok);
+            conn.write(&out);
+        });
+        if let Err(e) = spawned {
+            self.forwarding().retain(|(_, flag)| !Arc::ptr_eq(flag, &stop));
+            mcp::tool_text(&mut b.out, id, &format!("Cannot send the question: {e}"), true);
+        }
+    }
+
+    fn ask(&self, raw: Option<&RawValue>, stop: Option<&AtomicBool>) -> Result<(String, bool), String> {
+        if !self.questions {
+            return Err(mcp::ASK_FALLBACK.into());
+        }
+        #[derive(Deserialize)]
+        struct AskArgs {
+            questions: Vec<crate::store::questions::Question>,
+        }
+        let a: AskArgs = args(raw).map_err(|e| format!("bad arguments for ask: {e}"))?;
+        crate::store::questions::validate(&a.questions)?;
+        use crate::runtime::hub::Ask;
+        let outcome = self
+            .hub
+            .open_question(&self.name, &a.questions, || stop.is_some_and(|flag| flag.load(Ordering::Acquire)))
+            .map_err(|e| format!("database error: {e}"))?;
+        Ok(match outcome {
+            Ask::Sent(id) => (format!("Question #{id} sent. The answer comes as a message. End your turn."), true),
+            Ask::Pending(id) => (format!("Question #{id} is still open. End your turn. Its answer wakes you."), false),
+            Ask::Stopped => ("Stopped. No question was sent.".into(), false),
+        })
     }
 
     /// Call `id` of a person's MCP tool: sent by collab once, as the
@@ -1006,30 +1066,9 @@ impl Conn {
                 }
             }
             "ask" => {
-                if !cfg!(test) {
-                    return Err("Ask is not available until both front ends can answer it.".into());
-                }
-                #[derive(Deserialize)]
-                struct AskArgs {
-                    questions: Vec<crate::store::questions::Question>,
-                }
-                let a: AskArgs = args(call.arguments).map_err(bad)?;
-                crate::store::questions::validate(&a.questions)?;
-                use crate::runtime::hub::Ask;
-                match self.hub.open_question(&self.name, &a.questions, || stop.is_some_and(|flag| flag.load(Ordering::Acquire))).map_err(db)? {
-                    Ask::Sent(id) => {
-                        let _ = write!(b.text, "Question #{id} sent. The answer comes as a message. End your turn.");
-                        Ok(Some(true))
-                    }
-                    Ask::Pending(id) => {
-                        let _ = write!(b.text, "Question #{id} is still open. End your turn. Its answer wakes you.");
-                        Ok(Some(false))
-                    }
-                    Ask::Stopped => {
-                        b.text.push_str("Stopped. No question was sent.");
-                        Ok(Some(false))
-                    }
-                }
+                let (text, ok) = self.ask(call.arguments, stop)?;
+                b.text.push_str(&text);
+                Ok(Some(ok))
             }
             "poll" => {
                 let a: PollArgs = args(call.arguments).map_err(bad)?;

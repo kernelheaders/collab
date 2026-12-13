@@ -407,6 +407,21 @@ mod tests {
     }
 
     #[test]
+    fn clear_and_remove_close_a_question_without_waking_the_member() {
+        for command in ["/clear @ann", "/kill @ann"] {
+            let mut app = App::offline(&["ann"]);
+            let (id, rx) = card(&mut app);
+            app.submit(command);
+            let closure = rx.try_iter().find(|p| p.kind == "ask").expect("the closure is saved");
+            assert_eq!(closure.body, format!("The user closed question #{id} without an answer."));
+            assert!(closure.mentions.is_empty());
+            app.posted(closure);
+            assert!(app.questions.is_empty());
+            assert!(app.hub.read(|s| s.unread_question_answers()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn narrow_question_footer_and_other_editor_accept_mouse_input() {
         let mut app = App::offline(&["ann"]);
         let fixture = || serde_json::from_str::<Vec<crate::store::questions::Question>>(include_str!("question-example.json")).unwrap();

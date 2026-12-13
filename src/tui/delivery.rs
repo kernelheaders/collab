@@ -311,7 +311,11 @@ impl App {
             // sized once: the text is built in one allocation
             use std::fmt::Write as _;
             let mut text = String::with_capacity(64 + p.author.len() + p.body.len() + plan_it.len() + agents::READ_FIRST.len());
-            let _ = writeln!(text, "[collab] #{} @{} wrote to {whom}:", p.id, p.author);
+            if p.about.step.as_deref() == Some(crate::store::questions::ANSWER) {
+                let _ = writeln!(text, "[collab] #{} @{}{}:", p.id, p.author, agents::QUESTION_REPLY);
+            } else {
+                let _ = writeln!(text, "[collab] #{} @{} wrote to {whom}:", p.id, p.author);
+            }
             text.push_str(&p.body);
             if member_plan {
                 let _ = write!(text, "\n\n{PLAN_LEFT}");
@@ -1030,7 +1034,7 @@ impl App {
             Ok(answers) => {
                 for (member, id, body) in answers {
                     if !told.iter().any(|(name, about, _)| *name == member && *about == id) {
-                        told.push((member, id, format!("[collab] #{id}: {body}{}", agents::READ_FIRST)));
+                        told.push((member, id, format!("[collab] #{id} @{}{}:\n{body}{}", self.opts.human, agents::QUESTION_REPLY, agents::READ_FIRST)));
                     }
                 }
             }

@@ -226,7 +226,7 @@ impl Agent {
 const SCRATCH: &str = "Put files you can make again (builds, logs) in your scratch directory";
 
 /// Where member `name`'s session's system prompt and tool list are kept.
-fn prompt_file(paths: &Paths, name: &str) -> PathBuf {
+pub(crate) fn prompt_file(paths: &Paths, name: &str) -> PathBuf {
     paths.data.join("prompt").join(name)
 }
 
