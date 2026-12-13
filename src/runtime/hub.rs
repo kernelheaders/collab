@@ -27,7 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub use crate::store::About;
-use crate::store::{Measured, Session};
+use crate::store::{Measured, OpenPoll, Session};
 
 mod polls;
 mod report;
@@ -100,6 +100,7 @@ struct State {
     /// The task board as `read` shows it, rebuilt after the tasks change.
     board: String,
     board_ok: bool,
+    open_polls: Vec<OpenPoll>,
     next_msg: i64,
     next_task: i64,
     next_poll: i64,
@@ -257,6 +258,7 @@ pub const BOARD_UNCHANGED: &str = "(unchanged since your last read)\n";
 impl Hub {
     pub fn new(session: Session) -> stoolap::Result<Hub> {
         let (msg, task, poll) = session.last_ids()?;
+        let open_polls = session.poll_cards()?;
         let (mut approved, mut done_at) = (Vec::new(), Vec::new());
         session.commits(&mut approved, &mut done_at)?;
         let report = report::Reports::new(session.last_report_seq()?);
@@ -268,6 +270,7 @@ impl Hub {
                 agents: Vec::new(),
                 board: String::new(),
                 board_ok: false,
+                open_polls,
                 next_msg: msg + 1,
                 next_task: task + 1,
                 next_poll: poll + 1,
@@ -611,10 +614,14 @@ impl Hub {
         let mut st = self.lock();
         if !st.board_ok {
             let voters = poll_voters(&st);
-            let State { session, board, .. } = &mut *st;
+            let State { session, board, open_polls, .. } = &mut *st;
             board.clear();
-            if session.board(board)? + session.poll_board(&voters, board)? == 0 {
+            if session.board(board)? == 0 && open_polls.is_empty() {
                 board.push_str("(none)\n");
+            }
+            for poll in open_polls {
+                let voted = poll.voters.iter().filter(|&v| voters.contains(v)).count();
+                let _ = writeln!(board, "poll {} (open, {voted} of {} voted) {}", poll.id, voters.len(), poll.question);
             }
             st.board_ok = true;
         }
@@ -965,6 +972,7 @@ impl Hub {
                 new.clone_into(n);
             }
         };
+        st.open_polls.iter_mut().flat_map(|p| &mut p.voters).for_each(to);
         st.ready.iter_mut().for_each(|(n, _)| to(n));
         st.approved.iter_mut().for_each(|(n, _)| to(n));
         st.changes.iter_mut().for_each(|c| to(&mut c.1));

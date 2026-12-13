@@ -2,7 +2,7 @@ use std::fmt::Write;
 use std::sync::MutexGuard;
 
 use super::{About, Hub, NONE, SYSTEM, State, voters};
-use crate::store::Poll;
+use crate::store::{OpenPoll, Poll};
 
 /// Who a poll waits on: the members, and the person collab runs them for.
 pub(super) fn poll_voters(st: &State) -> Vec<String> {
@@ -15,8 +15,7 @@ impl Hub {
     /// Closes the open polls every member has voted on: one whose last
     /// voter-to-be left is not kept waiting for it.
     pub(super) fn settle_polls(&self) -> stoolap::Result<()> {
-        let mut open = Vec::new();
-        self.lock().session.open_polls(&mut open)?;
+        let open: Vec<i64> = self.lock().open_polls.iter().map(|p| p.id).collect();
         for id in open {
             let st = self.lock();
             let Some(poll) = st.session.poll(id)?.filter(|p| p.open) else { continue };
@@ -43,7 +42,9 @@ impl Hub {
         let id = st.next_poll;
         let mut options: Vec<&str> = options.iter().copied().filter(|o| !o.eq_ignore_ascii_case(NONE)).collect();
         options.push(NONE);
-        st.session.add_poll(id, author, question, &options.join("\n"))?;
+        let lines = options.join("\n");
+        st.session.add_poll(id, author, question, &lines)?;
+        st.open_polls.push(OpenPoll { id, question: question.to_owned(), options: lines, voters: Vec::new() });
         st.next_poll += 1;
         body.clear();
         let _ = write!(body, "@all poll {id}: {question}");
@@ -60,10 +61,8 @@ impl Hub {
     /// cached.
     pub fn ballot(&self, id: i64, voter: &str, out: &mut Vec<String>) -> stoolap::Result<bool> {
         let st = self.lock();
-        let Some(poll) = st.session.poll(id)?.filter(|p| p.open) else { return Ok(false) };
-        let mut votes = Vec::new();
-        st.session.votes(id, &mut votes)?;
-        if votes.iter().any(|(v, ..)| v == voter) {
+        let Some(poll) = st.open_polls.iter().find(|p| p.id == id) else { return Ok(false) };
+        if poll.voters.iter().any(|v| v == voter) {
             return Ok(false);
         }
         out.extend(poll.options.lines().map(str::to_owned));
@@ -106,6 +105,9 @@ impl Hub {
             return Ok(false);
         }
         st.session.add_vote(id, voter, picked as i64, reason)?;
+        if let Some(poll) = st.open_polls.iter_mut().find(|p| p.id == id) {
+            poll.voters.push(voter.to_owned());
+        }
         st.board_ok = false;
         votes.push((voter.to_owned(), picked, reason.to_owned()));
         let voters = poll_voters(&st);
@@ -147,6 +149,7 @@ impl Hub {
     /// their reasons; wakes its author.
     fn close_locked(&self, mut st: MutexGuard<'_, State>, id: i64, poll: &Poll, votes: &[(String, usize, String)]) -> stoolap::Result<()> {
         st.session.close_poll(id)?;
+        st.open_polls.retain(|p| p.id != id);
         st.board_ok = false;
         let mut body = format!("poll {id} closed: {}", poll.question);
         for (n, o) in poll.options.lines().enumerate() {

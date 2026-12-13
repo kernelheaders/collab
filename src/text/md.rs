@@ -164,6 +164,7 @@ fn inline(s: &str, base: Style) -> Vec<(String, Style)> {
     let mut italic: Option<char> = None; // the * or _ that opened it
     let mut prev: Option<char> = None; // the character before `rest`
     let mut rest = s;
+    let mut may_end_link = true;
     let style = |bold: bool, italic: bool, strike: bool| {
         let mut st = base;
         for (on, m) in [(bold, Modifier::BOLD), (italic, Modifier::ITALIC), (strike, Modifier::CROSSED_OUT)] {
@@ -204,16 +205,19 @@ fn inline(s: &str, base: Style) -> Vec<(String, Style)> {
             continue;
         }
         if c == '['
-            && let Some(close) = rest.find("](")
+            && may_end_link
+            && let Some(close) = link_label_end(rest)
             && close > 1
-            && !rest[1..close].contains('[')
-            && let Some(end) = rest[close + 2..].find(')')
         {
-            flush(&mut runs, &mut cur, now);
-            runs.push((rest[1..close].to_owned(), now.add_modifier(Modifier::UNDERLINED)));
-            rest = &rest[close + 2 + end + 1..];
-            prev = Some(')');
-            continue;
+            if let Some(end) = rest[close + 2..].find(')') {
+                flush(&mut runs, &mut cur, now);
+                runs.push((rest[1..close].to_owned(), now.add_modifier(Modifier::UNDERLINED)));
+                rest = &rest[close + 2 + end + 1..];
+                prev = Some(')');
+                continue;
+            }
+            // No later label can have a destination end either.
+            may_end_link = false;
         }
         if c == '*' || c == '_' {
             // inside a word (snake_case, 2*3) or before a space it is no mark
@@ -237,6 +241,20 @@ fn inline(s: &str, base: Style) -> Vec<(String, Style)> {
     }
     flush(&mut runs, &mut cur, style(bold, italic.is_some(), strike));
     runs
+}
+
+/// The first `](` after `[`, unless another `[` makes its label invalid.
+fn link_label_end(s: &str) -> Option<usize> {
+    let mut at = 1;
+    while let Some(skip) = s[at..].find(['[', ']']) {
+        at += skip;
+        match s.as_bytes()[at] {
+            b'[' => return None,
+            _ if s.as_bytes().get(at + 1) == Some(&b'(') => return Some(at),
+            _ => at += 1,
+        }
+    }
+    None
 }
 
 /// A table's row as its cells: `| a | b |` gives a and b.
@@ -433,6 +451,13 @@ fn split_width(s: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_links_do_not_hide_later_link_labels() {
+        let r = inline("[[plain] [café](url) [](empty) [tail](open", Style::default());
+        assert_eq!(r.iter().map(|(run, _)| run.as_str()).collect::<String>(), "[[plain] café [](empty) [tail](open");
+        assert_eq!(r.iter().filter(|(_, style)| style.add_modifier.contains(Modifier::UNDERLINED)).map(|(run, _)| run.as_str()).collect::<Vec<_>>(), ["café"]);
+    }
 
     fn lines(text: &str, width: usize) -> Vec<String> {
         render(text, width, Style::default()).iter().map(plain).collect()

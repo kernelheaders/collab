@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn poll_cards_keep_votes_when_a_member_is_renamed_or_the_hub_reopens() {
+    let db = stoolap::Database::open_in_memory().unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let checks = |hub: &Hub, voter: &str| {
+        hub.set_roster(vec![voter.into(), "bob".into()]);
+        let mut options = Vec::new();
+        assert!(!hub.ballot(1, voter, &mut options).unwrap());
+        assert!(hub.ballot(2, voter, &mut options).unwrap());
+        assert_eq!(options, ["yes", NONE]);
+        let mut board = String::new();
+        hub.board(&mut board).unwrap();
+        assert_eq!(board, "poll 1 (open, 1 of 2 voted) First?\npoll 2 (open, 0 of 2 voted) Second?\n");
+    };
+    let hub = Hub::new(Session::new(db.clone()).unwrap()).unwrap();
+    hub.set_roster(vec!["ann".into(), "bob".into()]);
+    let mut text = String::new();
+    hub.open_poll("ann", "First?", &["yes"], i64::MAX, &mut text).unwrap();
+    hub.open_poll("ann", "Second?", &["yes"], i64::MAX, &mut text).unwrap();
+    hub.vote(1, "ann", "1", "", &mut text).unwrap();
+    checks(&hub, "ann");
+    hub.rename_member("ann", "amy").unwrap();
+    checks(&hub, "amy");
+    drop(hub);
+    let reopened = Hub::new(Session::new(db).unwrap()).unwrap();
+    checks(&reopened, "amy");
+    reopened.close_poll(1, "amy", true, &mut text).unwrap();
+    assert!(!reopened.ballot(1, "bob", &mut Vec::new()).unwrap());
+}
+
+#[test]
 fn task_accept_stops_while_waiting_for_the_writer() {
     let db = stoolap::Database::open_in_memory().unwrap();
     crate::store::init_schema(&db).unwrap();

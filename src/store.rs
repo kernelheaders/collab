@@ -345,7 +345,7 @@ pub struct Session {
     poll_add: Statement,
     poll_get: Statement,
     poll_close: Statement,
-    polls_open: Statement,
+    poll_cards: Statement,
     vote_add: Statement,
     votes: Statement,
 }
@@ -459,6 +459,13 @@ pub struct Poll {
     pub open: bool,
 }
 
+pub(crate) struct OpenPoll {
+    pub id: i64,
+    pub question: String,
+    pub options: String,
+    pub voters: Vec<String>,
+}
+
 /// What `claim` and `done` found when they changed nothing.
 pub enum Refusal {
     NoSuchTask,
@@ -500,7 +507,9 @@ impl Session {
             poll_add: db.prepare("INSERT INTO polls (id, author, question, options) VALUES ($1, $2, $3, $4)")?,
             poll_get: db.prepare("SELECT author, question, options, status FROM polls WHERE id = $1")?,
             poll_close: db.prepare("UPDATE polls SET status = 'closed' WHERE id = $1 AND status = 'open'")?,
-            polls_open: db.prepare("SELECT id, question FROM polls WHERE status = 'open' ORDER BY id")?,
+            poll_cards: db.prepare(
+                "SELECT p.id, p.question, p.options, v.voter FROM polls p LEFT JOIN votes v ON v.poll = p.id WHERE p.status = 'open' ORDER BY p.id",
+            )?,
             vote_add: db.prepare("INSERT INTO votes (poll, voter, choice, reason) VALUES ($1, $2, $3, $4)")?,
             votes: db.prepare("SELECT voter, choice, reason FROM votes WHERE poll = $1 ORDER BY id")?,
             agent_add: db.prepare("INSERT INTO agents (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")?,
@@ -874,15 +883,6 @@ impl Session {
         Ok(Some(Poll { author: text(r, 0).to_owned(), question: text(r, 1).to_owned(), options: text(r, 2).to_owned(), open: text(r, 3) == "open" }))
     }
 
-    /// The open polls' ids, appended to `out`.
-    pub fn open_polls(&self, out: &mut Vec<i64>) -> Result<()> {
-        let mut rows = self.polls_open.query(())?;
-        while rows.advance() {
-            out.push(int(rows.current_row(), 0));
-        }
-        rows.error().map_or(Ok(()), Err)
-    }
-
     /// Closes poll `id`; false when it was not open.
     pub fn close_poll(&self, id: i64) -> Result<bool> {
         Ok(self.poll_close.execute((id,))? == 1)
@@ -903,27 +903,23 @@ impl Session {
         rows.error().map_or(Ok(()), Err)
     }
 
-    /// Appends a line for each open poll, with how many of `voters` voted
-    /// ("poll 3 (open, 1 of 3 voted) question"); returns how many.
-    pub fn poll_board(&self, voters: &[String], out: &mut String) -> Result<usize> {
+    /// All open polls and the names of those who voted, in one query.
+    pub(crate) fn poll_cards(&self) -> Result<Vec<OpenPoll>> {
         let mut open = Vec::new();
-        let mut rows = self.polls_open.query(())?;
+        let mut rows = self.poll_cards.query(())?;
         while rows.advance() {
             let r = rows.current_row();
-            open.push((int(r, 0), text(r, 1).to_owned()));
-        }
-        if let Some(e) = rows.error() {
-            return Err(e);
-        }
-        for (id, question) in &open {
-            let mut voted = 0;
-            let mut rows = self.votes.query((*id,))?;
-            while rows.advance() {
-                voted += usize::from(voters.iter().any(|v| v == text(rows.current_row(), 0)));
+            let id = int(r, 0);
+            if open.last().is_none_or(|p: &OpenPoll| p.id != id) {
+                open.push(OpenPoll { id, question: text(r, 1).to_owned(), options: text(r, 2).to_owned(), voters: Vec::new() });
             }
-            let _ = writeln!(out, "poll {id} (open, {voted} of {} voted) {question}", voters.len());
+            if let Some(voter) = r.get(3).and_then(Value::as_str)
+                && let Some(p) = open.last_mut()
+            {
+                p.voters.push(voter.to_owned());
+            }
         }
-        Ok(open.len())
+        rows.error().map_or(Ok(open), Err)
     }
 
     /// Registers the agent if it is new; returns its id and the last message
