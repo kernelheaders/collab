@@ -45,6 +45,7 @@ mod schema;
 mod tasks;
 pub(crate) use openai_migration::backup::BACKUP;
 pub(crate) use plan_delegation::PLAN_MEMBER;
+pub use questions::QuestionDelivery;
 pub use report::{ReportBatch, ReportTask};
 #[cfg(test)]
 use schema::SCHEMA;

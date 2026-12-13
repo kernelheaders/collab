@@ -21,6 +21,23 @@ use super::{About, INSERT_MESSAGE, Session};
 pub(crate) const OPEN: &str = "ask.open";
 pub(crate) const ANSWER: &str = "ask.answer";
 pub(crate) const CLOSED: &str = "ask.closed";
+pub(super) const UNCERTAIN: &str = "ask.uncertain";
+
+/// One answer that has not reached its local delivery boundary.
+#[derive(Debug, PartialEq, Eq)]
+pub struct QuestionDelivery {
+    pub id: i64,
+    pub member: String,
+    pub author: String,
+    pub body: String,
+    pub writing: bool,
+}
+
+const DELIVERY_TABLE: &str = "CREATE TABLE ask_delivery (answer_id INTEGER PRIMARY KEY, writing BOOLEAN NOT NULL DEFAULT FALSE)";
+const DELIVERIES: &str = "SELECT a.answer_id, m.whom, m.author, m.body, a.writing FROM ask_delivery a \
+                          LEFT JOIN messages m ON m.id = a.answer_id ORDER BY a.answer_id";
+const COMPLETE_PENDING: &str = "DELETE FROM ask_delivery WHERE answer_id = $1 AND writing = FALSE";
+const COMPLETE_WRITE: &str = "DELETE FROM ask_delivery WHERE answer_id = $1 AND writing = TRUE";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PendingQuestion {
@@ -114,6 +131,96 @@ pub(crate) fn answer_text(card: &PendingQuestion, answers: &[Answer]) -> Result<
 }
 
 impl Session {
+    /// One-time upgrade from read cursors. Creating the table and backfilling
+    /// it in one transaction makes even an empty table a migration marker.
+    pub fn init_question_deliveries(&self) -> stoolap::Result<()> {
+        // The transaction API does not accept DDL.
+        let db = self.db.clone();
+        db.execute("BEGIN", ())?;
+        let made = match db.execute(DELIVERY_TABLE, ()) {
+            Ok(_) => db
+                .execute(
+                    "INSERT INTO ask_delivery (answer_id) SELECT m.id FROM messages m LEFT JOIN agents a ON a.name = m.whom \
+                     WHERE m.step = $1 AND m.whom IS NOT NULL AND m.id > COALESCE(a.seen, 0)",
+                    (ANSWER,),
+                )
+                .and_then(|_| db.execute("COMMIT", ())),
+            Err(stoolap::Error::TableAlreadyExists(_)) => db.execute("ROLLBACK", ()),
+            Err(e) => Err(e),
+        };
+        if made.is_err() {
+            let _ = db.execute("ROLLBACK", ());
+        }
+        made.map(drop)
+    }
+
+    pub fn question_deliveries(&self) -> stoolap::Result<Vec<QuestionDelivery>> {
+        self.db
+            .query(DELIVERIES, ())?
+            .map(|row| {
+                let row = row?;
+                Ok(QuestionDelivery { id: row.get(0)?, member: row.get(1)?, author: row.get(2)?, body: row.get(3)?, writing: row.get(4)? })
+            })
+            .collect()
+    }
+
+    /// Claim a batch just before its first transport write. If any answer
+    /// was cleared or taken already, do not send this batch.
+    pub fn question_write_begin(&self, ids: &[i64]) -> stoolap::Result<bool> {
+        let mut tx = self.db.begin()?;
+        for &id in ids {
+            if tx.execute("UPDATE ask_delivery SET writing = TRUE WHERE answer_id = $1 AND writing = FALSE", (id,))? != 1 {
+                return Ok(false);
+            }
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn question_write_done(&self, ids: &[i64]) -> stoolap::Result<()> {
+        let mut tx = self.db.begin()?;
+        for &id in ids {
+            tx.execute(COMPLETE_WRITE, (id,))?;
+        }
+        tx.commit()
+    }
+
+    /// Publish this notice only when the same transaction retired the delivery.
+    pub fn question_write_uncertain(&self, answer: i64, id: i64, body: &str) -> stoolap::Result<bool> {
+        let mut tx = self.db.begin()?;
+        if tx.execute(COMPLETE_WRITE, (answer,))? != 1 {
+            return Ok(false);
+        }
+        tx.execute(INSERT_MESSAGE, (id, crate::runtime::hub::SYSTEM, "ask", body, None::<&str>, None::<i64>, None::<&str>, Some(UNCERTAIN), None::<&str>))?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Clear unsent answers for a conversation that no longer exists.
+    /// Keep uncertain writes so the user can still learn about them.
+    pub fn cancel_question_deliveries(&self, member: &str) -> stoolap::Result<()> {
+        self.db
+            .execute(
+                "DELETE FROM ask_delivery WHERE writing = FALSE AND answer_id IN (SELECT id FROM messages WHERE step = $1 AND whom = $2)",
+                (ANSWER, member),
+            )
+            .map(drop)
+    }
+
+    /// Accept a wake into the native conversation without recording another
+    /// user item if an answer was already accepted or cancelled.
+    pub fn keep_question_wake(&self, session: &str, item: &serde_json::value::RawValue, ids: &[i64]) -> stoolap::Result<bool> {
+        let mut tx = self.db.begin()?;
+        for &id in ids {
+            if tx.execute(COMPLETE_PENDING, (id,))? != 1 {
+                return Ok(false);
+            }
+        }
+        tx.execute("INSERT INTO openai_items (session, item) VALUES ($1, $2)", (session, item.get()))?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub(crate) fn unread_question_answers(&self) -> stoolap::Result<Vec<(String, i64, String)>> {
         self.db
             .query(
@@ -162,12 +269,24 @@ impl Session {
     }
 
     pub(crate) fn settle_question(&self, card: i64, id: i64, person: &str, body: &str, about: &About) -> stoolap::Result<bool> {
+        self.settle_question_inner(card, id, person, body, about, false)
+    }
+
+    /// Settle the card and track its answer wake in the same transaction.
+    pub fn settle_tracked_question(&self, card: i64, id: i64, person: &str, body: &str, about: &About) -> stoolap::Result<bool> {
+        self.settle_question_inner(card, id, person, body, about, true)
+    }
+
+    fn settle_question_inner(&self, card: i64, id: i64, person: &str, body: &str, about: &About, track: bool) -> stoolap::Result<bool> {
         let mut tx = self.db.begin()?;
         if tx.execute("DELETE FROM pending_questions WHERE id = $1", (card,))? == 0 {
             return Ok(false);
         }
         let About { actor, task, sha, step, whom } = about;
         tx.execute(INSERT_MESSAGE, (id, person, "ask", body, actor.as_deref(), *task, sha.as_deref(), step.as_deref(), whom.as_deref()))?;
+        if track && step.as_deref() == Some(ANSWER) {
+            tx.execute("INSERT INTO ask_delivery (answer_id) VALUES ($1)", (id,))?;
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -254,5 +373,87 @@ mod tests {
         assert_eq!(s.unread_question_answers().unwrap(), [("ann".into(), 4, "The user answered.".into())]);
         s.set_seen("ann", 4).unwrap();
         assert!(s.unread_question_answers().unwrap().is_empty());
+    }
+
+    fn settle(s: &Session, card: i64, track: bool) {
+        s.post_question(card, "ann", &example(), "Question sent.").unwrap();
+        let about = About { whom: Some("ann".into()), step: Some(ANSWER.into()), ..About::default() };
+        assert!(s.settle_question_inner(card, card + 1, "person", "The user answered.", &about, track).unwrap());
+    }
+
+    #[test]
+    fn delivery_migration_only_imports_unread_answers_once() {
+        let db = stoolap::Database::open_in_memory().unwrap();
+        init_schema(&db).unwrap();
+        let s = Session::new(db).unwrap();
+        s.join("ann").unwrap();
+        settle(&s, 1, false);
+        settle(&s, 3, false);
+        s.set_seen("ann", 2).unwrap();
+        s.init_question_deliveries().unwrap();
+        let deliveries = s.question_deliveries().unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!((deliveries[0].id, deliveries[0].writing), (4, false));
+        s.cancel_question_deliveries("ann").unwrap();
+        s.init_question_deliveries().unwrap();
+        assert!(s.question_deliveries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn answer_delivery_survives_read_rename_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let dsn = format!("file://{}", dir.path().join("db").display());
+        let db = stoolap::Database::open(&dsn).unwrap();
+        init_schema(&db).unwrap();
+        let s = Session::new(db.clone()).unwrap();
+        s.init_question_deliveries().unwrap();
+        s.join("ann").unwrap();
+        settle(&s, 1, true);
+        settle(&s, 3, true);
+        assert!(!s.question_write_begin(&[2, 99]).unwrap());
+        assert!(s.question_write_begin(&[2]).unwrap());
+        assert!(!s.question_write_begin(&[2]).unwrap());
+        s.set_seen("ann", 4).unwrap();
+        s.rename_member("ann", "rob", false).unwrap();
+        drop(s);
+        db.close().unwrap();
+
+        let db = stoolap::Database::open(&dsn).unwrap();
+        let s = Session::new(db.clone()).unwrap();
+        let deliveries = s.question_deliveries().unwrap();
+        assert_eq!(deliveries.iter().map(|d| (d.id, d.member.as_str(), d.writing)).collect::<Vec<_>>(), [(2, "rob", true), (4, "rob", false)]);
+        assert!(s.question_write_uncertain(2, 4, "Colliding notice").is_err());
+        assert_eq!(s.question_deliveries().unwrap(), deliveries);
+        assert!(s.question_write_uncertain(2, 5, "Delivery is uncertain.").unwrap());
+        assert!(!s.question_write_uncertain(2, 6, "Duplicate notice").unwrap());
+        assert!(s.question_write_begin(&[4]).unwrap());
+        s.question_write_done(&[4]).unwrap();
+        drop(s);
+        db.close().unwrap();
+
+        let s = Session::new(stoolap::Database::open(&dsn).unwrap()).unwrap();
+        assert!(s.question_deliveries().unwrap().is_empty());
+        let mut posts = Vec::new();
+        s.recent(20, &mut posts).unwrap();
+        assert_eq!(posts.iter().filter(|p| p.about.step.as_deref() == Some(UNCERTAIN)).count(), 1);
+        assert_eq!(posts.iter().filter(|p| p.about.step.as_deref() == Some(ANSWER)).count(), 2);
+    }
+
+    #[test]
+    fn native_wake_adds_item_and_finishes_answers_together() {
+        let db = stoolap::Database::open_in_memory().unwrap();
+        init_schema(&db).unwrap();
+        let s = Session::new(db).unwrap();
+        s.init_question_deliveries().unwrap();
+        settle(&s, 1, true);
+        let input = serde_json::value::RawValue::from_string(r#"{"type":"message","role":"user","content":[]}"#.into()).unwrap();
+        assert!(!s.keep_question_wake("native", &input, &[2, 99]).unwrap());
+        assert_eq!(s.question_deliveries().unwrap().len(), 1);
+        assert!(s.keep_question_wake("native", &input, &[2]).unwrap());
+        assert!(!s.keep_question_wake("native", &input, &[2]).unwrap());
+        assert!(s.question_deliveries().unwrap().is_empty());
+        let mut items = Vec::new();
+        s.items_of("native", &mut items).unwrap();
+        assert_eq!(items.iter().map(|i| i.get()).collect::<Vec<_>>(), [input.get()]);
     }
 }
