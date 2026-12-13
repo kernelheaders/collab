@@ -39,8 +39,25 @@ jobs:
           targets: ${{ matrix.target }}
       - shell: bash
         run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          want="collab ${GITHUB_REF_NAME#v}"
           for t in $(echo "${{ matrix.target }}" | tr , ' '); do
             cargo build --profile dist --locked --target "$t"
+            # run each binary the runner can run (its own target, and
+            # macOS x86_64 under Rosetta): one that does not start or
+            # names another version stops the release
+            bin="target/$t/dist/collab"
+            case $t in *windows*) bin="$bin.exe" ;; esac
+            if [ "$t" = "$host" ] || { [ "$t" = x86_64-apple-darwin ] && arch -x86_64 /usr/bin/true 2>/dev/null; }; then
+              got=$("./$bin" --version)
+              if [ "$got" != "$want" ]; then
+                echo "::error::$t prints '$got', not '$want'"
+                exit 1
+              fi
+              echo "$t: $got"
+            else
+              echo "$t: skipped, this runner cannot run it"
+            fi
             case $t in
               *windows*) 7z a -tzip "collab-$t.zip" "./target/$t/dist/collab.exe" ;;
               *) tar -czf "collab-$t.tar.gz" -C "target/$t/dist" collab ;;
