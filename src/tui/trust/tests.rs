@@ -115,6 +115,38 @@ fn declining_says_what_each_platform_on_the_list_loses() {
     assert_eq!([What::Hook.count(1), What::Hook.count(3), What::Mcp.count(2), What::File.count(1)], ["1 hook", "3 hooks", "2 MCP servers", "1 file"]);
 }
 
+/// Two platforms with every kind and entries outside the repository: still
+/// a row each in the 48-cell column, the outside count kept, five rows
+/// from the title to the line on when to trust.
+#[test]
+fn a_long_summary_keeps_one_row_and_its_outside_count() {
+    let row = |provider, what, place: &str, i: usize| Row { provider, what, detail: format!("{i}"), places: vec![place.to_owned()] };
+    let mut rows = Vec::new();
+    for (i, what) in What::ALL.into_iter().enumerate() {
+        rows.push(row(CLAUDE, what, "This repository", i));
+        rows.push(row(ANTIGRAVITY, what, "@ann's worktree", i));
+    }
+    rows.push(row(CLAUDE, What::Mcp, OUTSIDE, 10));
+    rows.extend((0..12).map(|i| row(ANTIGRAVITY, What::Hook, OUTSIDE, 20 + i)));
+    let review = Review { rows, ..Review::default() };
+    assert_eq!(review.summary(), ["Claude Code: 5 entries, 1 outside", "Antigravity: 16 entries, 12 outside"]);
+    // each kind's count while it fits
+    let short = Review { rows: vec![row(CLAUDE, What::Hook, "This repository", 0), row(CLAUDE, What::Mcp, OUTSIDE, 1)], ..Review::default() };
+    assert_eq!(short.summary(), ["Claude Code: 1 hook, 1 MCP server, 1 outside"]);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+    terminal
+        .draw(|f| {
+            let (lines, full) = terminal_lines(&review, f.area(), &mut 0);
+            assert!(full);
+            f.render_widget(super::super::setup::branded(lines), f.area());
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let text: Vec<String> = (0..30).map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>().trim().to_owned()).collect();
+    let at = |s: &str| text.iter().position(|l| l.starts_with(s)).unwrap_or_else(|| panic!("{s}:\n{}", text.join("\n")));
+    assert_eq!(at("Trust it only") - at("Trust this repository?"), 4, "{}", text.join("\n"));
+}
+
 /// The default view: the question, what it is, one line a platform, when to
 /// trust, and what declining costs; no command and no worktree path.
 #[test]

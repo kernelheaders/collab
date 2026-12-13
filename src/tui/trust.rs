@@ -225,20 +225,30 @@ impl Review {
 
     /// A line for each platform: how many entries of each kind, no
     /// command, path or member name.
+    ///
+    /// Each line fits one row of the 48-cell column, so the default view
+    /// stays five rows: a long one says the entries' total in place of each
+    /// kind's count.
     fn summary(&self) -> Vec<String> {
+        let fits = |line: &String| line.chars().count() <= usize::from(super::setup::BRAND_TEXT_WIDTH);
         [CLAUDE, ANTIGRAVITY]
             .into_iter()
             .filter_map(|provider| {
                 let rows = || self.rows.iter().filter(move |row| row.provider == provider);
-                let mut parts: Vec<_> = What::ALL
+                let total = rows().count();
+                if total == 0 {
+                    return None;
+                }
+                let kinds: Vec<_> = What::ALL
                     .into_iter()
                     .filter_map(|what| Some(rows().filter(|row| row.what == what).count()).filter(|&n| n > 0).map(|n| what.count(n)))
                     .collect();
+                let entries = format!("{total} {}", if total == 1 { "entry" } else { "entries" });
                 let outside = rows().filter(|row| row.places.iter().any(|place| place == OUTSIDE)).count();
-                if outside > 0 {
-                    parts.push(format!("{outside} outside this repository"));
-                }
-                (!parts.is_empty()).then(|| format!("{provider}: {}", parts.join(", ")))
+                // the details name the place in full
+                let outside = if outside > 0 { format!(", {outside} outside") } else { String::new() };
+                let kinds = format!("{provider}: {}{outside}", kinds.join(", "));
+                Some(if fits(&kinds) { kinds } else { format!("{provider}: {entries}{outside}") })
             })
             .collect()
     }
