@@ -63,3 +63,43 @@ fn catch_up_without_results_keeps_its_previous_bytes() {
     }
     assert_eq!(out, expected);
 }
+
+#[test]
+fn catch_up_reserves_space_for_the_user_and_points_to_results_that_do_not_fit() {
+    for important in [false, true] {
+        let s = session();
+        if important {
+            for id in 1..=4 {
+                let body = format!("Keep {id} {}", "x".repeat(8085));
+                s.post(id, "reader", "say", &body, &About::default()).unwrap();
+            }
+        }
+        let first = if important { 5 } else { 1 };
+        let title = "字".repeat(100);
+        for id in first..=100 {
+            let owner = if id == first { "ann" } else { "bob" };
+            s.add_task(id, &title, owner, None, None).unwrap();
+            s.post(id, SYSTEM, "merge", "merged", &About { sha: Some("ab123456".into()), ..About::of(owner, Some(id), Some("merge.ok")) }).unwrap();
+        }
+        fill(&s, 101, 230);
+        let mut out = String::new();
+        assert_eq!(news(&s, "ann", &[], 0, &mut out).unwrap(), 230);
+        let older = out.split_once('\n').unwrap().1.split_once("\nThe latest,").unwrap().0;
+        assert!(older.len() <= CATCH_UP_BYTES);
+        if important {
+            for id in 1..=4 {
+                assert!(older.contains(&format!("#{id} reader [say] Keep {id} ")));
+            }
+            assert!(!older.contains("- task "), "task results may not displace the user's lines");
+        } else {
+            assert!(older.len() <= TASK_RESULTS_BYTES);
+            assert!(older.starts_with("Task results:\n- task 1 merged ab12345"));
+            assert!(!older.contains("- task 2 merged"), "at least one result must be omitted");
+        }
+        let footer = older.lines().last().unwrap();
+        let predicate = footer.strip_prefix("More results: use `query` on messages with `").unwrap().strip_suffix("`.").unwrap();
+        let mut found = String::new();
+        s.query(&format!("SELECT COUNT(*) FROM messages WHERE {predicate}"), 1024, &mut found).unwrap();
+        assert!(found.lines().any(|l| l == (101 - first).to_string()), "{found}");
+    }
+}
