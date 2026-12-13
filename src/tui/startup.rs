@@ -441,7 +441,7 @@ impl App {
         }
     }
 
-    pub(super) fn run(&mut self, term: &mut ratatui::DefaultTerminal, rx: &Receiver<Ev>) -> io::Result<()> {
+    pub(super) fn run<W: io::Write>(&mut self, term: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<W>>, rx: &Receiver<Ev>) -> io::Result<()> {
         // in tern, what collab waits on shows in its tab, inbox and Agents widget
         let tern = std::env::var_os("TERM_PROGRAM").is_some_and(|t| t == "tern");
         let (mut reported, mut status, mut scratch) = (String::new(), String::new(), StatusMsg::default());
@@ -494,6 +494,10 @@ impl App {
                     }
                 })?;
                 drawn_at = std::time::Instant::now();
+                #[cfg(test)]
+                {
+                    self.surface.frames += 1;
+                }
             }
             // a working member's spinner and turn time move on their own,
             // and a check's bar

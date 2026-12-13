@@ -89,9 +89,9 @@ pub(super) struct State {
     shots: std::collections::HashMap<String, Option<(String, f64, f64)>>,
     /// The Tape's task lanes and next message ID when they were read.
     flow_lanes: std::cell::RefCell<(i64, Vec<tape::TaskLane>)>,
-    /// The frames the Tern loop drew, for tests.
+    /// The frames the Tern or terminal loop drew, for tests.
     #[cfg(test)]
-    frames: usize,
+    pub(super) frames: usize,
 }
 
 #[derive(Clone, Copy)]

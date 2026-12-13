@@ -235,28 +235,40 @@ impl Terminal for Ticks {
     }
 }
 
-/// The frames the Tern loop draws for a working member's events, one read
-/// of them at a time; each read's own input is an ack, which wakes nothing.
-fn frames_for(reads: Vec<Vec<Ev>>) -> usize {
+/// An app whose member works, with no progress label shown yet.
+fn working() -> App {
     let mut app = conversation();
     app.agents[0].status = Status::Working;
     app.agents[0].since = Some(Instant::now());
     app.agents[0].request_state = Some((Instant::now(), crate::runtime::agents::RequestState::Progress));
+    app
+}
+
+/// Runs the Tern loop on `reads`, one at a time: each read's terminal
+/// input, and the member events sent as it comes.
+fn run_reads(app: &mut App, reads: Vec<(serde_json::Value, Vec<Ev>)>) {
     let (hub, server) = crate::runtime::server::start(&app.paths).unwrap();
     app.hub = hub;
     let hello = serde_json::json!({"r":"hello","v":1,"term":"tern","apc":65536,"credits":1000000,"cols":100,"features":["tray"]});
-    let ack = serde_json::json!({"ev":"ack","sf":"s1","s":1});
     let gone = serde_json::json!({"ev":"gone","sf":"s1","ids":["s1"]});
     let input = std::iter::once(format!("\x1b_tsp;r;{hello}\x1b\\"))
-        .chain(reads.iter().map(|_| format!("\x1b_tsp;e;{ack}\x1b\\")))
+        .chain(reads.iter().map(|(input, _)| format!("\x1b_tsp;e;{input}\x1b\\")))
         .chain(std::iter::once(format!("\x1b_tsp;e;{gone}\x1b\\")))
         .map(String::into_bytes)
         .collect();
     let peer = Rc::new(RefCell::new(Peer { input, ..Peer::default() }));
     let (tx, rx) = mpsc::sync_channel(0);
-    let reads = std::iter::once(Vec::new()).chain(reads).collect();
+    let reads = std::iter::once(Vec::new()).chain(reads.into_iter().map(|(_, events)| events)).collect();
     let session = Session::with_terminal(Ticks(peer, tx, reads, tern_sdk::term::Waker::new().unwrap()), options().record(None)).unwrap().unwrap();
     app.run_tsp(session, rx, &mut Some(server), &mut false, None).unwrap();
+}
+
+/// The frames the Tern loop draws for a working member's events, one read
+/// of them at a time; each read's own input is an ack, which wakes nothing.
+fn frames_for(reads: Vec<Vec<Ev>>) -> usize {
+    let mut app = working();
+    let ack = serde_json::json!({"ev":"ack","sf":"s1","s":1});
+    run_reads(&mut app, reads.into_iter().map(|events| (ack.clone(), events)).collect());
     app.surface.frames
 }
 
@@ -274,4 +286,25 @@ fn progress_ticks_that_change_no_label_draw_no_frame_and_the_next_text_draws_one
     let counts = format!("quiet {quiet}, ticks then text {ticks_then_text}, text alone {text_alone}");
     assert_eq!(ticks_then_text, text_alone, "{counts}");
     assert_eq!(ticks_then_text, quiet + 1, "{counts}");
+}
+
+#[test]
+fn stop_is_taken_and_drawn_at_once_before_and_amid_quiet_progress_ticks() {
+    use crate::runtime::agents::{AgentEvent, RequestState};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let ack = || (serde_json::json!({"ev":"ack","sf":"s1","s":1}), vec![Ev::Agent(0, AgentEvent::RequestState(RequestState::Progress))]);
+    let stop = || (serde_json::json!({"ev":"send","sf":"s1","id":EDITOR,"text":"/stop @all"}), Vec::new());
+    let quiet = frames_for((0..51).map(|_| ack().1).collect());
+    for (name, reads) in [
+        ("before", std::iter::once(ack()).chain([stop()]).chain((0..50).map(|_| ack())).collect::<Vec<_>>()),
+        ("amid", (0..25).map(|_| ack()).chain([stop()]).chain((0..26).map(|_| ack())).collect()),
+    ] {
+        let mut app = working();
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        app.commands.side_runs.push(crate::tui::SideWork { name: app.agents[0].name.clone(), stop: flag.clone(), thread: std::thread::spawn(|| ()) });
+        run_reads(&mut app, reads);
+        assert!(flag.load(Ordering::Acquire), "{name}: /stop reached the member's work");
+        // the read with /stop drew its frame; the ticks around it drew none
+        assert_eq!(app.surface.frames, quiet + 1, "{name}");
+    }
 }

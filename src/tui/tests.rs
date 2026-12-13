@@ -394,6 +394,92 @@ fn stop_interrupts_only_the_named_side_questions_until_stop_all() {
     assert!(!app.hub.is_stopping());
 }
 
+#[test]
+fn terminal_takes_stop_at_once_before_and_amid_quiet_progress_ticks() {
+    use crate::runtime::agents::{AgentEvent, RequestState};
+    for amid in [false, true] {
+        let mut app = app();
+        app.agents[0].status = Status::Working;
+        app.agents[0].since = Some(Instant::now());
+        app.agents[0].request_state = Some((Instant::now(), RequestState::Progress));
+        let flag = Arc::new(AtomicBool::new(false));
+        app.commands.side_runs.push(SideWork { name: app.agents[0].name.clone(), stop: flag.clone(), thread: thread::spawn(|| ()) });
+        let (tx, rx) = mpsc::channel();
+        let stopped = flag.clone();
+        let sender = thread::spawn(move || {
+            // ticks 5ms apart: each lands inside the 100ms tick, so none draws
+            let ticks = |n| {
+                for _ in 0..n {
+                    tx.send(Ev::Agent(0, AgentEvent::RequestState(RequestState::Progress))).unwrap();
+                    thread::sleep(Duration::from_millis(5));
+                }
+            };
+            ticks(if amid { 25 } else { 0 });
+            let sent = Instant::now();
+            tx.send(Ev::Paste("/stop @all".into())).unwrap();
+            tx.send(Ev::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))).unwrap();
+            while !stopped.load(Ordering::Acquire) && sent.elapsed() < Duration::from_secs(5) {
+                thread::yield_now();
+            }
+            let taken = sent.elapsed();
+            ticks(25);
+            taken
+        });
+        let viewport = ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 100, 40));
+        let mut term = ratatui::Terminal::with_options(ratatui::backend::CrosstermBackend::new(Vec::new()), ratatui::TerminalOptions { viewport }).unwrap();
+        app.run(&mut term, &rx).unwrap();
+        let taken = sender.join().unwrap();
+        assert!(flag.load(Ordering::Acquire), "amid {amid}: /stop reached the member's work");
+        // taken as it came, not at the next 100ms tick
+        assert!(taken < Duration::from_millis(100), "amid {amid}: /stop took {taken:?}");
+    }
+}
+
+/// How long a /stop queued behind an OpenAI member's turn end waits on
+/// the UI thread: the end with its receipt's read of the turn's requests,
+/// after ROWS kept ones of four sessions, then /stop taken. N times:
+/// `ROWS=50000 N=200 taskset -c 2 cargo nextest run --run-ignored only stop_behind_a_turn_end_cost --no-capture`
+#[test]
+#[ignore = "measure on a quiet core"]
+fn stop_behind_a_turn_end_cost() {
+    use crate::harness::openai::responses::Usage;
+    use crate::store::{Ended, Request};
+    let env = |k: &str, d: u32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (rows, n) = (env("ROWS", 50_000), env("N", 200));
+    let mut app = app();
+    app.agents[0].harness = harness::Kind::OpenAi;
+    app.agents[0].session = Some("s1".into());
+    let usage = Usage::default();
+    let ended = Ended { usage: &usage, status: Some(200), error: None, tries: 1, ms: 1 };
+    app.hub
+        .write(|s| {
+            for i in 0..rows {
+                let session = ["s1", "s2", "s3", "s4"][i as usize % 4];
+                s.request_add(&Request { name: "alice", session, turn: i64::from(i / 40), seq: 0, kind: "turn", model: "m", effort: None }, &ended)?;
+            }
+            Ok::<_, stoolap::Error>(())
+        })
+        .unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    app.commands.side_runs.push(SideWork { name: "alice".into(), stop: flag.clone(), thread: thread::spawn(|| ()) });
+    let input = serde_json::json!({ "file_path": "/r/src/tui.rs", "old_string": "a", "new_string": "b" });
+    let mut took = Duration::ZERO;
+    for k in 0..n {
+        app.agents[0].since = Some(Instant::now());
+        app.agents[0].turn_from = (app.agents[0].cost(), app.agents[0].tokens_to.as_ref().map_or(0, |t| t.1));
+        app.agent_event(0, AgentEvent::ToolUse { id: k.to_string(), name: "Edit".into(), input: input.clone() });
+        flag.store(false, Ordering::Release);
+        let t = Instant::now();
+        app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never }));
+        app.handle(Ev::Paste("/stop @all".into()));
+        app.handle(Ev::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        took += t.elapsed();
+        assert!(flag.load(Ordering::Acquire));
+    }
+    assert!(app.entries.iter().any(|e| e.topic.starts_with("receipt")));
+    println!("{rows} rows: /stop taken {:?} after the turn end came", took / n);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_side_question_running_at_close_ends_with_its_processes() {

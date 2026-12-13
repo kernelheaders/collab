@@ -271,8 +271,9 @@ fn no_fifo_socket_or_folder_blocks_a_read() {
 }
 
 /// What a member's start adds: the session's directory and `tidy`, on a
-/// file of 3 lines (each start after the first) and of 723 (the first,
-/// as a long session's file was). Time, allocations and bytes per start.
+/// file of 3 lines (each start after the first), of 723 (the first, as a
+/// long session's file was), and of 100 such files. Time, allocations
+/// and bytes per start. TMPDIR on a disk, not tmpfs, counts the fsync.
 /// `taskset -c 2 cargo nextest run --cargo-quiet -E 'test(start_cost)' --run-ignored only --no-capture`
 #[cfg(unix)]
 #[test]
@@ -283,14 +284,17 @@ fn start_cost() {
     let paths = Paths::new(home.path().to_owned(), home.path().join("group.sock"));
     fs::create_dir_all(paths.data.join("env")).unwrap();
     fs::write(paths.data.join("env").join("ann"), format!("CLAUDE_CONFIG_DIR={}\n", home.path().display())).unwrap();
-    let file = home.path().join("session-env").join("s-1").join("sessionstart-hook-0.sh");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    for (case, starts) in [("3 lines", 1), ("723 lines", 241)] {
-        let n = 2000;
+    let scripts = home.path().join("session-env").join("s-1");
+    fs::create_dir_all(&scripts).unwrap();
+    for (case, starts, files) in [("3 lines", 1, 1), ("723 lines", 241, 1), ("100 files of 723 lines", 241, 100)] {
+        let n = 2000 / files;
         let (mut took, mut allocs, mut bytes) = (std::time::Duration::ZERO, 0, 0);
         for _ in 0..n {
-            fs::remove_file(&file).ok();
-            (0..starts).for_each(|s| hook(&file, s));
+            for f in 0..files {
+                let file = scripts.join(format!("sessionstart-hook-{f}.sh"));
+                fs::remove_file(&file).ok();
+                (0..starts).for_each(|s| hook(&file, s));
+            }
             let (a, b, t) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), std::time::Instant::now());
             let dir = dir(&paths, "ann", home.path(), "s-1").unwrap();
             std::hint::black_box(tidy(&dir));
