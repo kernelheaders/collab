@@ -438,6 +438,22 @@ fn stop_interrupts_only_the_named_side_questions_until_stop_all() {
 #[test]
 fn terminal_takes_stop_at_once_before_and_amid_quiet_progress_ticks() {
     use crate::runtime::agents::{AgentEvent, RequestState};
+
+    struct FirstFrame(Option<mpsc::Sender<()>>);
+
+    impl io::Write for FirstFrame {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if let Some(ready) = self.0.take() {
+                let _ = ready.send(());
+            }
+            Ok(())
+        }
+    }
+
     for amid in [false, true] {
         let mut app = app();
         app.agents[0].status = Status::Working;
@@ -446,8 +462,11 @@ fn terminal_takes_stop_at_once_before_and_amid_quiet_progress_ticks() {
         let flag = Arc::new(AtomicBool::new(false));
         app.commands.side_runs.push(SideWork { name: app.agents[0].name.clone(), stop: flag.clone(), thread: thread::spawn(|| ()) });
         let (tx, rx) = mpsc::channel();
+        let (ready, first_frame) = mpsc::channel();
         let stopped = flag.clone();
         let sender = thread::spawn(move || {
+            // Measure input after startup and the initial draw, not Git or the first frame.
+            first_frame.recv_timeout(Duration::from_secs(5)).unwrap();
             // ticks 5ms apart: each lands inside the 100ms tick, so none draws
             let ticks = |n| {
                 for _ in 0..n {
@@ -467,7 +486,8 @@ fn terminal_takes_stop_at_once_before_and_amid_quiet_progress_ticks() {
             taken
         });
         let viewport = ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 100, 40));
-        let mut term = ratatui::Terminal::with_options(ratatui::backend::CrosstermBackend::new(Vec::new()), ratatui::TerminalOptions { viewport }).unwrap();
+        let backend = ratatui::backend::CrosstermBackend::new(FirstFrame(Some(ready)));
+        let mut term = ratatui::Terminal::with_options(backend, ratatui::TerminalOptions { viewport }).unwrap();
         app.run(&mut term, &rx).unwrap();
         let taken = sender.join().unwrap();
         assert!(flag.load(Ordering::Acquire), "amid {amid}: /stop reached the member's work");

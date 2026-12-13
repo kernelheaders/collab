@@ -173,7 +173,8 @@ fn a_hidden_turn_error_is_sent_once_until_opened_in_my_messages() {
 #[test]
 fn a_done_shot_received_while_hidden_is_loaded_when_tern_returns() {
     use std::io::Write as _;
-    let mut shot = tempfile::NamedTempFile::new().unwrap();
+    // Exercise JSON-escaped paths on Unix too; Windows already has backslashes.
+    let mut shot = tempfile::Builder::new().prefix(if cfg!(unix) { "shot\\" } else { "shot" }).tempfile().unwrap();
     // The fake terminal records the blob and does not decode its image.
     shot.write_all(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x40\0\0\0\x20").unwrap();
     let mut app = conversation();
@@ -202,8 +203,8 @@ fn a_done_shot_received_while_hidden_is_loaded_when_tern_returns() {
             }),
         )),
     );
-    let path = shot.path().to_str().unwrap();
-    let preview: Vec<_> = output.iter().map(|frame| frame.contains(path)).collect();
+    let path = serde_json::to_string(shot.path()).unwrap();
+    let preview: Vec<_> = output.iter().map(|frame| frame.contains(&path)).collect();
     assert!(preview[..8].iter().all(|shown| !shown), "{preview:?}");
     assert!(preview[8], "{preview:?}");
     assert!(!preview[9], "{preview:?}");
