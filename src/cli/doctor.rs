@@ -69,6 +69,7 @@ pub fn run(dir: &Path) -> std::io::Result<bool> {
     lines.extend(gh(output("gh", &["--version"], None), output("gh", &["auth", "status"], None).is_some_and(|o| o.0)));
     lines.push(version(update::latest(), update::automatic()));
     lines.push(data(&paths.data));
+    lines.push(scratch(super::scratch::report(&paths, std::time::Instant::now() + Duration::from_secs(10))));
     let runs = crate::runtime::ipc::connect(&paths.sock).is_ok();
     if paths.data.join("db").exists() {
         lines.push(size(&paths.data));
@@ -486,6 +487,20 @@ fn rows(tables: Result<Vec<(String, i64)>, String>) -> Line {
     }
 }
 
+/// "scratch: 12 GB, 9.1 GB can be deleted"; a scratch collab cannot use
+/// says why, as no member is told of one then.
+fn scratch(report: Result<super::scratch::Report, String>) -> Line {
+    use crate::platform::scratch::bytes;
+    match report {
+        Ok(r) => {
+            let some = if r.rows.iter().any(|row| row.size.is_none()) { "over " } else { "" };
+            let fix = if r.deletable() > 0 { "collab scratch --clean" } else { "" };
+            line(Mark::Ok, format!("scratch: {some}{}, {} can be deleted", bytes(r.total()), bytes(r.deletable())), fix)
+        }
+        Err(why) => line(Mark::Warn, format!("scratch: none for members ({why})"), "remove or fix that path, then restart collab"),
+    }
+}
+
 /// Whether a collab runs for the project: its socket answers.
 fn running(sock: &Path, answers: bool) -> Line {
     match answers {
@@ -497,6 +512,21 @@ fn running(sock: &Path, answers: bool) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_sums_the_scratch_or_says_why_members_have_none() {
+        use crate::cli::scratch::{Report, Row};
+        use crate::platform::scratch::Entry;
+
+        let row = |task, size, deletable| Row { entry: Entry { member: "ann".into(), task, path: "/x".into() }, state: String::new(), size, deletable };
+        let report = |rows| Ok(Report { root: "/x".into(), rows });
+        let s = scratch(report(vec![row(None, Some(2_000), false), row(Some(1), Some(3_000_000), true)]));
+        assert_eq!((s.what.as_str(), s.fix.as_str()), ("scratch: 3.0 MB, 3.0 MB can be deleted", "collab scratch --clean"));
+        let s = scratch(report(vec![row(Some(1), None, false)]));
+        assert_eq!((s.what.as_str(), s.fix.as_str()), ("scratch: over 0 B, 0 B can be deleted", ""));
+        let s = scratch(Err("/tmp/collab-1000 belongs to another user".into()));
+        assert!(matches!(s.mark, Mark::Warn) && s.what == "scratch: none for members (/tmp/collab-1000 belongs to another user)", "{}", s.what);
+    }
 
     #[test]
     fn doctor_reports_repository_trust_without_showing_paths_or_commands() {

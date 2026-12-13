@@ -735,6 +735,19 @@ fn cli(hub: &Hub, db: Database, root: &Path, cmd: &str, mut reader: BufReader<St
         // `collab doctor` while collab holds the database: "NAME ROWS" a
         // table, on this connection's handle, not the hub's lock
         "tables" => store::table_rows(&db).map(|t| t.iter().for_each(|(name, n)| _ = writeln!(out, "{name} {n}"))).map_err(|e| e.to_string()),
+        // `collab scratch` while collab holds the database: "ID STATUS
+        // NO_COMMIT DONE_AT" a task of the comma-separated ids
+        "scratch" => arg
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<i64>().map_err(|_| format!("{s:?} is not a task id")))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|ids| store::task_states(&db, &ids).map_err(|e| e.to_string()))
+            .map(|tasks| {
+                for t in tasks {
+                    _ = writeln!(out, "{} {} {} {}", t.id, t.status, t.no_commit, t.done_at.as_deref().unwrap_or("-"));
+                }
+            }),
         c => Err(format!("no command {c:?}")),
     };
     if let Err(e) = done {

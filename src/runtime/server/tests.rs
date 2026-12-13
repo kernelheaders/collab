@@ -725,6 +725,61 @@ fn merges_run_in_order_and_a_stop_ends_the_running_and_waiting_ones_only() {
     assert!(rows.iter().any(|m| m.body.ends_with("; /stop @all stopped its post-merge hook half way")));
 }
 
+/// A claim makes the task's scratch and says where it is; the merge tells
+/// its owner the size later, on a thread of its own, and without the size
+/// once a /stop ends the count.
+#[cfg(unix)]
+#[test]
+fn a_claim_gives_its_scratch_and_a_merge_tells_its_size_without_waiting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::new(tmp.path().to_owned(), tmp.path().join("sock"));
+    paths.make_data().unwrap();
+    let db = Database::open(&paths.dsn).unwrap();
+    store::init_schema(&db).unwrap();
+    let hub = Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
+    let mut ann = Local::join(hub.clone(), &paths, "ann").unwrap();
+    let go = AtomicBool::new(false);
+    let task = RawValue::from_string(r#"{"title":"x"}"#.into()).unwrap();
+    assert!(!ann.call("task", Some(&task), "c1", &go).1);
+    let (text, err) = ann.call("claim", Some(&RawValue::from_string(r#"{"id":1}"#.into()).unwrap()), "c2", &go);
+    let root = crate::platform::scratch::root(&paths.data).unwrap();
+    let dir = root.join("ann/1");
+    assert!(!err && text.starts_with(&format!("claimed task 1\nscratch: {}", dir.display())), "{text}");
+    assert!(dir.is_dir());
+    for i in 0..200 {
+        std::fs::write(dir.join(i.to_string()), [0u8; 10]).unwrap();
+    }
+    let notices = || {
+        let mut rows = Vec::new();
+        hub.read(|s| s.messages_before(i64::MAX, 20, &mut rows)).unwrap();
+        rows.into_iter().filter(|m| m.kind == "scratch").map(|m| m.body).collect::<Vec<_>>()
+    };
+    let wait = |n: usize| {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while notices().len() < n && std::time::Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+        notices()
+    };
+    // a slow count: the call returns at once all the same
+    let start = std::time::Instant::now();
+    scratch_notice(hub.clone(), &paths.data, "ann", 1, || {
+        thread::sleep(Duration::from_millis(5));
+        false
+    });
+    assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
+    assert!(notices().is_empty());
+    let end = format!("scratch {}: 2.0 KB. `collab scratch --clean` deletes the scratch of every finished task.", dir.display());
+    assert_eq!(wait(1), [end]);
+    scratch_notice(hub.clone(), &paths.data, "ann", 1, || true);
+    let stopped = format!("scratch {}. `collab scratch --clean` deletes the scratch of every finished task.", dir.display());
+    assert_eq!(wait(2)[1], stopped);
+    // no directory: no notice
+    scratch_notice(hub.clone(), &paths.data, "ann", 2, || false);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(notices().len(), 2);
+}
+
 #[test]
 fn a_git_whose_group_cannot_be_ended_is_left_with_its_group_named() {
     let dir = tempfile::tempdir().unwrap();

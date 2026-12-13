@@ -193,13 +193,18 @@ impl Agent {
                      now or after checks. Otherwise rebase on {b} and call `ready`."
                 )
             });
+        // a literal path: the rules let a shell write under /tmp by one, not by a variable
+        let scratch = crate::platform::scratch::root(&paths.data).map_or_else(
+            |_| String::new(),
+            |root| format!(" Put files you can make again (builds, logs) in your scratch directory {}/<task id>.", root.join(&self.name).display()),
+        );
         who + &format!(
             "You work in your own git worktree, on the branch collab/{name}.{base} Every member has one \
              next to yours: ../<name> is theirs. Read their work in their worktree. The main checkout \
              is {root}: do not change it unless the user asks. {data}/main is the main checkout's last commit, kept by collab: \
              build, measure or try the main branch there (a before, a review's compare), never change it. \
              Each merge moves it, even mid-build, and a pull made outside collab reaches it only at collab's next \
-             merge or start: `git -C {data}/main log -1` shows where it is.",
+             merge or start: `git -C {data}/main log -1` shows where it is.{scratch}",
             name = self.name,
             root = paths.root.display(),
             data = paths.data.display()

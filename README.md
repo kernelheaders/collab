@@ -612,6 +612,20 @@ shell launch still fails with `E2BIG`, collab shows a notice.
 `collab retention` shows old OpenAI data that it can remove from a
 stopped group; only `--apply` removes it ([docs](docs/openai-usage.md)).
 
+Each member gets a scratch directory for each task it claims, for files
+it can make again (builds, logs):
+`/tmp/collab-<uid>/<project>-<id>/<member>/<task>` (the system temp
+directory on Windows; under `COLLAB_HOME` when you set it). Collab makes
+`/tmp/collab-<uid>` yours alone and gives no scratch if another user owns
+it or it is a link. Shots and measurements stay in the worktree and the
+task. `collab scratch` lists each directory with its member, task, the
+task's state and size; `collab doctor` gives the total. `collab scratch
+--clean` deletes the directories of merged or dropped tasks, and of done
+tasks with no commit. It keeps a member's own files outside its task
+directories, the directories of members no longer in the group, and
+unfinished tasks'. Collab never deletes scratch on its own, and it does
+not touch older `/tmp/<member>-…` directories.
+
 ## Development
 
 The tests run with [cargo-nextest](https://nexte.st)

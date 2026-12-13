@@ -1,0 +1,87 @@
+use super::*;
+use std::time::Duration;
+
+fn later() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+#[test]
+fn the_root_is_the_users_own_and_named_as_the_data_directory() {
+    let base = tempfile::tempdir().unwrap();
+    let root = root_in(base.path(), Path::new("/home/u/.collab/app/0123abcd")).unwrap();
+    assert!(root.ends_with("app-0123abcd"), "{}", root.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let top = root.parent().unwrap();
+        assert_eq!(fs::metadata(top).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    // again: the same directory
+    assert_eq!(root_in(base.path(), Path::new("/home/u/.collab/app/0123abcd")).unwrap(), root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_or_an_open_directory_is_not_used() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let uid = unsafe { libc::getuid() };
+    let top = base.path().join(format!("collab-{uid}"));
+    std::os::unix::fs::symlink(elsewhere.path(), &top).unwrap();
+    let why = root_in(base.path(), Path::new("/d/app/1")).unwrap_err();
+    assert!(why.ends_with("is not a directory"), "{why}");
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    fs::remove_file(&top).unwrap();
+    fs::create_dir(&top).unwrap();
+    fs::set_permissions(&top, fs::Permissions::from_mode(0o777)).unwrap();
+    let why = root_in(base.path(), Path::new("/d/app/1")).unwrap_err();
+    assert!(why.ends_with("is open to other users"), "{why}");
+}
+
+#[test]
+fn entries_are_task_directories_and_each_members_rest() {
+    let root = tempfile::tempdir().unwrap();
+    let r = root.path();
+    let task = task_dir(r, "ann", 12).unwrap();
+    fs::write(task.join("a"), [0u8; 300]).unwrap();
+    fs::write(r.join("ann/loose.log"), [0u8; 20]).unwrap();
+    fs::create_dir_all(r.join("ann/notes")).unwrap();
+    fs::write(r.join("ann/notes/n"), [0u8; 5]).unwrap();
+    task_dir(r, "bob", 3).unwrap();
+    let got: Vec<_> = entries(r).unwrap().into_iter().map(|e| (e.member, e.task)).collect();
+    assert_eq!(got, [("ann".into(), None), ("ann".into(), Some(12)), ("bob".into(), None), ("bob".into(), Some(3))]);
+    assert_eq!(size(&task, false, later(), || false), Some(300));
+    // the rest leaves out the task directories
+    assert_eq!(size(&r.join("ann"), true, later(), || false), Some(25));
+    assert_eq!(size(&task, false, Instant::now(), || false), None);
+    assert_eq!(size(&task, false, later(), || true), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_deletes_only_a_task_directory_and_never_through_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep"), "x").unwrap();
+    let r = root.path();
+    let task = task_dir(r, "ann", 7).unwrap();
+    std::os::unix::fs::symlink(outside.path(), task.join("link")).unwrap();
+    // a link where a task directory would be
+    fs::create_dir_all(r.join("bob")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), r.join("bob/8")).unwrap();
+    assert!(remove(r, &r.join("bob/8")).is_err());
+    assert!(remove(r, &r.join("ann")).is_err());
+    assert!(remove(r, outside.path()).is_err());
+    assert!(remove(r, &r.join("ann/7/../../ann")).is_err());
+    remove(r, &task).unwrap();
+    assert!(!task.exists());
+    assert!(outside.path().join("keep").exists());
+}
+
+#[test]
+fn bytes_read_as_people_write_them() {
+    assert_eq!([bytes(0), bytes(999), bytes(1500), bytes(3_200_000_000), bytes(42_000_000)], ["0 B", "999 B", "1.5 KB", "3.2 GB", "42 MB"]);
+}

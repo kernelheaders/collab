@@ -36,7 +36,7 @@ mod review;
 use polls::poll_voters;
 #[cfg(all(test, unix))]
 pub(crate) use report::INSTRUCTION as REPORT_INSTRUCTION;
-pub(crate) use report::{ReportWake, busy, git_out_within, report_notice};
+pub(crate) use report::{ReportWake, busy, git_out_within, in_head, report_notice};
 pub(crate) use review::Check;
 
 pub struct Hub {

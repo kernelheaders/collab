@@ -20,3 +20,4 @@ pub mod command_shell;
 pub mod log;
 pub mod paths;
 pub mod proc;
+pub mod scratch;

@@ -273,6 +273,11 @@ impl Merges {
                     hub.is_stopping() || q.0.lock().unwrap_or_else(PoisonError::into_inner).era != job.era
                 };
                 let merged = merge_within(&hub, &paths, &job.who, job.notice.as_deref(), limit, &stop);
+                if let Merged::Done { task: Some(task), .. } = &merged {
+                    let (h, q, era) = (hub.clone(), q.clone(), job.era);
+                    let stopped = move || h.is_stopping() || q.0.lock().unwrap_or_else(PoisonError::into_inner).era != era;
+                    scratch_notice(hub.clone(), &paths.data, &job.who, *task, stopped);
+                }
                 news(MergeNews::Ended { who: job.who, merged });
             }
         })?;
@@ -319,6 +324,34 @@ fn next(q: &Shared) -> Option<Job> {
         }
         g = q.1.wait(g).unwrap_or_else(PoisonError::into_inner);
     }
+}
+
+/// The most the size of a merged task's scratch is measured for.
+const SCRATCH_TIME: Duration = Duration::from_secs(10);
+
+/// Tells member `who` the size of merged task `task`'s scratch, measured on
+/// a thread of its own: a build tree takes seconds and the merge does not
+/// wait. Past `SCRATCH_TIME` or once `stopped` (a /stop, a shutdown), the
+/// notice has no size; a closing collab posts none.
+pub(super) fn scratch_notice(hub: Arc<Hub>, data: &Path, who: &str, task: i64, stopped: impl Fn() -> bool + Send + 'static) {
+    let Ok(root) = crate::platform::scratch::root(data) else { return };
+    let dir = root.join(who).join(task.to_string());
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let who = who.to_owned();
+    let _ = thread::Builder::new().name("scratch".into()).spawn(move || {
+        let size = crate::platform::scratch::size(&dir, false, std::time::Instant::now() + SCRATCH_TIME, stopped);
+        let Some(_work) = hub.admit() else { return };
+        let body = scratch_body(&dir, size);
+        let about = About { whom: Some(who.clone()), ..About::of(&who, Some(task), None) };
+        let _ = hub.notice_to("scratch", &body, None, about);
+    });
+}
+
+fn scratch_body(dir: &Path, size: Option<u64>) -> String {
+    let size = size.map_or_else(String::new, |n| format!(": {}", crate::platform::scratch::bytes(n)));
+    format!("scratch {}{size}. `collab scratch --clean` deletes the scratch of every finished task.", dir.display())
 }
 
 /// Why member `who`'s merge, running or waiting, did not merge: /stop.

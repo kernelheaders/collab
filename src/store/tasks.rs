@@ -42,6 +42,31 @@ fn append_criterion(list: &mut String, line: &str) {
     }
 }
 
+/// A task as `collab scratch` asks of it: whether its directory can go.
+#[derive(Debug, PartialEq)]
+pub struct TaskState {
+    pub id: i64,
+    pub status: String,
+    pub no_commit: bool,
+    pub done_at: Option<String>,
+}
+
+/// The tasks of `ids`, one read by primary key; a task not in the table
+/// is not in the answer.
+pub fn task_states(db: &Database, ids: &[i64]) -> Result<Vec<TaskState>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+    let sql = format!("SELECT id, status, no_commit, done_at FROM tasks WHERE id IN ({list})");
+    db.query(&sql, ())?
+        .map(|row| {
+            let row = row?;
+            Ok(TaskState { id: row.get(0)?, status: row.get(1)?, no_commit: row.get::<Option<bool>>(2)?.unwrap_or(false), done_at: row.get(3)? })
+        })
+        .collect()
+}
+
 impl Session {
     /// Task notices in a catch-up's older page, newest first. The message gives
     /// the owner at that point; the task row supplies its title.

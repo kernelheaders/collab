@@ -332,6 +332,14 @@ pub(crate) fn git_out_within(root: &Path, args: &[&str], limit: Duration, stoppe
     (output.status.success() && !stopped()).then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Whether commit `sha`'s change is in `root`'s HEAD: there as it is, or as
+/// the same patch a rebase moved (`git cherry` marks none of its commits
+/// `+`). None when git fails, runs past `limit` or is stopped. A rebase whose
+/// conflicts were resolved by hand changes the patch, so reads as not in.
+pub(crate) fn in_head(root: &Path, sha: &str, limit: Duration, stopped: &dyn Fn() -> bool) -> Option<bool> {
+    git_out_within(root, &["cherry", "HEAD", sha], limit, stopped).map(|out| !out.lines().any(|l| l.starts_with('+')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

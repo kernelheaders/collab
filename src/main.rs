@@ -235,6 +235,25 @@ example:
     ("Tools", "mcp-server", "manage MCP servers for new member sessions", mcp_server::HELP),
     (
         "Tools",
+        "scratch",
+        "list the members' scratch directories, or delete finished tasks'",
+        "\
+usage: collab scratch [--clean] [DIR]
+
+Lists the scratch directory of each member's task for the project in DIR
+(default .): member, task, the task's state and size. A directory of a
+merged or dropped task, or of a done task with no commit, can be deleted.
+
+With --clean, it lists those directories and their total, then deletes
+them. It keeps a member's own files outside its task directories, the
+directories of members no longer in the group, and unfinished tasks'.
+Collab never deletes scratch on its own.
+
+example:
+  collab scratch --clean",
+    ),
+    (
+        "Tools",
         "retention",
         "preview or remove old OpenAI data in a stopped group",
         "\
@@ -397,6 +416,7 @@ fn main() -> ExitCode {
         }
         Some("doctor") if args.len() <= 2 => doctor(args.get(1).map_or(".", String::as_str)),
         Some("retention") => retention(&args[1..]),
+        Some("scratch") => scratch(&args[1..]),
         // a directory named like a command is still the command
         Some(d) if Path::new(d).is_dir() => up(&args, resume.as_ref()),
         Some(c) if help_of(c).is_some() => Err(usage(c)),
@@ -660,6 +680,19 @@ fn group(cmd: &str, args: &[String]) -> std::io::Result<()> {
     let out = shim::ask(&paths, &person(), cmd, &arg, &body)?;
     println!("{}", out.trim_end());
     Ok(())
+}
+
+fn scratch(args: &[String]) -> std::io::Result<()> {
+    let mut dir = None;
+    let mut clean = false;
+    for arg in args {
+        match arg.as_str() {
+            "--clean" if !clean => clean = true,
+            arg if !arg.starts_with('-') && dir.is_none() => dir = Some(arg),
+            _ => return Err(usage("scratch")),
+        }
+    }
+    collab::cli::scratch::run(Path::new(dir.unwrap_or(".")), clean)
 }
 
 fn retention(args: &[String]) -> std::io::Result<()> {

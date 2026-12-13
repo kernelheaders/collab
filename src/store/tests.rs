@@ -1,5 +1,26 @@
 use super::*;
 
+/// `collab scratch`'s one read: the tasks of its directories, by primary key.
+#[test]
+fn task_states_read_only_the_tasks_asked_by_primary_key() {
+    let db = Database::open_in_memory().unwrap();
+    init_schema(&db).unwrap();
+    for (id, status) in [(1, "done"), (2, "dropped"), (3, "claimed")] {
+        db.execute(&format!("INSERT INTO tasks (id, title, author, status) VALUES ({id}, 't', 'a', '{status}')"), ()).unwrap();
+    }
+    db.execute("UPDATE tasks SET no_commit = true WHERE id = 1", ()).unwrap();
+    db.execute("UPDATE tasks SET done_at = 'abc' WHERE id = 3", ()).unwrap();
+    let mut got = task_states(&db, &[1, 3, 9]).unwrap();
+    got.sort_by_key(|t| t.id);
+    let want = [
+        TaskState { id: 1, status: "done".into(), no_commit: true, done_at: None },
+        TaskState { id: 3, status: "claimed".into(), no_commit: false, done_at: Some("abc".into()) },
+    ];
+    assert_eq!(got, want);
+    assert!(task_states(&db, &[]).unwrap().is_empty());
+    openai_plans::check(&db, "task_states", "SELECT id, status, no_commit, done_at FROM tasks WHERE id IN (1, 3)", (), "PkKeys", false);
+}
+
 #[test]
 fn a_failed_session_reset_keeps_the_session_and_its_mcp_journal() {
     let dir = tempfile::tempdir().unwrap();

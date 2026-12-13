@@ -16,7 +16,7 @@
 //! who left held.
 
 use super::*;
-use crate::runtime::hub::git_out_within;
+use crate::runtime::hub::{git_out_within, in_head};
 
 /// Reopens the tasks `gone` held, wakes one member to take them, and
 /// gives its reviews to others: it left the group. `left` starts the
@@ -372,13 +372,9 @@ pub(super) fn parts_finished(hub: &Hub, root: &Path, part: i64) -> stoolap::Resu
     }
     let _ = write!(text, "task {task} ({title}) has all its parts finished:");
     for (id, status, title) in &parts {
-        // approved, its merge still to come: what the person reads is not in main yet
-        // by patch: a part rebased by hand with its conflicts resolved can
-        // show as not merged; a git that fails or is stopped says nothing
-        let unmerged = status == "done"
-            && hub.done_at(*id).is_some_and(|c| {
-                git_out_within(root, &["cherry", "HEAD", &c], HINT_GIT_TIME, &|| hub.is_stopping()).is_some_and(|out| out.lines().any(|l| l.starts_with('+')))
-            });
+        // approved, its merge still to come: what the person reads is not in
+        // main yet; a git that fails or is stopped says nothing
+        let unmerged = status == "done" && hub.done_at(*id).is_some_and(|c| in_head(root, &c, HINT_GIT_TIME, &|| hub.is_stopping()) == Some(false));
         let _ = write!(text, "\n- {id} {status}{}: {title}", if unmerged { ", not merged yet" } else { "" });
     }
     // the push is the person's: collab knows when one waits

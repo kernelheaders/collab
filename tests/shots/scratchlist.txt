@@ -1,0 +1,11 @@
+# collab scratch in a terminal (UI=terminal MEMBERS=ann,bob): ann's task 1
+# is held, bob's task 2 dropped and can be deleted, ann's own log stays
+settle 1
+# real time for the members' calls: settle's waits are app time
+split down
+run "sleep 15" done
+run "sleep 10" done
+close
+split down
+run "sh show.sh" done
+shot scratchlist

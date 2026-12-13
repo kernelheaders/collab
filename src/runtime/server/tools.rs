@@ -773,6 +773,13 @@ impl Conn {
                             parts_finished(&self.hub, &self.root, a.id).map_err(db)?;
                         }
                         let _ = write!(b.text, "{verb} task {}", a.id);
+                        // its directory for files it can make again, made now
+                        if claim
+                            && let Ok(root) = crate::platform::scratch::root(&self.data)
+                            && let Ok(dir) = crate::platform::scratch::task_dir(&root, &self.name, a.id)
+                        {
+                            let _ = write!(b.text, "\nscratch: {}", dir.display());
+                        }
                         // what the one who held it before left
                         let handoff = if claim { self.hub.write(|s| s.handoff(a.id)).map_err(db)? } else { String::new() };
                         if !handoff.is_empty() {

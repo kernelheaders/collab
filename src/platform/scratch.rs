@@ -1,0 +1,212 @@
+// Copyright 2026 Stoolap Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Each member's scratch: a directory for each of its tasks, for files it
+//! can make again (builds, logs), so the person can see whose they are and
+//! which are safe to delete. Collab deletes none on its own.
+//!
+//! On Unix it is `/tmp/collab-<uid>/<group>/<member>/<task>`, under plain
+//! /tmp because the rules let a member write there by a literal path.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// The group's scratch, made if it is not there: under the user's own
+/// directory in `base`, named as the group's data directory is. An error
+/// says why it cannot be used: then no member is told of one.
+///
+/// A COLLAB_HOME given (a test's, a shot's) keeps it in that home, to go
+/// with it.
+pub fn root(data: &Path) -> Result<PathBuf, String> {
+    // a unit test's group keeps its scratch in its own temporary directory
+    #[cfg(test)]
+    return root_in(data, data);
+    #[cfg(not(test))]
+    {
+        let home = super::paths::collab_home().map_err(|e| e.to_string())?;
+        // a group whose data is not in collab's home is a test's (`Paths::new`)
+        if !data.starts_with(&home) {
+            return Err(format!("{} is not in collab's home", data.display()));
+        }
+        let base = match std::env::var_os("COLLAB_HOME") {
+            Some(_) => home,
+            #[cfg(unix)]
+            None => PathBuf::from("/tmp"),
+            #[cfg(not(unix))]
+            None => std::env::temp_dir(),
+        };
+        root_in(&base, data)
+    }
+}
+
+fn root_in(base: &Path, data: &Path) -> Result<PathBuf, String> {
+    let top = own(base)?;
+    let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = top.join(format!("{}-{}", name(data.parent()), name(Some(data))));
+    make(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// The user's own directory in `base`: on a shared /tmp another user can
+/// make it first, or put a link there, so it is used only if it is a real
+/// directory of this user's that no one else can open.
+#[cfg(unix)]
+fn own(base: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let top = base.join(format!("collab-{uid}"));
+    match fs::DirBuilder::new().mode(0o700).create(&top) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(format!("cannot make {}: {e}", top.display())),
+        _ => {}
+    }
+    let meta = fs::symlink_metadata(&top).map_err(|e| format!("cannot read {}: {e}", top.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a directory", top.display()));
+    }
+    if meta.uid() != uid {
+        return Err(format!("{} belongs to another user", top.display()));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(format!("{} is open to other users", top.display()));
+    }
+    Ok(top)
+}
+
+#[cfg(not(unix))]
+fn own(base: &Path) -> Result<PathBuf, String> {
+    let top = base.join("collab");
+    make(&top).map_err(|e| format!("cannot make {}: {e}", top.display()))?;
+    Ok(top)
+}
+
+fn make(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(dir)
+}
+
+/// Member `name`'s directory for task `id`, made if it is not there.
+pub fn task_dir(root: &Path, name: &str, id: i64) -> io::Result<PathBuf> {
+    let dir = root.join(name).join(id.to_string());
+    make(&dir)?;
+    Ok(dir)
+}
+
+/// A member's directory for one task, or (no task) the rest of its own.
+#[derive(Debug, PartialEq)]
+pub struct Entry {
+    pub member: String,
+    pub task: Option<i64>,
+    pub path: PathBuf,
+}
+
+/// What is in the scratch: each member's task directories, and each
+/// member's directory for the rest. A link is never followed.
+pub fn entries(root: &Path) -> io::Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    for member in dirs(root)? {
+        let Some(name) = member.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+        out.push(Entry { member: name.clone(), task: None, path: member.clone() });
+        for dir in dirs(&member)? {
+            if let Some(id) = task_of(&dir) {
+                out.push(Entry { member: name.clone(), task: Some(id), path: dir });
+            }
+        }
+    }
+    out.sort_by(|a, b| (&a.member, a.task).cmp(&(&b.member, b.task)));
+    Ok(out)
+}
+
+fn task_of(dir: &Path) -> Option<i64> {
+    dir.file_name()?.to_str()?.parse().ok().filter(|id| *id > 0)
+}
+
+fn dirs(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            out.push(e.path());
+        }
+    }
+    Ok(out)
+}
+
+/// The bytes under `dir`, not through links; a member's own directory
+/// (`rest`) leaves out its task directories. None once `until` passes or
+/// `stop` says so: a large build tree has hundreds of thousands of files.
+pub fn size(dir: &Path, rest: bool, until: Instant, stop: impl Fn() -> bool) -> Option<u64> {
+    let mut total = 0;
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        let Ok(list) = fs::read_dir(&d) else { continue };
+        for e in list.flatten() {
+            if stop() || Instant::now() >= until {
+                return None;
+            }
+            // a directory entry's metadata does not follow a link
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                if !(rest && d == dir && task_of(&e.path()).is_some()) {
+                    stack.push(e.path());
+                }
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    Some(total)
+}
+
+/// Deletes task directory `dir`: only one of `root`'s, two levels under
+/// it, a real directory and not a link.
+pub fn remove(root: &Path, dir: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err("not a directory".into());
+    }
+    let real = |p: &Path| fs::canonicalize(p).map_err(|e| e.to_string());
+    let (root, at) = (real(root)?, real(dir)?);
+    if at.parent().and_then(Path::parent) != Some(root.as_path()) || task_of(&at).is_none() {
+        return Err(format!("not a task directory of {}", root.display()));
+    }
+    // it removes a link inside, not what the link names
+    fs::remove_dir_all(&at).map_err(|e| e.to_string())
+}
+
+/// "3.2 GB", "512 KB", "0 B".
+pub fn bytes(n: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if n < 1000 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64 / 1000.0;
+    let mut unit = 0;
+    while v >= 1000.0 && unit + 1 < UNITS.len() {
+        v /= 1000.0;
+        unit += 1;
+    }
+    if v < 10.0 { format!("{v:.1} {}", UNITS[unit]) } else { format!("{v:.0} {}", UNITS[unit]) }
+}
+
+#[cfg(test)]
+mod tests;
