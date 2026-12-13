@@ -23,10 +23,8 @@ impl App {
     /// approved, sent back), who did what and the task's title. Its entry,
     /// head, line under it and tone ("info", "success" or "error").
     pub(super) fn toast(&self) -> Option<(usize, String, String, &'static str)> {
-        let news = (0..self.entries.len())
-            .rev()
-            .filter(|&i| self.visible(&self.entries[i]))
-            .take(SHOWN)
+        let news = self
+            .tern_drawn(false)
             .find(|&i| self.entries[i].kind == Kind::Notice && matches!(loud(&self.entries[i]), Some(ui::Token::Success | ui::Token::Warning)));
         // a message for the person, newer than the news
         if let Some(i) = self.unread.iter().copied().max().filter(|&m| news.is_none_or(|n| m > n)) {

@@ -19,6 +19,40 @@ use super::*;
 use crate::tui::{AGY_COMMAND_ANSWERS, AGY_COMMAND_WARNING, MCP_ANSWERS, RULE_ANSWERS, VISIBLE_SUGGESTIONS, suggestion_label};
 
 impl App {
+    /// The terminal summarizes runs in their last row. Tern folds the
+    /// original steps, so it also needs the calls that row stands for.
+    pub(super) fn tern_visible(&self, e: &super::super::Entry, all: bool) -> bool {
+        if all || self.filter == Filter::All {
+            return !matches!(e.kind, Kind::Ask(_))
+                && e.under.is_empty()
+                && e.attempt != super::super::AttemptLine::Discarded
+                && (!e.hidden || (matches!(e.kind, Kind::Tool(_)) && !e.text.starts_with("TodoWrite")));
+        }
+        self.visible(e)
+    }
+
+    /// The same window for the transcript and actions that point into it.
+    pub(super) fn tern_drawn(&self, all: bool) -> impl Iterator<Item = usize> + '_ {
+        (0..self.entries.len()).rev().filter(move |&i| self.tern_visible(&self.entries[i], all)).take(SHOWN)
+    }
+
+    /// The same boundaries as Tern: work, quiet notices, then any reply,
+    /// prompt, turn receipt or actionable notice ends the run.
+    fn joins_work(&self, e: &super::super::Entry) -> bool {
+        match e.kind {
+            Kind::Thinking | Kind::Tool(_) => true,
+            Kind::Notice => !self.boxed(e),
+            Kind::Info => {
+                !e.topic.starts_with("receipt")
+                    && !matches!(
+                        e.topic.as_str(),
+                        "limit" | "failed" | "retried" | "btw failed" | "btw retried" | "report failed" | "warned" | "member notice" | "spawn models"
+                    )
+            }
+            _ => false,
+        }
+    }
+
     /// A task that waits for the person's review: its done notice can be
     /// out of view, so a row over the activity keeps the way to its Diff.
     pub(super) fn review_row(&self, board: &str) -> Option<Node<Msg>> {
@@ -48,7 +82,7 @@ impl App {
         if self.close_screen.confirming {
             return self.close_prompt();
         }
-        let shown: Vec<usize> = (0..self.entries.len()).rev().filter(|&i| self.visible(&self.entries[i])).take(SHOWN).collect();
+        let mut shown: Vec<usize> = self.tern_drawn(false).collect();
         // a message right after another of the same author's continues it
         let said = |i: usize| matches!(self.entries[i].kind, Kind::Mine | Kind::Post { .. } | Kind::Text);
         // the latest reply keeps its actions up
@@ -56,27 +90,17 @@ impl App {
         let mut prev: Option<usize> = None;
         let mut main: Vec<Node<Msg>> = Vec::new();
         let mut notices: Vec<usize> = Vec::new();
-        let mut thoughts: Vec<usize> = Vec::new();
-        for i in shown.into_iter().rev() {
+        let mut mixed = None;
+        let name_mixed = self.agents.len() > 1 && self.filter == Filter::All;
+        shown.reverse();
+        for (pos, &i) in shown.iter().enumerate() {
             let e = &self.entries[i];
-            // a member's thoughts in a row are one rail, as omp's
-            if let Some(&t) = thoughts.first()
-                && (e.kind != Kind::Thinking || e.agent != self.entries[t].agent)
-            {
-                main.push(self.thoughts(&thoughts));
-                thoughts.clear();
-            }
-            if e.kind == Kind::Thinking {
-                thoughts.push(i);
-                prev = Some(i);
-                continue;
-            }
             // a run of collab's notices is one rail, a line each, as omp's
             // steps; one that asks the person for something
             // stays a card
             if self.entries[i].kind == Kind::Notice && !self.boxed(&self.entries[i]) {
                 notices.push(i);
-                if self.entries.get(i + 1).is_none_or(|n| n.kind != Kind::Notice || self.boxed(n) || !self.visible(n)) {
+                if self.entries.get(i + 1).is_none_or(|n| n.kind != Kind::Notice || self.boxed(n) || !self.tern_visible(n, false)) {
                     main.push(self.rail(&notices));
                     notices.clear();
                 }
@@ -93,10 +117,23 @@ impl App {
                 && prev
                     .is_some_and(|p| said(p) && self.entries[p].who == self.entries[i].who && (kind(p).is_none() || kind(i).is_none() || kind(p) == kind(i)));
             prev = Some(i);
-            main.push(self.node(i, continued, Some(i) == latest));
-        }
-        if !thoughts.is_empty() {
-            main.push(self.thoughts(&thoughts));
+            let mut named = false;
+            if name_mixed {
+                if matches!(e.kind, Kind::Thinking | Kind::Tool(_)) {
+                    // Tern folds adjacent steps across owners. Name the
+                    // steps only if this run has more than one owner.
+                    named = *mixed.get_or_insert_with(|| {
+                        shown[pos + 1..]
+                            .iter()
+                            .map(|&j| &self.entries[j])
+                            .take_while(|next| self.joins_work(next))
+                            .any(|next| matches!(next.kind, Kind::Thinking | Kind::Tool(_)) && next.who != e.who)
+                    });
+                } else if !self.joins_work(e) {
+                    mixed = None;
+                }
+            }
+            main.push(self.transcript_node(i, continued, Some(i) == latest, named));
         }
         let mut dock: Vec<Node<Msg>> = Vec::new();
         if let Some((i, head, sub, tone)) = self.toast() {

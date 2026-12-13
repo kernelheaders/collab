@@ -1,4 +1,4 @@
-# ann thinks between its tool calls: its thoughts are one rail, a line each
+# Ann's thoughts and tool calls share one Tern work group.
 type "@ann go"
 key Return
 settle 1

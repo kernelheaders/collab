@@ -22,6 +22,42 @@ pub(super) fn with_copy(m: ui::Message<Msg>) -> ui::Message<Msg> {
     m.prop("actions", serde_json::json!([{"act": "copy"}]))
 }
 
+/// Tern reads the Markdown step titles in a thought, not its section head,
+/// when thoughts are expanded inline. Label each titled part in a mixed run.
+fn thought_text(text: &str, who: &str) -> String {
+    let mut labeled = String::with_capacity(text.len() + who.len() + 5);
+    let mut fence = None;
+    let mut start = true;
+    let mut titled = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let marker = ["```", "~~~"].into_iter().find(|mark| trimmed.starts_with(mark));
+        if fence.is_none() && start && trimmed.starts_with("**") && trimmed.trim_end().ends_with("**") {
+            labeled.push_str(&format!("**@{who} · {}", &trimmed[2..]));
+            titled = true;
+        } else {
+            if fence.is_none() && start && !titled && !trimmed.is_empty() {
+                if marker.is_some() || trimmed.starts_with(['#', '>', '-', '*', '+', '|', '[', '!']) {
+                    labeled.push_str(&format!("**@{who}**\n\n"));
+                    titled = true;
+                } else {
+                    labeled.push_str(&format!("@{who} · "));
+                }
+            }
+            labeled.push_str(line);
+        }
+        start = trimmed.is_empty();
+        if let Some(mark) = marker {
+            if fence == Some(mark) {
+                fence = None;
+            } else if fence.is_none() {
+                fence = Some(mark);
+            }
+        }
+    }
+    labeled
+}
+
 impl App {
     /// A tool call's card carries its output: it is among the last
     /// WITH_OUTPUT entries, or the person opened it.
@@ -106,19 +142,21 @@ impl App {
         t.into()
     }
 
-    /// A member's thoughts in a row as omp's: a line each on a rail, in
-    /// italics, cut to the line, the first after who thought it; its
-    /// mark, always shown, says one opens to the whole of it.
-    pub(super) fn thoughts(&self, run: &[usize]) -> Node<Msg> {
-        let mut t = ui::trace().key(run[0]).prop("variant", "rail").role("collab.thoughts");
-        for (n, &i) in run.iter().enumerate() {
-            let text = self.entries[i].text.trim();
-            let first = thought_head(text);
-            let line = if n == 0 { format!("@{} · {first}", self.entries[i].who) } else { first.to_owned() };
-            t = t.line(ui::TraceLine::new(i.to_string(), line));
-            t = t.child(ui::md(text.to_owned()).key(i.to_string()));
+    /// A reply with only a thought is an ordinary step in Tern's work fold.
+    fn thought(&self, i: usize, e: &super::super::Entry, named: bool) -> Node<Msg> {
+        let text = e.text.trim();
+        let title = thought_head(text);
+        let mut thought = ui::section()
+            .key("thought")
+            .prop("chatPart", "thought")
+            .head(if named { format!("@{} · {title}", e.who) } else { title.to_owned() })
+            .prop("collapsible", true)
+            .prop("collapsed", true)
+            .child(ui::md(if named { thought_text(text, &e.who) } else { text.to_owned() }).key("body"));
+        if let Some(took) = e.took {
+            thought = thought.prop("took", took.as_millis() as u64);
         }
-        t.into()
+        ui::col().key(i).prop("chatPart", "reply").prop("at", work_at(e.since)).child(thought).into()
     }
 
     /// A done notice's card with a line chart of each measurement its task
@@ -148,6 +186,10 @@ impl App {
 
     /// Entry `i` as a node: a message, a tool card or a notice line.
     pub(super) fn node(&self, i: usize, continued: bool, latest: bool) -> Node<Msg> {
+        self.transcript_node(i, continued, latest, false)
+    }
+
+    pub(super) fn transcript_node(&self, i: usize, continued: bool, latest: bool, named: bool) -> Node<Msg> {
         let e = &self.entries[i];
         // each member's own colors, from its name: the same on every message
         let head = |m: ui::Message<Msg>, part: &str| {
@@ -165,7 +207,7 @@ impl App {
         match e.kind {
             // its references set off as code, as they stood out in the composer
             Kind::Mine => head(ui::message(), "prompt").prop("side", "end").child(ui::md(super::super::refs::marked(&e.text)).key("t")).into(),
-            Kind::Thinking => self.thoughts(&[i]),
+            Kind::Thinking => self.thought(i, e, named),
             Kind::Post { to_me } => {
                 // the post's kind goes by the time, quiet: "21:25 · finding"
                 let m: Node<Msg> = match e.text.strip_prefix('[').and_then(|t| t.split_once("] ")) {
@@ -201,14 +243,14 @@ impl App {
             // shows it whole once it ends
             Kind::Text if self.surface.pace && self.live.contains(&Some(i)) => bubble().child(ui::md(e.text.clone()).stream(true).key("t")).into(),
             Kind::Text => message(),
-            Kind::Tool(_) if e.run > 0 && self.filter == Filter::All => self.run_trace(i),
             Kind::Tool(state) => {
                 let status = tool_status(state);
                 // a failure's last lines show in its body: its head does not
                 // say the error again
                 let out = if self.carries(i) { output(&e.detail) } else { "" };
                 let tail = state == ToolState::Failed && e.diff.is_empty() && !out.is_empty();
-                let mut t = timed(tool_card(&e.who, &e.text, status, e.run, !tail).key(i), e.since, e.took).on_toggle(move |c| Msg::Unfold(i, !c));
+                let run = if self.filter == Filter::All { 0 } else { e.run };
+                let mut t = timed(tool_card(&e.who, &e.text, status, run, !tail, named).key(i), e.since, e.took).on_toggle(move |c| Msg::Unfold(i, !c));
                 // a search's head says what it found: "5 matches in 4 files"
                 if let Some(m) = &e.matches {
                     t = t.prop("note", m.summary());
@@ -319,16 +361,17 @@ impl App {
                     .child(ui::text(format!("@{}", e.who)).key("name").role("omp.fleet.receipt.name"))
                     .child(ui::text(verb).key("verb").role("omp.fleet.receipt.verb"))
                     .child(ui::text(numbers.to_owned()).key("meta").role("omp.fleet.receipt.meta"));
-                ui::col()
-                    .key(i)
+                let receipt = ui::col()
+                    .key("receipt")
                     .role("omp.fleet.receipt")
                     .prop("ref", e.who.clone())
                     .prop("status", status)
-                    .prop("chatPart", "notice")
                     .child(head)
                     .child(ui::text(changed.to_owned()).key("line").role("omp.fleet.receipt.line"))
-                    .child(ui::row().key("acts").role("omp.fleet.receipt.acts").child(ui::button("Show").key("show").on_click(Msg::Peek(e.who.clone()))))
-                    .into()
+                    .child(ui::row().key("acts").role("omp.fleet.receipt.acts").child(ui::button("Show").key("show").on_click(Msg::Peek(e.who.clone()))));
+                // Tern folds a top-level omp receipt into the previous
+                // work, even without chatPart. Keep the full receipt out.
+                ui::col().key(i).child(receipt).into()
             }
             // collab's own release, as omp's notice of its own: an icon, the
             // head in bold, then the rest; a new release's notes under it
@@ -373,11 +416,10 @@ impl App {
                 let body = ui::col().key("body").prop("grow", 1).gap(ui::Gap::Sm).child(ui::text(line).key("head")).child(bar);
                 ui::row()
                     .key(i)
-                    .role("omp.notice.info")
+                    .role("collab.warning")
                     .prop("tone", if status == "rejected" { "error" } else { "warning" })
                     .gap(ui::Gap::Sm)
                     .prop("align", "start")
-                    .prop("chatPart", "notice")
                     .child(ui::icon("gauge").key("icon"))
                     .child(body)
                     .into()
@@ -395,11 +437,10 @@ impl App {
                 }
                 let mut row = ui::row()
                     .key(i)
-                    .role("omp.notice.info")
+                    .role("collab.warning")
                     .prop("tone", "error")
                     .gap(ui::Gap::Sm)
                     .prop("align", "start")
-                    .prop("chatPart", "notice")
                     .child(ui::icon("x-circle").key("icon"))
                     .child(ui::text(head).key("head").prop("grow", 1));
                 row = match e.topic.as_str() {
@@ -432,7 +473,7 @@ impl App {
             // the color is the span's: tern draws no text's tone in the stream;
             // collab's word dim as its quiet notices, its errors red
             Kind::Info => ui::text(ui::span(e.text.clone()).style(ui::Token::Dim)).key(i).prop("chatPart", "notice").into(),
-            Kind::Error => ui::text(ui::span(e.text.clone()).style(ui::Token::Error)).key(i).prop("chatPart", "notice").into(),
+            Kind::Error => ui::text(ui::span(e.text.clone()).style(ui::Token::Error)).key(i).into(),
         }
     }
 }

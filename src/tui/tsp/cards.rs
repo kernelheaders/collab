@@ -194,7 +194,7 @@ pub(super) fn loud_card(e: &Entry, tone: ui::Token, shot: Option<(&str, &(String
         ui::Token::Warning => Tone::Warning,
         _ => Tone::Info,
     };
-    let mut card = ui::card().head(head.to_owned()).tone(tone).prop("chatPart", "notice");
+    let mut card = ui::card().head(head.to_owned()).tone(tone);
     if !title.is_empty() {
         // a span's style: tern draws no tone on a text in a card
         card = card.child(ui::text(ui::span(title.to_owned()).style(ui::Token::Dim)).key("title"));
@@ -514,9 +514,9 @@ pub(super) fn sub_card(a: &Agent, id: &str, e: &Entry) -> Node<Msg> {
 /// its argument drawn as a command, path or pattern, who ran it, how long
 /// it took, the edit's size, why it failed (with `note`; without, its body
 /// shows the failure), and "+N" for the calls of the run it stands for.
-pub(super) fn tool_card(who: &str, text: &str, status: &str, run: usize, note: bool) -> Node<Msg> {
+pub(super) fn tool_card(who: &str, text: &str, status: &str, run: usize, note: bool, named: bool) -> Node<Msg> {
     // its time is tern's timer, from the numbers the caller sets
-    tool_card_parts(who, tool_line(text), status, run, note)
+    tool_card_parts(who, tool_line(text), status, run, note, named)
 }
 
 pub(super) fn approval_card(who: &str, text: &str, status: &str) -> Node<Msg> {
@@ -524,10 +524,10 @@ pub(super) fn approval_card(who: &str, text: &str, status: &str) -> Node<Msg> {
         Some((name, target)) => ToolLine { name, target, size: "", why: "" },
         None => tool_line(text),
     };
-    tool_card_parts(who, line, status, 0, true)
+    tool_card_parts(who, line, status, 0, true, false)
 }
 
-fn tool_card_parts(who: &str, ToolLine { name, target, size, why }: ToolLine<'_>, status: &str, run: usize, note: bool) -> Node<Msg> {
+fn tool_card_parts(who: &str, ToolLine { name, target, size, why }: ToolLine<'_>, status: &str, run: usize, note: bool, named: bool) -> Node<Msg> {
     let kind = match name {
         "Bash" | "Run a command" => "command",
         "Read"
@@ -545,13 +545,16 @@ fn tool_card_parts(who: &str, ToolLine { name, target, size, why }: ToolLine<'_>
         "WebSearch" | "Search the web" => "query",
         _ => "text",
     };
-    let mut meta = vec![format!("@{who}")];
+    let mut meta = Vec::new();
+    if !named {
+        meta.push(format!("@{who}"));
+    }
     if !size.is_empty() {
         meta.push(size.to_owned());
     }
     let mut t = ui::node("tool")
         .prop("name", name.to_lowercase())
-        .prop("title", name)
+        .prop("title", if named { std::borrow::Cow::Owned(format!("@{who} · {name}")) } else { std::borrow::Cow::Borrowed(name) })
         .prop("target", target)
         .prop("targetKind", kind)
         .prop("meta", meta)
@@ -819,13 +822,17 @@ pub(in crate::tui) fn tool_line(text: &str) -> ToolLine<'_> {
 /// began (on collab's own clock), `age` while it runs, `took` once it ended.
 /// tern counts the live timer itself and times a run from them.
 pub(super) fn timed(t: Node<Msg>, since: Instant, took: Option<Duration>) -> Node<Msg> {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let start = *START.get_or_init(Instant::now);
-    let t = t.prop("at", since.saturating_duration_since(start).as_millis() as u64);
+    let t = t.prop("at", work_at(since));
     match took {
         Some(d) => t.prop("took", d.as_millis() as u64),
         None => t.prop("age", since.elapsed().as_millis() as u64),
     }
+}
+
+pub(super) fn work_at(since: Instant) -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    since.saturating_duration_since(start).as_millis() as u64
 }
 
 pub(super) fn tool_status(state: ToolState) -> &'static str {

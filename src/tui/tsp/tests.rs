@@ -522,6 +522,31 @@ fn retry_and_mcp_notices_between_tools_stay_visible_in_both_streams() {
     }
 }
 
+#[test]
+fn actionable_notices_after_a_tool_stay_outside_the_tern_fold() {
+    for (kind, topic, text, detail, label) in [
+        (Kind::Info, "failed", "Turn failed", "Service unavailable", "Retry"),
+        (Kind::Info, "limit", "Usage limit · resets soon", "90 rejected", "Usage limit"),
+        (Kind::Error, "", "Could not load status", "", "Could not load status"),
+        (Kind::Notice, "done", "@alice finished task 1 (a fix); reviewer reads it", "", "Approve"),
+        (Kind::Info, "warned", "@alice: request needs attention", "", "needs attention"),
+        (Kind::Info, "receipt", "@alice finished", "4s · 1 tool call", "1 tool call"),
+    ] {
+        let mut app = app();
+        app.entry("alice", Some(0), Kind::Tool(ToolState::Ok), "Bash ls".into(), String::new());
+        let notice = app.entry("alice", None, kind, text.into(), detail.into());
+        app.entries[notice].topic = topic.into();
+        app.reviews = vec![(1, "c1".into(), String::new())];
+        let main = app.view().regions()[0].unwrap().to_json();
+        let nodes = main["c"].as_array().unwrap();
+        assert_eq!(nodes[0]["k"], "tool", "{topic}");
+        let props = &nodes[1]["p"];
+        assert!(props.get("chatPart").is_none_or(|p| p == "reply"), "{topic}: {props}");
+        assert!(props["role"].as_str().is_none_or(|role| !role.starts_with("omp.notice.")), "{topic}: {props}");
+        assert!(nodes[1].to_string().contains(label), "{topic}: {}", nodes[1]);
+    }
+}
+
 /// A compaction late in a long turn times the
 /// card from its own start, as the Online line does; its end gives the
 /// turn's age back.
@@ -1335,7 +1360,8 @@ fn a_turn_ends_with_a_receipt() {
     assert!(e.text.starts_with("@alice finished · ") && e.text.ends_with(" · 3 tool calls · changed tui.rs"), "{}", e.text);
     // in tern, omp's receipt: name, verb, the numbers, the file, Show
     let n = app.entries.len() - 1;
-    let r = app.node(n, false, false).to_json();
+    let row = app.node(n, false, false).to_json();
+    let r = &row["c"][0];
     assert_eq!(
         (&r["p"]["role"], &r["p"]["ref"], &r["p"]["status"]),
         (&serde_json::json!("omp.fleet.receipt"), &serde_json::json!("alice"), &serde_json::json!("done"))
@@ -1352,7 +1378,7 @@ fn a_turn_ends_with_a_receipt() {
         app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: Never });
         let n = app.entries.iter().rposition(|e| e.topic.starts_with("receipt")).unwrap();
         let r = app.node(n, false, false).to_json();
-        (app.entries[n].text.split(" · ").next().unwrap().to_owned(), r["p"]["status"].as_str().unwrap().to_owned())
+        (app.entries[n].text.split(" · ").next().unwrap().to_owned(), r["c"][0]["p"]["status"].as_str().unwrap().to_owned())
     };
     assert_eq!(ended(&mut app, false, "API Error: 529 Overloaded"), ("@alice failed".into(), "failed".into()));
     assert_eq!(ended(&mut app, true, "Interrupted"), ("@alice stopped".into(), "stopped".into()));
@@ -2088,27 +2114,6 @@ fn an_old_call_carries_its_output_once_opened() {
 }
 
 #[test]
-fn an_opened_run_that_grows_keeps_its_old_lines_output() {
-    let mut app = app();
-    let call = |app: &mut App, n: usize| {
-        let ix = app.entry("alice", Some(0), Kind::Tool(ToolState::Ok), format!("Bash ls {n}"), format!("{{}}\n\n── result ──\nout{n}."));
-        app.entries[ix].run = n;
-        ix
-    };
-    for n in 0..=WITH_OUTPUT {
-        call(&mut app, n);
-    }
-    let last = app.entries.len() - 1;
-    let has_first = |app: &App, i| app.node(i, false, false).to_json().to_string().contains("out0.");
-    assert!(!has_first(&app, last));
-    app.opened.push(last);
-    assert!(has_first(&app, last));
-    // a call more: the run is keyed by it, and its first line keeps its output
-    let next = call(&mut app, WITH_OUTPUT + 1);
-    assert!(has_first(&app, next));
-}
-
-#[test]
 fn the_ask_card_counts_the_asks_behind_it() {
     let mut app = app();
     let note = |app: &App| {
@@ -2422,41 +2427,53 @@ fn a_thought_head_is_its_newest_title_without_bold_marks() {
 }
 
 #[test]
-fn a_members_thoughts_are_lines_on_a_rail_its_calls_one_run() {
+fn mixed_work_names_its_thoughts_and_tools_without_breaking_order() {
     use crate::runtime::agents::AgentEvent;
-    let mut app = app();
+    let mut app = App::offline(&["alice", "bob"]);
     let call = |id: &str, cmd: &str| AgentEvent::ToolUse { id: id.into(), name: "Bash".into(), input: serde_json::json!({ "command": cmd }) };
-    app.agent_event(0, AgentEvent::Thinking("Checking the guard.\n\nIt holds the stripe.".into()));
+    let thought = "**Checking the guard**\n\nIt holds the stripe.\n\n```text\n**literal**\n```\n\n**Checking output**";
+    app.agent_event(0, AgentEvent::Thinking(thought.into()));
     app.agent_event(0, call("1", "ls"));
-    app.agent_event(0, AgentEvent::Thinking("Now the marker.".into()));
+    app.entry("collab", None, Kind::Info, "A quiet notice.".into(), String::new());
+    app.agent_event(0, AgentEvent::Thinking("Now the marker.\n\nCheck its output.".into()));
+    app.agent_event(1, call("3", "pwd"));
     app.agent_event(0, call("2", "git status"));
-    app.entry("bob", Some(1), Kind::Thinking, "bob's own.".into(), String::new());
+    app.agent_event(0, AgentEvent::Notice("Read this alert.".into()));
+    app.agent_event(1, call("4", "ls -l"));
     let main = app.view().regions()[0].unwrap().to_json();
     let nodes = main["c"].as_array().unwrap();
-    // a thought leaves the run whole: one rail, then one run of two calls
-    let kinds: Vec<(&str, &serde_json::Value)> = nodes.iter().map(|n| (n["k"].as_str().unwrap(), &n["p"]["variant"])).collect();
-    assert_eq!(kinds, [("trace", &serde_json::json!("rail")), ("trace", &serde_json::json!("summary")), ("trace", &serde_json::json!("rail"))]);
-    let rail = &nodes[0];
-    assert_eq!(rail["p"]["role"], "collab.thoughts");
-    let lines: Vec<&str> = rail["p"]["lines"].as_array().unwrap().iter().map(|l| l["title"].as_str().unwrap()).collect();
-    assert_eq!(lines, ["@alice · Checking the guard.", "Now the marker."]);
-    // a line opens to the whole thought
-    assert_eq!(rail["c"][0]["p"]["text"], "Checking the guard.\n\nIt holds the stripe.");
-    // another member's thought is its own rail, after who
-    assert_eq!(nodes[2]["p"]["lines"][0]["title"], "@bob · bob's own.");
-    assert!(SHEET.contains(".sf-trace[data-role='collab.thoughts'] .sf-trace-row .sf-trace-title { font-style: italic; }"));
-    // a thought of two parts: its line is the newest title, no bold
-    // marks; it opens to both as Markdown
-    let parts = "**Measuring overhead**\n\nOne run.\n\n**Running the suite**";
-    app.entry("bob", Some(1), Kind::Thinking, parts.into(), String::new());
+    let kinds: Vec<_> = nodes.iter().map(|n| n["k"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["col", "tool", "text", "col", "tool", "tool", "message", "tool"]);
+    assert_eq!(nodes[0]["p"]["chatPart"], "reply");
+    let section = &nodes[0]["c"][0];
+    assert_eq!(section["p"]["chatPart"], "thought");
+    assert_eq!(section["p"]["head"], "@alice · Checking output");
+    assert_eq!(section["p"]["collapsed"], true);
+    assert!(section["p"].get("took").is_none());
+    assert_eq!(
+        section["c"][0]["p"]["text"],
+        "**@alice · Checking the guard**\n\nIt holds the stripe.\n\n```text\n**literal**\n```\n\n**@alice · Checking output**"
+    );
+    assert_eq!(nodes[1]["p"]["target"], "ls");
+    assert_eq!(nodes[1]["p"]["title"], "@alice · Bash");
+    assert_eq!(nodes[2]["p"]["chatPart"], "notice");
+    assert_eq!(nodes[3]["c"][0]["p"]["head"], "@alice · Now the marker.");
+    assert_eq!(nodes[3]["c"][0]["c"][0]["p"]["text"], "@alice · Now the marker.\n\n@alice · Check its output.");
+    assert_eq!(nodes[4]["p"]["target"], "pwd");
+    assert_eq!(nodes[4]["p"]["title"], "@bob · Bash");
+    assert_eq!(nodes[5]["p"]["target"], "git status");
+    assert_eq!(nodes[5]["p"]["title"], "@alice · Bash");
+    // A warning ends the run; the following work has only one owner.
+    assert_eq!(nodes[7]["p"]["title"], "Bash");
+
+    // The member filter still has both calls and the last call's run badge.
+    app.filter = Filter::Agent(0);
     let main = app.view().regions()[0].unwrap().to_json();
-    let rail = main["c"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(rail["p"]["lines"][1]["title"], "Running the suite");
-    assert_eq!(rail["c"][1]["p"]["text"], parts);
-    // lines in a row sit 8px apart, not the stream's 20
-    assert!(SHEET.contains(".sf-trace + .sf-trace { margin-top: -12px; }"));
-    // a run's lines keep their times on one edge, the chevron over it
-    assert!(SHEET.contains(".sf-trace-line > .sf-trace-row > .sf-chev { position: absolute;"));
+    let nodes = main["c"].as_array().unwrap();
+    let tools: Vec<_> = nodes.iter().filter(|n| n["k"] == "tool").collect();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[1]["p"]["badges"][0]["text"], "+1");
+    assert_eq!(nodes[0]["c"][0]["c"][0]["p"]["text"], thought);
 }
 
 #[test]
@@ -2850,7 +2867,8 @@ fn tool_cards_keep_their_fold_state_when_a_step_ends_or_starts() {
     };
     let running = cards(&app);
     assert_eq!(running.len(), 5);
-    assert_eq!(running[2]["meta"][0], "@bob");
+    assert_eq!(running[2]["title"], "@bob · Edit");
+    assert_eq!(running[2]["meta"][0], "+2 −1");
     assert_eq!(running[4]["collapsed"], true);
     let same_folds = |after: &[serde_json::Map<String, serde_json::Value>]| {
         assert!(after.len() >= running.len());
@@ -2946,7 +2964,7 @@ fn a_background_subagent_runs_on_its_call_until_its_report() {
 }
 
 #[test]
-fn a_run_and_folded_words_show_as_on_the_screen() {
+fn native_tool_cards_and_folded_words_show_on_the_screen() {
     use crate::runtime::agents::AgentEvent;
     let mut app = app();
     let call = |id: &str, cmd: &str| AgentEvent::ToolUse { id: id.into(), name: "Bash".into(), input: serde_json::json!({ "command": cmd }) };
@@ -2963,29 +2981,18 @@ fn a_run_and_folded_words_show_as_on_the_screen() {
     let view = app.view();
     let main = view.regions()[0].unwrap();
     let nodes = main.child_nodes();
-    // the run shows as one folded line, a line per call inside
-    let kinds: Vec<&str> = nodes.iter().map(|n| n.kind()).filter(|k| *k == "tool" || *k == "trace").collect();
-    assert_eq!(kinds, ["trace", "tool"]);
-    let run = nodes.iter().find(|n| n.kind() == "trace").unwrap().props();
-    assert_eq!(run["variant"], "summary");
-    assert_eq!(run["status"], "running");
-    assert_eq!(run["summary"], "@alice · 3 tool calls · Bash cargo build");
-    let targets: Vec<&str> = run["lines"].as_array().unwrap().iter().map(|l| l["target"].as_str().unwrap()).collect();
+    let tools: Vec<_> = nodes.iter().filter(|n| n.kind() == "tool").collect();
+    assert_eq!(tools.len(), 4);
+    let targets: Vec<&str> = tools[..3].iter().map(|n| n.props()["target"].as_str().unwrap()).collect();
     assert_eq!(targets, ["ls", "git status", "cargo build"]);
-    // a line with output opens to it: the child keyed by the line's id
-    let trace = nodes.iter().find(|n| n.kind() == "trace").unwrap();
-    let line = &run["lines"][1]["id"];
-    let out = trace.child_nodes().iter().find(|c| c.props().get("key") == Some(line)).expect("git status's output");
+    let out = tools[1].child_nodes().iter().find(|c| c.props()["key"] == "out").expect("git status's output");
     assert_eq!(out.props()["text"], "On branch main");
-    // times as numbers: a call that ended has took, a running one age, each its start
-    assert!(run["lines"][1]["took"].is_u64() && run["lines"][2]["age"].is_u64(), "{run:?}");
-    let edit = nodes.iter().find(|n| n.kind() == "tool").unwrap().props();
-    assert!(edit["at"].is_u64() && edit["age"].is_u64() && edit.get("took").is_none(), "{edit:?}");
-    assert_eq!(trace.child_nodes().len(), 1);
+    assert!(tools[1].props()["took"].is_u64() && tools[2].props()["age"].is_u64());
+    assert!(tools[3].props()["at"].is_u64() && tools[3].props()["age"].is_u64() && tools[3].props().get("took").is_none());
     let long = format!("{}\n\n── result ──\n{}", "{}", "line\n".repeat(2000));
     assert!(output(&long).len() <= OUTPUT && output(&long).starts_with("line"));
     // an edit: a path, and its size
-    let edit = nodes.iter().find(|n| n.kind() == "tool").unwrap();
+    let edit = tools[3];
     assert_eq!(edit.props()["targetKind"], "path");
     assert_eq!(edit.props()["meta"], serde_json::json!(["@alice", "+2 −1"]));
     // folded words: a collapsed card with a short head, its first lines in the padded body
@@ -3010,6 +3017,39 @@ fn cmd_a_selects_the_composers_text() {
     assert!(anchor(&app));
     assert!(app.input.take_all());
     assert!(!anchor(&app));
+}
+
+#[test]
+fn polls_and_news_use_the_same_window_as_native_tool_steps() {
+    let mut app = app();
+    let poll = app.entry("semih", None, Kind::Mine, "@all poll 1: Sub-agents?".into(), String::new());
+    let news = app.entry("collab", None, Kind::Notice, "merged collab/alice into main".into(), String::new());
+    app.entries[news].topic = "merge".into();
+    let call = |app: &mut App, n| {
+        let id = format!("step-{n}");
+        let input = serde_json::json!({ "command": format!("printf {n}") });
+        app.agent_event(0, AgentEvent::ToolUse { id: id.clone(), name: "Bash".into(), input });
+        app.agent_event(0, AgentEvent::ToolResult { id, is_error: false, text: "ok".into() });
+    };
+    for n in 0..SHOWN - 2 {
+        call(&mut app, n);
+    }
+    assert_eq!(app.poll_at(1), poll);
+    assert_eq!(app.toast().map(|(i, ..)| i), Some(news));
+
+    call(&mut app, SHOWN - 2);
+    let end = app.entries.len() - 1;
+    assert_eq!(app.poll_at(1), end);
+    assert_eq!(app.toast().map(|(i, ..)| i), Some(news));
+    app.filter = Filter::Agent(0);
+    assert_eq!(app.poll_at(1), end); // This click clears the filter.
+    assert!(app.toast().is_none());
+
+    app.filter = Filter::All;
+    call(&mut app, SHOWN - 1);
+    assert!(app.toast().is_none());
+    let main = app.view().regions()[0].unwrap().to_json().to_string();
+    assert!(!main.contains("Sub-agents?") && !main.contains("merged collab/alice"), "old entries must not be drawn");
 }
 
 #[test]
@@ -5806,7 +5846,7 @@ fn the_stream_is_drawn_as_messages_and_tool_cards() {
     // the error is in those lines, not said again in the head
     assert!(tool.props().get("note").is_none());
     // an older one, its output no longer held, still says it
-    assert_eq!(tool_card("alice", "Bash cargo test → exit 101: error[E0425]", "error", 0, true).props()["note"], "error[E0425]");
+    assert_eq!(tool_card("alice", "Bash cargo test → exit 101: error[E0425]", "error", 0, true, false).props()["note"], "error[E0425]");
     assert_eq!((tool.props()["collapsed"].clone(), tool.props()["preview"]["tail"].clone()), (serde_json::json!(true), serde_json::json!(3)));
     assert_eq!(tool.child_nodes()[0].props()["text"], "Compiling\nerror[E0425]");
     assert_eq!(main.child_nodes()[kinds.len() - 1].props()["side"], "end");
@@ -6048,10 +6088,11 @@ impl tern_sdk::term::Terminal for Fake {
 }
 
 /// What the view costs each frame with runs of steps: alice's edits and
-/// commands in a row, then one of bob's, 150 times. FRAMES=0
+/// commands in a row, then one of bob's, 150 times. STEPS_THOUGHTS=1 adds
+/// a thought between two shell calls. STEPS_LONG=1 uses long tool runs.
+/// FRAMES=0
 /// and FRAMES=n under `perf stat -e instructions:u` give a frame's
-/// instructions. Run alone:
-/// cargo test --release steps_cost -- --ignored --nocapture
+/// instructions. Build the unoptimized binary with `cargo nextest list`.
 #[test]
 #[ignore]
 fn steps_cost() {
@@ -6062,12 +6103,26 @@ fn steps_cost() {
         app.agent_event(who, AgentEvent::ToolUse { id: id.clone(), name: name.into(), input });
         app.agent_event(who, AgentEvent::ToolResult { id, is_error: false, text: "ok".into() });
     };
-    for i in 0..150 {
-        let edit = |n: usize| serde_json::json!({ "file_path": format!("/x/{i}.rs"), "old_string": format!("a{n}"), "new_string": "b\nc" });
-        call(&mut app, 0, format!("a{i}"), "Edit", edit(0));
-        call(&mut app, 0, format!("b{i}"), "Bash", serde_json::json!({ "command": format!("cargo test {i}") }));
-        call(&mut app, 0, format!("c{i}"), "Edit", edit(1));
-        call(&mut app, 1, format!("d{i}"), "Edit", edit(2));
+    if std::env::var_os("STEPS_LONG").is_some() {
+        for turn in 0..10 {
+            for step in 0..24 {
+                call(&mut app, 0, format!("{turn}.{step}"), "Bash", serde_json::json!({ "command": format!("printf 'check {step}'") }));
+            }
+            app.agent_event(0, AgentEvent::Text("Checks complete.".into()));
+        }
+    } else {
+        let thoughts = std::env::var_os("STEPS_THOUGHTS").is_some();
+        for i in 0..150 {
+            let edit = |n: usize| serde_json::json!({ "file_path": format!("/x/{i}.rs"), "old_string": format!("a{n}"), "new_string": "b\nc" });
+            call(&mut app, 0, format!("a{i}"), "Edit", edit(0));
+            call(&mut app, 0, format!("b{i}"), "Bash", serde_json::json!({ "command": format!("cargo test {i}") }));
+            if thoughts {
+                app.agent_event(0, AgentEvent::Thinking("**Check the result**\n\nRead the summary before moving on.".into()));
+                call(&mut app, 0, format!("t{i}"), "Bash", serde_json::json!({ "command": "git status --short" }));
+            }
+            call(&mut app, 0, format!("c{i}"), "Edit", edit(1));
+            call(&mut app, 1, format!("d{i}"), "Edit", edit(2));
+        }
     }
     let n: u64 = std::env::var("FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(500);
     let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));

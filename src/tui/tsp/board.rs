@@ -126,9 +126,8 @@ impl App {
     pub(super) fn poll_at(&self, id: i64) -> usize {
         let end = self.entries.len().saturating_sub(1);
         let Some(post) = (0..self.entries.len()).rev().find(|&i| opened(&self.entries[i].text) == Some(id)) else { return end };
-        let all = !self.visible(&self.entries[post]);
-        let seen = |e: &super::super::Entry| if all { !e.hidden && !matches!(e.kind, Kind::Ask(_)) } else { self.visible(e) };
-        let drawn = (0..self.entries.len()).rev().filter(|&i| seen(&self.entries[i])).take(SHOWN).any(|i| i == post);
+        let all = !self.tern_visible(&self.entries[post], false);
+        let drawn = self.tern_drawn(all).any(|i| i == post);
         if drawn { post } else { end }
     }
 
