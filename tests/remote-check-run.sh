@@ -26,8 +26,22 @@ alive() {
     case $(ps -o stat= -p "$1" 2>/dev/null) in '' | Z*) return 1 ;; esac
 }
 
-# stage NAME LIMIT COMMAND...: on the limit, mark the log, then stop the
-# command's process group (TERM, then KILL after 10 s).
+# "collab-check: running BINARY TEST" for each test binary of this run that
+# runs now: nextest starts one process per test, with --exact and its name.
+running_tests() {
+    ps -axo command= | while read -r exe rest; do
+        case $exe in "$dir/target/"*) ;; *) continue ;; esac
+        case " $rest " in *" --exact "*) ;; *) continue ;; esac
+        test=${rest#*--exact }
+        bin=${exe##*/}
+        [[ $bin =~ ^(.*)-[0-9a-f]{16}$ ]] && bin=${BASH_REMATCH[1]}
+        echo "collab-check: running $bin ${test%% *}"
+    done
+}
+
+# stage NAME LIMIT COMMAND...: on the limit, note the running tests and mark
+# the log, then stop the command's process group (TERM, then KILL after
+# 10 s). What the stop makes nextest write goes after the mark.
 stage() {
     name=$1 limit=$2
     shift 2
@@ -37,9 +51,11 @@ stage() {
     "$@" >>"$log" 2>&1 </dev/null &
     pid=$!
     set +m
+    echo "$pid" >"$dir/stage.pgid"
     while alive "$pid" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 1; done
     if alive "$pid"; then
         hit=1
+        running_tests >>"$log"
         echo 'collab-check: deadline' >>"$log"
         kill -TERM -- "-$pid" 2>/dev/null
         n=0
@@ -48,6 +64,7 @@ stage() {
     fi
     wait "$pid"
     rc=$?
+    rm -f "$dir/stage.pgid"
     echo "<<< $name exit $rc $((SECONDS - start))s"
     echo "$name $rc $((SECONDS - start)) $hit" >>"$dir/logs/stages"
 }

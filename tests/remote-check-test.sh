@@ -22,6 +22,12 @@ cat >"$tmp/bin/pgrep" <<'EOF'
 test -n "${FAKE_BUSY:-}" && echo 4242
 test -n "${FAKE_BUSY:-}"
 EOF
+# FAKE_KEEP makes the remote directory impossible to remove.
+cat >"$tmp/bin/rm" <<'EOF'
+#!/bin/sh
+case "$*" in *collab-check*) test -n "${FAKE_KEEP:-}" && exit 1 ;; esac
+exec /bin/rm "$@"
+EOF
 chmod +x "$tmp/bin/"*
 
 cd "$tmp/repo"
@@ -71,9 +77,11 @@ fail() {
     exit 1
 }
 summary() { grep -A20 "^$(git rev-parse --short=8 HEAD) · " "$tmp/stdout"; }
+log_dir() { summary | sed -n 's/^log: //p'; }
 remote_gone() {
     test ! -e "$TMPDIR/collab-check" || fail 'the remote directory is left'
-    ! ps -axo command= | grep -F "$TMPDIR/collab-check" | grep -v grep || fail 'a process is left'
+    ps -axo command= | awk -v d="$TMPDIR/collab-check/" 'index($1, d) == 1 { found = 1 } END { exit found }' ||
+        fail 'a process is left'
 }
 
 run pass
@@ -88,23 +96,81 @@ summary | grep -q '^  timed out: fx hangs$' || fail 'the hung test'
 summary | grep -q '^test: failed in' || fail 'the test stage'
 remote_gone
 
+# A reader that names the remote directory and a program in a neighbour
+# directory are not the run's: cleanup leaves them running.
+mkdir "$TMPDIR/collab-check-old"
+cp "$(command -v sleep)" "$TMPDIR/collab-check-old/sleep"
+"$TMPDIR/collab-check-old/sleep" 300 &
+neighbour=$!
+tail -f /dev/null "$TMPDIR/collab-check/logs/test.log" >/dev/null 2>&1 &
+reader=$!
 run hang --limit 25
 test $status = 2 || fail 'a hang alone'
 summary | head -1 | grep -q ' · test · timed out · .* · removed$' || fail 'the timed-out summary'
 summary | grep -q '^  timed out: fx hangs$' || fail 'the hung test alone'
 ! summary | grep -q 'failed' || fail 'the stop counted as a failure'
+grep -qx 'collab-check: running fx hangs' "$(log_dir)/logs/test.log" || fail 'the running test was not noted'
+kill -0 "$neighbour" "$reader" || fail 'cleanup stopped a process that is not the run'"'"'s'
+kill "$neighbour" "$reader"
+wait "$neighbour" "$reader" || true
+rm -r "$TMPDIR/collab-check-old"
 remote_gone
 
+first_log=$(log_dir)
 mkdir "$TMPDIR/collab-check"
 run pass
 test $status = 2 || fail 'a held machine'
 summary | grep -q "^busy: $TMPDIR/collab-check exists" || fail 'the held reason'
 test -d "$TMPDIR/collab-check" || fail 'the other check lost its directory'
+test -s "$first_log/summary" || fail 'the second run deleted the logs of the first'
 rmdir "$TMPDIR/collab-check"
+
+# A remote directory that cannot be removed: the check does not pass.
+FAKE_KEEP=1 run pass
+test $status = 2 || fail 'a cleanup that failed'
+summary | head -1 | grep -q " · cleanup · incomplete · .* · left: directory $TMPDIR/collab-check$" ||
+    fail 'the cleanup summary'
+rm -r "$TMPDIR/collab-check"
 
 FAKE_BUSY=1 run pass
 test $status = 2 || fail 'a machine that builds'
 summary | grep -q '^busy: cargo runs there (pid 4242)$' || fail 'the busy reason'
 summary | head -1 | grep -q ' · start · incomplete · .* · none$' || fail 'the busy summary'
 remote_gone
+
+# Logs as the Windows runner writes them: taskkill gives nextest no time,
+# and its FAIL lines for the stopped tests come after the mark.
+canned() {
+    rm -rf "$tmp/canned"
+    mkdir -p "$tmp/canned/logs"
+    printf 'fmt 0 1 0\nclippy 0 9 0\ntest 124 60 1\n' >"$tmp/canned/logs/stages"
+    cat >"$tmp/canned/logs/test.log"
+    status=0
+    "$checker" --summarize "$tmp/canned" >"$tmp/stdout" 2>&1 || status=$?
+}
+canned <<'EOF'
+    Starting 5 tests across 2 binaries
+        PASS [   0.010s] (1/5) collab a::passes
+        FAIL [   0.020s] (2/5) collab a::fails
+        SLOW [> 30.000s] (───) collab a::slow
+collab-check: running collab a::slow
+collab-check: running collab-cli b::fresh
+collab-check: deadline
+        FAIL [  40.000s] (3/5) collab a::slow
+EOF
+test $status = 1 || fail 'a failure before the limit and a stop after it'
+grep -qx '  failed: collab a::fails' "$tmp/stdout" || fail 'the failure before the limit'
+grep -qx '  timed out: collab a::slow' "$tmp/stdout" || fail 'the FAIL the stop made'
+grep -qx '  timed out: collab-cli b::fresh' "$tmp/stdout" || fail 'the test with no line yet'
+grep -qx '  no result: 1 more tests' "$tmp/stdout" || fail 'the tests that did not start'
+canned <<'EOF'
+    Starting 2 tests across 1 binary
+        PASS [   0.010s] (1/2) collab a::passes
+collab-check: running collab a::slow
+collab-check: deadline
+        FAIL [  40.000s] (2/2) collab a::slow
+EOF
+test $status = 2 || fail 'only a stop after the limit'
+grep -qx '  timed out: collab a::slow' "$tmp/stdout" || fail 'the stopped test'
+! grep -q 'failed: ' "$tmp/stdout" || fail 'the stop counted as a failure'
 echo 'remote-check: all cases pass'

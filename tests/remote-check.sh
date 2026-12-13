@@ -3,14 +3,17 @@
 # nextest in one temporary directory there, each stage with a time limit.
 #
 #   tests/remote-check.sh mac|win SHA [--limit SECONDS]
+#   tests/remote-check.sh --summarize DIR
 #
 # --limit bounds clippy and nextest each (default 1500 s); fmt has 120 s.
 # The first output line of the summary is "SHA · machine · stage · result ·
-# duration · cleanup". The exit status is 0 when every stage passed, 1 when a
-# stage failed, 2 when the check did not complete (a time limit, a busy
-# machine, a copy error). A test still running at the nextest limit is
-# "timed out", not "failed". The logs stay in $COLLAB_SCRATCH (else $TMPDIR)
-# under remote-check-MACHINE-SHA.
+# duration · cleanup". The exit status is 0 when every stage passed and the
+# remote directory is removed, 1 when a stage failed, 2 when the check did
+# not complete (a time limit, a busy machine, a copy or cleanup error). A
+# test still running at the nextest limit is "timed out", not "failed". Each
+# run keeps its logs in a new directory remote-check-MACHINE-SHA.XXXXXX under
+# $COLLAB_SCRATCH (else $TMPDIR). --summarize reads the logs a run brought
+# back to DIR and prints its stage results again.
 #
 # Limits: dependencies go vendored from the local cargo cache; no network,
 # install, sudo or settings change on the remote machine; debug builds only.
@@ -18,10 +21,106 @@
 # run on the same machine stops at once with the reason.
 set -euo pipefail
 
+# test_names LOG DEADLINE: "failed NAME" and "timed out NAME" lines from the
+# nextest log, then "no result N" for tests the limit stopped unnamed. At the
+# limit the runner writes "collab-check: running BINARY TEST" for each test
+# that runs, then the deadline mark: what the stop makes nextest write comes
+# after the mark, and those tests timed out. A test is known by its last
+# word, as the runner and nextest name its binary differently.
+test_names() {
+    awk -v deadline="$2" '
+        function key(name) { return name ~ / / ? substr(name, match(name, /[^ ]*$/)) : name }
+        /^ *Summary \[/ { exit }
+        /^collab-check: deadline$/ { late = 1; next }
+        /^collab-check: running / {
+            name = substr($0, 23)
+            if (!(key(name) in ended)) running[key(name)] = name
+            next
+        }
+        /^ *Starting [0-9]+ tests? / { total += $2; next }
+        match($0, /^ *[A-Z][A-Z0-9 -]* \[[^]]*\] /) {
+            status = substr($0, 1, RLENGTH)
+            name = substr($0, RLENGTH + 1)
+            sub(/^ */, "", status)
+            sub(/ \[.*$/, "", status)
+            sub(/^\([^)]*\) /, "", name)
+            k = key(name)
+            if (status == "SLOW" || status == "TERMINATING" || status ~ /^TRY /) {
+                if (!(k in ended)) running[k] = name
+                next
+            }
+            if (k in ended) next
+            ended[k] = 1
+            count++
+            delete running[k]
+            if (late || status == "TIMEOUT") print "timed out " name
+            else if (status == "FAIL" || status == "ABORT" || status == "LEAK-FAIL" || status ~ /^SIG/) print "failed " name
+        }
+        END {
+            if (deadline != 1) exit
+            for (k in running) { print "timed out " running[k]; count++ }
+            if (total > count) print "no result " total - count
+        }' "$1" | sort
+}
+
+# stage_results DIR: write DIR/details from DIR/logs and set $first (the
+# stage that names the summary) and $worst (the result of the whole run).
+stage_results() {
+    local d=$1 name line rc secs hit result
+    first=''
+    worst=passed
+    : >"$d/details"
+    for name in fmt clippy test; do
+        line=$(grep "^$name " "$d/logs/stages" 2>/dev/null || true)
+        if [ -z "$line" ]; then
+            echo "$name: no result, see $d/run.log" >>"$d/details"
+            result=incomplete
+        else
+            read -r _ rc secs hit <<<"$line"
+            if [ "$name" = test ] && [ "$rc" != 0 ]; then
+                test_names "$d/logs/test.log" "$hit" >"$d/tests"
+                if grep -q '^failed ' "$d/tests"; then result=failed
+                elif [ "$hit" = 1 ] || grep -q '^timed out ' "$d/tests"; then result='timed out'
+                else result=failed
+                fi
+            elif [ "$hit" = 1 ]; then result='timed out'
+            elif [ "$rc" = 0 ]; then result=passed
+            else result=failed
+            fi
+            echo "$name: $result in ${secs}s" >>"$d/details"
+            if [ "$name" = test ] && [ -s "$d/tests" ]; then
+                sed -e 's/^no result \(.*\)/  no result: \1 more tests/' -e 's/^timed out /  timed out: /' \
+                    -e 's/^failed /  failed: /' "$d/tests" >>"$d/details"
+            elif [ "$result" = failed ]; then
+                grep -m 10 -E '^(error|Diff in|warning)' "$d/logs/$name.log" | sed 's/^/  /' >>"$d/details" || true
+            fi
+        fi
+        if [ "$result" = failed ] && [ "$worst" != failed ]; then
+            worst=failed
+            first=$name
+        elif [ "$result" != passed ] && [ "$worst" = passed ]; then
+            worst=$result
+            first=$name
+        fi
+    done
+}
+
+# exit_status RESULT: 0 passed, 1 failed, 2 not completed.
+exit_status() {
+    case $1 in passed) echo 0 ;; failed) echo 1 ;; *) echo 2 ;; esac
+}
+
 usage() {
     echo 'usage: tests/remote-check.sh mac|win SHA [--limit SECONDS]' >&2
+    echo '       tests/remote-check.sh --summarize DIR' >&2
     exit 2
 }
+if [ "${1:-}" = --summarize ]; then
+    [ $# -eq 2 ] && [ -d "$2" ] || usage
+    stage_results "$2"
+    cat "$2/details"
+    exit "$(exit_status "$worst")"
+fi
 [ $# -eq 2 ] || [ $# -eq 4 ] || usage
 host=$1
 case $host in mac | win) ;; *) usage ;; esac
@@ -33,16 +132,15 @@ fi
 here=$(cd "$(dirname "$0")" && pwd)
 sha=$(git rev-parse --verify "$2^{commit}")
 short=${sha:0:8}
-out=${COLLAB_SCRATCH:-${TMPDIR:-/tmp}}/remote-check-$host-$short
-rm -rf -- "$out"
-mkdir -p "$out"
+base=${COLLAB_SCRATCH:-${TMPDIR:-/tmp}}
+mkdir -p "$base"
+out=$(mktemp -d "$base/remote-check-$host-$short.XXXXXX")
 stage_dir=$(mktemp -d)
 remote=''
 cleaned='none'
 ssh_opts=(-T -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 
-# on_host SCRIPT: run SCRIPT on the machine. A Unix script goes on stdin, so
-# no remote command line names the directory (cleanup looks for it there).
+# on_host SCRIPT: run SCRIPT on the machine.
 on_host() {
     if [ "$host" = win ]; then
         ssh "${ssh_opts[@]}" win "powershell.exe -NoProfile -NonInteractive -EncodedCommand $(
@@ -52,35 +150,43 @@ on_host() {
     fi
 }
 
-# Stop what still runs from the remote directory (by exact pid), remove it,
-# then check that neither the directory nor such a process is left.
+# Stop what this run still has running (the runner, the stage's process tree
+# and any program started from the remote directory, each by its pid),
+# remove the directory, then check that none of it is left.
 remove_remote() {
     [ -n "$remote" ] || return 0
     local r
     if [ "$host" = win ]; then
         r=$(on_host "\$ErrorActionPreference = 'Stop'
 \$dir = '$remote'
-\$pidFile = Join-Path \$dir 'runner.pid'
-\$ids = @()
-if (Test-Path -LiteralPath \$pidFile) { \$ids += [int](Get-Content -LiteralPath \$pidFile) }
-\$mine = { param(\$p) (\$p.CommandLine -and \$p.CommandLine.Contains(\$dir)) -or (\$p.ExecutablePath -and \$p.ExecutablePath.StartsWith(\$dir)) }
-\$ids += Get-CimInstance Win32_Process | Where-Object { & \$mine \$_ } | ForEach-Object { \$_.ProcessId }
-foreach (\$id in \$ids) { Stop-Process -Id \$id -Force -ErrorAction SilentlyContinue }
+\$owned = { @(Get-CimInstance Win32_Process | Where-Object { \$_.ExecutablePath -and \$_.ExecutablePath.StartsWith(\$dir + '\') }) }
+function Read-Pid(\$name, \$program) {
+    \$file = Join-Path \$dir \$name
+    if (-not (Test-Path -LiteralPath \$file)) { return }
+    \$p = Get-Process -Id ([int](Get-Content -LiteralPath \$file)) -ErrorAction SilentlyContinue
+    if (\$p -and \$p.ProcessName -eq \$program) { \$p.Id }
+}
+\$runner = Read-Pid 'runner.pid' 'powershell'
+if (\$runner) { Stop-Process -Id \$runner -Force -ErrorAction SilentlyContinue }
+\$stage = Read-Pid 'stage.pid' 'cargo'
+if (\$stage) { & \"\$env:SystemRoot\System32\taskkill.exe\" /PID \$stage /T /F *> \$null }
+& \$owned | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
 Remove-Item -LiteralPath \$dir -Recurse -Force -ErrorAction SilentlyContinue
-\$left = @(Get-CimInstance Win32_Process | Where-Object { & \$mine \$_ })
+\$left = (& \$owned).Count
 if (Test-Path -LiteralPath \$dir) { 'left: directory ' + \$dir }
-elseif (\$left.Count) { 'left: ' + \$left.Count + ' processes' }
+elseif (\$left) { 'left: ' + \$left + ' processes' }
 else { 'removed' }" | tr -d '\r') || r='left: unknown, ssh failed'
     else
         r=$(on_host "dir=$(printf '%q' "$remote")
-mine() { ps -axo pid=,command= | while read -r p c; do
-    [ \"\$p\" != \$\$ ] && case \$c in *\"\$dir\"*) echo \"\$p\" ;; esac; done; }
-ids=\$(cat \"\$dir/runner.pid\" 2>/dev/null; mine)
+owned() { ps -axo pid=,command= | while read -r p exe _; do case \$exe in \"\$dir/\"*) echo \"\$p\" ;; esac; done; }
+runner=\$(cat \"\$dir/runner.pid\" 2>/dev/null) && case \$(ps -o comm= -p \"\$runner\") in *bash) kill -KILL \"\$runner\" ;; esac
+group=\$(cat \"\$dir/stage.pgid\" 2>/dev/null) && kill -KILL -- \"-\$group\" 2>/dev/null
+ids=\$(owned)
 [ -z \"\$ids\" ] || kill -KILL \$ids 2>/dev/null
 sleep 1
 rm -rf -- \"\$dir\"
-left=\$(mine | wc -l | tr -d ' ')
+left=\$( (owned; [ -n \"\$group\" ] && ps -axo pgid= | awk -v g=\"\$group\" '\$1 == g') | wc -l | tr -d ' ')
 if [ -e \"\$dir\" ]; then echo \"left: directory \$dir\"
 elif [ \"\$left\" != 0 ]; then echo \"left: \$left processes\"
 else echo removed; fi") || r='left: unknown, ssh failed'
@@ -98,19 +204,23 @@ finish_early() {
 trap finish_early EXIT
 trap 'exit 130' INT TERM
 
-# report STAGE RESULT: write the summary and leave with its exit status.
+# report STAGE RESULT: write the summary and leave with its exit status. A
+# check whose remote directory was not removed does not pass.
 report() {
-    local status=2
-    case $2 in passed) status=0 ;; failed) status=1 ;; esac
+    local stage=$1 result=$2
     remove_remote
+    if [ "$result" = passed ] && [ "$cleaned" != removed ]; then
+        stage=cleanup
+        result=incomplete
+    fi
     {
-        echo "$short · $host · $1 · $2 · ${SECONDS}s · $cleaned"
+        echo "$short · $host · $stage · $result · ${SECONDS}s · $cleaned"
         cat "$out/details" 2>/dev/null || true
         echo "log: $out"
     } | tee "$out/summary"
     rm -rf -- "$stage_dir"
     trap - EXIT
-    exit "$status"
+    exit "$(exit_status "$result")"
 }
 
 # Bundle the commit with vendored dependencies.
@@ -167,73 +277,5 @@ $(cat "$stage_dir/run.sh")" | tee "$out/run.log" || true
 fi
 ssh "${ssh_opts[@]}" "$host" "tar -cf - -C \"$remote\" logs" | tar -xf - -C "$out" 2>/dev/null || true
 
-# test_names LOG DEADLINE: "failed NAME" and "timed out NAME" lines from the
-# nextest log, then "no result N" for tests the limit stopped unnamed. Lines
-# after the deadline mark come from the stop itself: those tests timed out.
-test_names() {
-    awk -v deadline="$2" '
-        /^ *Summary \[/ { exit }
-        /^collab-check: deadline$/ { late = 1; next }
-        /^ *Starting [0-9]+ tests? / { total += $2; next }
-        match($0, /^ *[A-Z][A-Z0-9 -]* \[[^]]*\] /) {
-            status = substr($0, 1, RLENGTH)
-            name = substr($0, RLENGTH + 1)
-            sub(/^ */, "", status)
-            sub(/ \[.*$/, "", status)
-            sub(/^\([^)]*\) /, "", name)
-            if (status == "SLOW" || status == "TERMINATING" || status ~ /^TRY /) {
-                if (!(name in ended)) running[name] = 1
-                next
-            }
-            if (name in ended) next
-            ended[name] = 1
-            count++
-            delete running[name]
-            if (late || status == "TIMEOUT") print "timed out " name
-            else if (status == "FAIL" || status == "ABORT" || status == "LEAK-FAIL" || status ~ /^SIG/) print "failed " name
-        }
-        END {
-            if (deadline != 1) exit
-            for (name in running) { print "timed out " name; count++ }
-            if (total > count) print "no result " total - count
-        }' "$1" | sort
-}
-
-# Read each stage's result; the first that did not pass names the summary.
-first=''
-worst=passed
-: >"$out/details"
-for name in fmt clippy test; do
-    line=$(grep "^$name " "$out/logs/stages" 2>/dev/null || true)
-    if [ -z "$line" ]; then
-        echo "$name: no result, see $out/run.log" >>"$out/details"
-        result=incomplete
-    else
-        read -r _ rc secs hit <<<"$line"
-        if [ "$name" = test ] && [ "$rc" != 0 ]; then
-            test_names "$out/logs/test.log" "$hit" >"$out/tests"
-            if grep -q '^failed ' "$out/tests"; then result=failed
-            elif [ "$hit" = 1 ] || grep -q '^timed out ' "$out/tests"; then result='timed out'
-            else result=failed
-            fi
-        elif [ "$hit" = 1 ]; then result='timed out'
-        elif [ "$rc" = 0 ]; then result=passed
-        else result=failed
-        fi
-        echo "$name: $result in ${secs}s" >>"$out/details"
-        if [ "$name" = test ] && [ -s "$out/tests" ]; then
-            sed -e 's/^no result \(.*\)/  no result: \1 more tests/' -e 's/^timed out /  timed out: /' \
-                -e 's/^failed /  failed: /' "$out/tests" >>"$out/details"
-        elif [ "$result" = failed ]; then
-            grep -m 10 -E '^(error|Diff in|warning)' "$out/logs/$name.log" | sed 's/^/  /' >>"$out/details" || true
-        fi
-    fi
-    if [ "$result" = failed ] && [ "$worst" != failed ]; then
-        worst=failed
-        first=$name
-    elif [ "$result" != passed ] && [ "$worst" = passed ]; then
-        worst=$result
-        first=$name
-    fi
-done
+stage_results "$out"
 report "${first:-test}" "$worst"

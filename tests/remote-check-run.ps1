@@ -39,27 +39,56 @@ $src = Join-Path $Dir 'src'
 Write-Output "Windows $env:PROCESSOR_ARCHITECTURE"
 & $cargo -V
 
-# On the limit, stop the whole process tree, then mark the log.
+# "collab-check: running BINARY TEST" for each test binary of this run that
+# runs now: nextest starts one process per test, with --exact and its name.
+function Get-RunningTests {
+    $target = Join-Path $Dir 'target\'
+    foreach ($p in Get-CimInstance Win32_Process) {
+        if ($p.ExecutablePath -and $p.ExecutablePath.StartsWith($target) -and $p.CommandLine -match '--exact\s+"?([^"\s]+)') {
+            $binary = [IO.Path]::GetFileNameWithoutExtension($p.ExecutablePath) -replace '-[0-9a-f]{16}$', ''
+            "collab-check: running $binary $($Matches[1])`n"
+        }
+    }
+}
+
+# On the limit, note the log length and the running tests, then stop the
+# whole process tree. What the stop makes nextest write goes after the mark.
 function Invoke-Stage([string] $Name, [int] $Limit, [string] $Arguments) {
     Write-Output ">>> $Name"
     $log = Join-Path $logs "$Name.log"
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $cargo -ArgumentList $Arguments -WorkingDirectory $src -NoNewWindow -PassThru `
         -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+    $stagePid = Join-Path $Dir 'stage.pid'
+    [IO.File]::WriteAllText($stagePid, "$($process.Id)")
     try {
         # Windows PowerShell needs an open handle to read the exit code after waiting.
         $null = $process.Handle
         $hit = -not $process.WaitForExit($Limit * 1000)
+        $cut = @(0, 0)
         if ($hit) {
+            $cut = @((Get-Item -LiteralPath "$log.out").Length, (Get-Item -LiteralPath "$log.err").Length)
+            $running = -join @(Get-RunningTests)
             $ErrorActionPreference = 'Continue'
             & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F *> $null
             $ErrorActionPreference = 'Stop'
             $null = $process.WaitForExit(10000)
         }
-        $text = [IO.File]::ReadAllText("$log.out") + [IO.File]::ReadAllText("$log.err")
-        if ($hit) { $text += "collab-check: deadline`n" }
+        $out = [IO.File]::ReadAllBytes("$log.out")
+        $err = [IO.File]::ReadAllBytes("$log.err")
+        $utf8 = [Text.Encoding]::UTF8
+        if ($hit) {
+            # Cut at the last whole line before the limit.
+            if ($cut[0]) { $cut[0] = [Array]::LastIndexOf($out, [byte]10, [int]$cut[0] - 1) + 1 }
+            if ($cut[1]) { $cut[1] = [Array]::LastIndexOf($err, [byte]10, [int]$cut[1] - 1) + 1 }
+            $text = $utf8.GetString($out, 0, $cut[0]) + $utf8.GetString($err, 0, $cut[1]) + $running +
+                "collab-check: deadline`n" + $utf8.GetString($out, $cut[0], $out.Length - $cut[0]) +
+                $utf8.GetString($err, $cut[1], $err.Length - $cut[1])
+        } else {
+            $text = $utf8.GetString($out) + $utf8.GetString($err)
+        }
         [IO.File]::WriteAllText($log, $text)
-        Remove-Item -LiteralPath "$log.out", "$log.err"
+        Remove-Item -LiteralPath "$log.out", "$log.err", $stagePid
         $code = if ($hit) { 124 } elseif ($null -eq $process.ExitCode) { 125 } else { $process.ExitCode }
         $seconds = [int]$clock.Elapsed.TotalSeconds
         Write-Output "<<< $Name exit $code ${seconds}s"
