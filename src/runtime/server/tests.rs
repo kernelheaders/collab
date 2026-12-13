@@ -621,6 +621,17 @@ fn a_stopped_merge_waits_on_no_git_after_it() {
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
 }
 
+/// A done notice's note, between collab's words before and after it.
+#[test]
+fn a_done_notice_s_note_is_read_back() {
+    let reviewed = "@ann finished task 12 at 1a2b3c4 (fix (b); @bob reviews it); @bob reviews it once its check passes (it was sent back at x)";
+    assert_eq!(done_note(reviewed, Some("bob")), Some("fix (b); @bob reviews it"));
+    assert_eq!(done_note("@ann finished task 12 as PR #4 (a fix); collab runs its check, and approves it once that passes", None), Some("a fix"));
+    assert_eq!(done_note("@ann finished task 12 (a fix)\n- accept: x (y)", None), Some("a fix"));
+    // none given
+    assert_eq!(done_note("@ann finished task 12; @bob reviews it (it was sent back at x)", Some("bob")), None);
+}
+
 /// range-diff names a commit new after a rebase but shows none of it: the
 /// hint adds `git show` for it, and nothing when no commit is new.
 #[test]

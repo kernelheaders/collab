@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::runtime::hub::{git_out_within, in_head};
+use crate::store::Part;
 
 /// Reopens the tasks `gone` held, wakes one member to take them, and
 /// gives its reviews to others: it left the group. `left` starts the
@@ -356,8 +357,9 @@ pub(super) fn parts_finished(hub: &Hub, root: &Path, part: i64) -> stoolap::Resu
         if !left.is_empty() || !matches!(status.as_str(), "open" | "claimed") {
             return Ok(None);
         }
+        // `parts` was empty: every part is off the board
         let mut parts = Vec::new();
-        s.settled_parts(task, &mut parts)?;
+        s.all_parts(task, &mut parts)?;
         let holder = match owner {
             Some(o) => o,
             None => s.author(task)?,
@@ -371,11 +373,8 @@ pub(super) fn parts_finished(hub: &Hub, root: &Path, part: i64) -> stoolap::Resu
         let _ = write!(text, "@{p} ");
     }
     let _ = write!(text, "task {task} ({title}) has all its parts finished:");
-    for (id, status, title) in &parts {
-        // approved, its merge still to come: what the person reads is not in
-        // main yet; a git that fails or is stopped says nothing
-        let unmerged = status == "done" && hub.done_at(*id).is_some_and(|c| in_head(root, &c, HINT_GIT_TIME, &|| hub.is_stopping()) == Some(false));
-        let _ = write!(text, "\n- {id} {status}{}: {title}", if unmerged { ", not merged yet" } else { "" });
+    for p in &parts {
+        let _ = write!(text, "\n- {} {}: {}", p.id, part_status(hub, root, p), p.title);
     }
     // the push is the person's: collab knows when one waits
     if let Some((up, n)) =
@@ -392,6 +391,99 @@ pub(super) fn parts_finished(hub: &Hub, root: &Path, part: i64) -> stoolap::Resu
     hub.notice_to("task", &text, wake, About { whom: wake.map(str::to_owned), ..About::of(SYSTEM, Some(task), Some("parts.done")) })?;
     Ok(())
 }
+
+/// A part's status in one term each: `done, no commit`; `done, not merged
+/// yet` when approved and its commit is not in main; `in review`.
+fn part_status<'a>(hub: &Hub, root: &Path, p: &'a Part) -> &'a str {
+    match p.status.as_str() {
+        "done" if p.no_commit => "done, no commit",
+        // a git that fails or is stopped says nothing
+        "done" if hub.done_at(p.id).is_some_and(|c| in_head(root, &c, HINT_GIT_TIME, &|| hub.is_stopping()) == Some(false)) => "done, not merged yet",
+        "review" => "in review",
+        s => s,
+    }
+}
+
+/// For the review of task `task`, each part: its status, its done or drop
+/// note, its approval's checked lines as they are, and the criteria no
+/// review covered. collab marks no criterion verified: a checked line need
+/// not match one. Nothing for a task with no parts.
+pub(super) fn parts_review(hub: &Hub, root: &Path, task: i64, out: &mut String) -> stoolap::Result<()> {
+    let mut parts = Vec::new();
+    hub.read(|s| s.all_parts(task, &mut parts))?;
+    if parts.is_empty() {
+        return Ok(());
+    }
+    out.push_str("\nParts (what their reviews say; the verdict on this task is yours):");
+    let start = out.len();
+    let mut block = String::new();
+    for (i, p) in parts.iter().enumerate() {
+        let (done, approval) = hub.read(|s| -> stoolap::Result<_> {
+            let approval = if p.status == "done" { s.approval(p.id)? } else { String::new() };
+            Ok((s.done_notice(p.id)?, approval))
+        })?;
+        block.clear();
+        let _ = write!(block, "\n- task {} {}: {}", p.id, part_status(hub, root, p), p.title);
+        let note = match p.status.as_str() {
+            "dropped" => Some(p.note.as_str()),
+            _ => done.as_ref().and_then(|(body, whom)| done_note(body, whom.as_deref())),
+        };
+        let mut lines = Vec::new();
+        if let Some(n) = note.filter(|n| !n.is_empty()) {
+            let cut = n.floor_char_boundary(NOTE_BYTES);
+            lines.push(format!("  note: {}{}", &n[..cut], if cut < n.len() { "…" } else { "" }));
+        }
+        let checked: Vec<&str> = approval.lines().filter_map(|l| l.strip_prefix("- checked: ")).collect();
+        // the rest, as `query` reads it
+        let more = if checked.is_empty() {
+            for c in p.accept.lines() {
+                lines.push(format!("  not reviewed: {c}"));
+            }
+            format!("SELECT accept FROM tasks WHERE id = {}", p.id)
+        } else {
+            for c in checked {
+                lines.push(format!("  checked: {c}"));
+            }
+            format!("SELECT body FROM messages WHERE task = {} AND step = 'review.approve' ORDER BY id DESC LIMIT 1", p.id)
+        };
+        // cut at a line: a line cut half way can say what it did not
+        for l in &lines {
+            if block.len() + 1 + l.len() > PART_BYTES {
+                let _ = write!(block, "\n  … the rest: query {more}");
+                break;
+            }
+            block.push('\n');
+            block.push_str(l);
+        }
+        if out.len() - start + block.len() > PARTS_BYTES {
+            let _ = write!(out, "\n- {} more parts: query SELECT id, status, note FROM tasks WHERE parent = {task} AND id >= {}", parts.len() - i, p.id);
+            break;
+        }
+        out.push_str(&block);
+    }
+    Ok(())
+}
+
+/// The note of a done notice, "@ann finished task 12 at 1a2b3c4 (note);
+/// @bob reviews it…", when it has one; `whom` is the reviewer it woke.
+pub(super) fn done_note<'a>(body: &'a str, whom: Option<&str>) -> Option<&'a str> {
+    let line = body.lines().next()?;
+    // what comes before the note has no " (": no title, a commit, a PR number
+    let (_, rest) = line.split_once(" (")?;
+    let end = match whom {
+        // the last: the note may say it too
+        Some(r) => rest.rfind(&format!("); @{r} reviews it"))?,
+        // after it, only collab's words with no ")"
+        None => rest.rfind(')')?,
+    };
+    Some(&rest[..end])
+}
+
+/// The most of a part's done or drop note the review of its task shows.
+const NOTE_BYTES: usize = 300;
+/// The most of one part, and of all the parts, the review of a task shows.
+const PART_BYTES: usize = 1024;
+const PARTS_BYTES: usize = 6 * 1024;
 
 /// A plan from plan mode. A member reviews it first, with preference for
 /// an advisor. The author stays in plan mode until the user approves it.

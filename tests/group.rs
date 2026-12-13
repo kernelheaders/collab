@@ -2852,6 +2852,88 @@ fn a_finished_task_s_report_names_the_parts_not_merged_yet() {
     assert!(t.contains("finished:⏎- 2 done: ci⏎- 3 done, not merged yet: release⏎"), "{t}");
 }
 
+/// The review of a task with parts says, part by part, what their reviews
+/// said and what no review covered; the verdict stays its reviewer's.
+#[test]
+fn a_task_s_review_shows_what_its_parts_reviews_said() {
+    let g = group();
+    let mut a = Client::join(&g, "alice");
+    let mut b = Client::join(&g, "bob");
+    let mut c = Client::join(&g, "carol");
+    // carol holds a task, so bob, with nothing in hand, reviews
+    c.call("task", json!({"title": "other"}));
+    c.call("claim", json!({"id": 1}));
+    a.call("read", json!({}));
+    a.call("task", json!({"title": "windows"}));
+    a.call("task", json!({"title": "ci", "parent": 2, "accept": ["builds on windows"]}));
+    a.call("task", json!({"title": "measure", "parent": 2, "accept": ["a metric"]}));
+    a.call("task", json!({"title": "installer", "parent": 2, "accept": ["an msi", "$ cargo test -q msi"]}));
+    for id in 2..=4 {
+        a.call("claim", json!({"id": id}));
+    }
+    a.call("done", json!({"id": 3, "note": "ci.yml (only x64)"}));
+    // a task with no parts: its done notice is as before
+    let (t, _) = b.call("query", json!({"sql": "SELECT body FROM messages WHERE kind = 'done' AND task = 3"}));
+    assert!(
+        t.ends_with("@alice finished task 3 (ci.yml (only x64)); @bob reviews it: look at the change, then call review with task 3 to approve it or send it back⏎- accept: builds on windows"),
+        "{t}"
+    );
+    b.call("read", json!({}));
+    let checked = json!(["ran the windows job: passes", "read ci.yml"]);
+    assert!(!b.call("review", json!({"id": 3, "approve": true, "note": "ok", "checked": checked})).1);
+    a.call("read", json!({}));
+    a.call("done", json!({"id": 4, "note": "1.2 ms", "no_commit": true}));
+    b.call("read", json!({}));
+    assert!(!b.call("review", json!({"id": 4, "approve": true, "note": "ok", "checked": ["the metric is on the task"]})).1);
+    a.call("read", json!({}));
+    a.call("drop", json!({"id": 5, "note": "not needed: the zip is enough"}));
+    a.call("read", json!({}));
+    assert!(a.call("done", json!({"id": 2, "note": "all parts"})).0.contains("@bob reviews it"));
+    let (t, _) = b.call("read", json!({}));
+    assert!(
+        t.contains(
+            "Parts (what their reviews say; the verdict on this task is yours):\n\
+             - task 3 done: ci\n  note: ci.yml (only x64)\n  checked: ran the windows job: passes\n  checked: read ci.yml\n\
+             - task 4 done, no commit: measure\n  note: 1.2 ms\n  checked: the metric is on the task\n\
+             - task 5 dropped: installer\n  note: not needed: the zip is enough\n  not reviewed: an msi\n  not reviewed: $ cargo test -q msi\n"
+        ),
+        "{t}"
+    );
+    // collab decides nothing from the parts: the task waits on bob
+    let (t, _) = b.call("query", json!({"sql": "SELECT status, reviewer FROM tasks WHERE id = 2"}));
+    assert!(t.contains("review | bob"), "{t}");
+}
+
+/// A part past its share is cut at a line, and parts past the whole share
+/// are one line; the query each names reads the rest as it is.
+#[test]
+fn a_task_s_review_cuts_its_parts_at_a_line() {
+    let g = group();
+    let mut a = Client::join(&g, "alice");
+    let mut b = Client::join(&g, "bob");
+    a.call("task", json!({"title": "big"}));
+    let long: Vec<String> = (0..30).map(|i| format!("criterion {i} {}", "x".repeat(40))).collect();
+    for i in 0..12 {
+        a.call("task", json!({"title": format!("part {i}"), "parent": 1, "accept": long}));
+        a.call("drop", json!({"id": i + 2, "note": "later"}));
+    }
+    a.call("read", json!({}));
+    a.call("claim", json!({"id": 1}));
+    assert!(a.call("done", json!({"id": 1, "note": "x"})).0.contains("@bob reviews it"));
+    let (t, _) = b.call("read", json!({}));
+    let block = &t[t.find("Parts (").unwrap()..];
+    // no criterion cut half way
+    assert!(block.lines().filter(|l| l.starts_with("  not reviewed: ")).all(|l| l.ends_with(&"x".repeat(40))), "{block}");
+    let rest = "  … the rest: query SELECT accept FROM tasks WHERE id = 2\n";
+    assert!(block.contains(rest), "{block}");
+    let more = block.lines().find(|l| l.contains(" more parts: query ")).unwrap_or_else(|| panic!("{block}"));
+    assert!(block.len() < 7 * 1024, "{}", block.len());
+    for (sql, want) in [(rest.split_once("query ").unwrap().1.trim(), "criterion 29"), (more.split_once("query ").unwrap().1, "13 | dropped | later")] {
+        let (t, err) = b.call("query", json!({"sql": sql}));
+        assert!(!err && t.contains(want), "{sql}: {t}");
+    }
+}
+
 #[test]
 fn a_poll_is_voted_blind_and_closes_with_every_reason() {
     let g = group();

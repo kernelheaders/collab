@@ -157,6 +157,18 @@ pub struct Held {
     pub no_commit: bool,
 }
 
+/// A task's part, as the review of the task reads it.
+pub struct Part {
+    pub id: i64,
+    pub status: String,
+    pub title: String,
+    /// its review's or its drop's note; empty without one
+    pub note: String,
+    /// its acceptance criteria, one per line
+    pub accept: String,
+    pub no_commit: bool,
+}
+
 /// A task's measurements by one name (poll 11).
 #[derive(Clone)]
 pub struct Measured {
@@ -273,6 +285,9 @@ pub struct Session {
     done: Statement,
     parts: Statement,
     settled_parts: Statement,
+    all_parts: Statement,
+    approval: Statement,
+    done_notice: Statement,
     finished: Statement,
     due_tasks: Statement,
     open_due: Statement,
@@ -546,6 +561,12 @@ impl Session {
                 "SELECT id, status, title FROM tasks WHERE parent = $1 AND status <> 'open' AND status <> 'claimed' AND status <> 'review' \
                  AND status <> 'scheduled' ORDER BY id",
             )?,
+            all_parts: db.prepare("SELECT id, status, title, note, accept, no_commit FROM tasks WHERE parent = $1 ORDER BY id")?,
+            // a task's approvals and done notices, the newest taken by the
+            // caller: with ORDER BY id DESC LIMIT 1 the planner walks all
+            // messages from the newest rather than the task's few by index
+            approval: db.prepare("SELECT id, body FROM messages WHERE task = $1 AND step = 'review.approve'")?,
+            done_notice: db.prepare("SELECT id, body, whom FROM messages WHERE task = $1 AND kind = 'done'")?,
             finished: db.prepare("SELECT id, title, owner FROM tasks WHERE status = 'done' AND parent IS NULL ORDER BY id DESC LIMIT $1")?,
             // a scheduled task waits off the board until `due`, then is
             // open, or claimed by the owner it was given

@@ -731,6 +731,7 @@ impl Conn {
                                 for c in accept.lines() {
                                     let _ = write!(b.scratch, "\n- accept: {c}");
                                 }
+                                parts_review(&self.hub, &self.root, a.id, &mut b.scratch).map_err(db)?;
                             }
                             if carry {
                                 b.scratch.push_str("; its rebase changed none of its own lines since its approval: collab runs its check, and the approval carries over once that passes");

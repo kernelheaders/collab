@@ -744,3 +744,24 @@ fn antigravity_turn_tokens_migrate_from_old_schema_and_commit_atomically() {
     init_schema(&disk).unwrap();
     assert_eq!(disk.query_one::<i64, _>("SELECT COUNT(*) FROM turns", ()).unwrap(), 1);
 }
+
+/// A task's parts and the notices about one task are read by index, on
+/// disk: the review of a task reads them per part, not the whole table.
+#[test]
+fn task_part_plans_keep_their_indexes_on_disk() {
+    use super::openai_plans::check;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&format!("file://{}", dir.path().join("db").display())).unwrap();
+    init_schema(&db).unwrap();
+    let s = Session::new(db.clone()).unwrap();
+    for i in 1..=20 {
+        s.add_task(i, "t", "ann", (i > 1).then_some(1), None).unwrap();
+        s.post(i, "ann", "done", "x", &About { task: Some(i), ..About::default() }).unwrap();
+    }
+    check(&db, "parts", s.parts.sql(), (1_i64,), "Index tasks_parent", false);
+    check(&db, "settled_parts", s.settled_parts.sql(), (1_i64,), "Index tasks_parent", false);
+    check(&db, "all_parts", s.all_parts.sql(), (1_i64,), "Index tasks_parent", false);
+    check(&db, "approval", s.approval.sql(), (2_i64,), "Index messages_task", false);
+    check(&db, "done_notice", s.done_notice.sql(), (2_i64,), "Index messages_task", false);
+    check(&db, "review_back", "SELECT id FROM messages WHERE task = $1 AND step = 'review.back' LIMIT 1", (2_i64,), "Index messages_task", false);
+}

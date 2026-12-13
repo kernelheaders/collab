@@ -366,6 +366,49 @@ impl Session {
         rows.error().map_or(Ok(()), Err)
     }
 
+    /// Task `id`'s subtasks, appended to `out` in id order.
+    pub fn all_parts(&self, id: i64, out: &mut Vec<Part>) -> Result<()> {
+        let mut rows = self.all_parts.query((id,))?;
+        while rows.advance() {
+            let r = rows.current_row();
+            out.push(Part {
+                id: int(r, 0),
+                status: text(r, 1).to_owned(),
+                title: text(r, 2).to_owned(),
+                note: text(r, 3).to_owned(),
+                accept: text(r, 4).to_owned(),
+                no_commit: r.get(5).and_then(Value::as_boolean).unwrap_or(false),
+            });
+        }
+        rows.error().map_or(Ok(()), Err)
+    }
+
+    /// The body of task `id`'s newest approval; empty without one.
+    pub fn approval(&self, id: i64) -> Result<String> {
+        let mut rows = self.approval.query((id,))?;
+        let mut newest = (0, String::new());
+        while rows.advance() {
+            let r = rows.current_row();
+            if int(r, 0) > newest.0 {
+                newest = (int(r, 0), text(r, 1).to_owned());
+            }
+        }
+        rows.error().map_or(Ok(newest.1), Err)
+    }
+
+    /// The body of task `id`'s newest done notice and whom it woke.
+    pub fn done_notice(&self, id: i64) -> Result<Option<(String, Option<String>)>> {
+        let mut rows = self.done_notice.query((id,))?;
+        let mut newest = (0, None);
+        while rows.advance() {
+            let r = rows.current_row();
+            if int(r, 0) > newest.0 {
+                newest = (int(r, 0), Some((text(r, 1).to_owned(), r.get(2).and_then(Value::as_str).map(str::to_owned))));
+            }
+        }
+        rows.error().map_or(Ok(newest.1), Err)
+    }
+
     /// The last `n` tasks done that are no task's part, newest first,
     /// appended to `out`: id, title, owner.
     pub fn finished(&self, n: usize, out: &mut Vec<(i64, String, Option<String>)>) -> Result<()> {
