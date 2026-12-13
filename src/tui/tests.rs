@@ -1,6 +1,16 @@
 use super::startup::StatusMsg;
 use super::*;
 use agents::TurnRetry::{Never, PlanLimit, ProviderText};
+#[test]
+fn members_effort_label_preserves_explicit_levels_and_names_the_default() {
+    for claude in ["default · Claude Code's own", "default, Claude Code's own"] {
+        assert_eq!(members_effort_label(harness::Kind::Claude, "default", claude), claude);
+        assert_eq!(members_effort_label(harness::Kind::OpenAi, "default", claude), "default · OpenAI model default");
+        for kind in [harness::Kind::Claude, harness::Kind::OpenAi] {
+            assert_eq!(members_effort_label(kind, "high", claude), "high");
+        }
+    }
+}
 
 pub(super) fn app() -> App {
     App::offline(&["alice"])

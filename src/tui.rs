@@ -1048,18 +1048,6 @@ fn members_effort_label<'a>(kind: harness::Kind, effort: &'a str, claude_default
     if effort != "default" { effort } else { kind.features().default_effort.unwrap_or(claude_default) }
 }
 
-#[cfg(test)]
-#[test]
-fn members_effort_label_preserves_explicit_levels_and_names_the_default() {
-    for claude in ["default · Claude Code's own", "default, Claude Code's own"] {
-        assert_eq!(members_effort_label(harness::Kind::Claude, "default", claude), claude);
-        assert_eq!(members_effort_label(harness::Kind::OpenAi, "default", claude), "default · OpenAI model default");
-        for kind in [harness::Kind::Claude, harness::Kind::OpenAi] {
-            assert_eq!(members_effort_label(kind, "high", claude), "high");
-        }
-    }
-}
-
 /// The roles a member can be given in the Members window, none first.
 const ROLES: [Option<Role>; 4] = [None, Some(Role::Writer), Some(Role::Reviewer), Some(Role::Advisor)];
 
