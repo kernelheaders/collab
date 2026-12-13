@@ -1108,9 +1108,11 @@ impl App {
         }
         let advisors: Vec<&str> = self.agents.iter().filter(|a| self.plans(a)).map(|a| a.name.as_str()).collect();
         let a = &self.agents[i];
+        // one it read in its turn leaves the queue unsent (`Agent::flush`)
+        let seen = self.hub.seen(&a.name);
         let (mut kept, mut text) = (Vec::new(), String::new());
         for (id, author) in &a.designs {
-            if a.queue.iter().any(|(about, _)| about == id) {
+            if *id > seen && a.queue.iter().any(|(about, _)| about == id) {
                 kept.push((*id, author.clone()));
             } else if !self.hub.answered(*id, author, &advisors) {
                 use std::fmt::Write as _;

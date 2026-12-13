@@ -7527,6 +7527,33 @@ fn a_design_the_advisor_leaves_unanswered_is_told_to_it_once() {
 }
 
 #[test]
+fn a_design_the_advisor_read_in_its_turn_is_told_at_its_end_and_an_unread_one_waits() {
+    let mut app = App::offline(&["alice", "bob"]);
+    for a in &mut app.agents {
+        a.status = Status::Working;
+    }
+    app.hub.set_role("bob", Some(Role::Advisor));
+    let bob = app.hub.join("bob").unwrap();
+    let post = |app: &mut App, body: &str| {
+        let id = app.hub.post("alice", "design", body).unwrap();
+        let p = Posted { id, author: "alice".into(), kind: "design".into(), body: body.into(), mentions: vec![], about: About::default() };
+        app.posted(p);
+        id
+    };
+    let d1 = post(&mut app, "the wire format");
+    // it read the design with read in its turn: the queued wake goes unsent
+    app.hub.set_seen(bob, d1);
+    app.unanswered_designs(1);
+    assert!(app.agents[1].designs.is_empty());
+    assert!(app.agents[1].queue.iter().any(|(about, t)| *about == 0 && t.contains(&format!("design #{d1} waits for your answer"))));
+    // one it did not read waits for the turn its wake starts
+    let d2 = post(&mut app, "the store");
+    app.unanswered_designs(1);
+    assert_eq!(app.agents[1].designs, [(d2, "alice".to_owned())]);
+    assert_eq!(app.agents[1].queue.iter().filter(|(_, t)| t.contains("waits for your answer")).count(), 1);
+}
+
+#[test]
 fn the_user_s_message_to_no_one_wakes_the_advisors_first() {
     let mut app = App::offline(&["alice", "bob", "carol"]);
     // at work, so each wake waits in its queue
