@@ -820,7 +820,7 @@ fn a_parent_done_can_use_evidence_from_two_approved_parts() {
         for (id, title, owner) in [(2, "capture", "ann"), (3, "measure", "bob")] {
             s.add_task(id, title, "fable", Some(1), None)?;
             assert!(s.claim(id, owner, &mut String::new())?.is_none());
-            assert!(s.done_as(id, owner, None, Some("fable"), true, &mut String::new())?.is_none());
+            assert!(s.done_as(id, owner, None, Some("fable"), true, None, &mut String::new())?.is_none());
             assert!(s.review(id, true, "checked")?);
         }
         s.add_metric(3, "ann", "frame_ms", 1.0, None, None, None).map(|_| ())
@@ -1004,14 +1004,14 @@ fn task_approval_notices_record_the_current_criteria_only_when_present() {
         for (id, accept) in [(1, Some("author criterion")), (2, None)] {
             s.add_task(id, "parse", "eve", None, accept).unwrap();
             assert!(s.claim(id, "ann", &mut String::new()).unwrap().is_none());
-            assert!(s.done_as(id, "ann", None, Some("bob"), true, &mut String::new()).unwrap().is_none());
+            assert!(s.done_as(id, "ann", None, Some("bob"), true, None, &mut String::new()).unwrap().is_none());
         }
     });
     let verdict = |id, approve, findings| {
         assert!(review(&hub, tmp.path(), &paths.data, "bob", id, approve, "verdict", findings, &[], &[], &mut String::new()).unwrap());
     };
     verdict(1, false, &["$ echo repro"]);
-    hub.write(|s| assert!(s.done_as(1, "ann", None, Some("bob"), true, &mut String::new()).unwrap().is_none()));
+    hub.write(|s| assert!(s.done_as(1, "ann", None, Some("bob"), true, None, &mut String::new()).unwrap().is_none()));
     verdict(1, true, &[]);
     verdict(2, true, &[]);
     let notices: Vec<_> = posts.try_iter().filter(|p| p.about.step.as_deref() == Some("review.approve")).collect();
@@ -1122,7 +1122,7 @@ mod check_queue {
                     let mut title = String::new();
                     s.add_task(id, "check test", owner, None, None)?;
                     s.claim(id, owner, &mut title)?;
-                    s.done_as(id, owner, None, Some("person"), false, &mut title)?;
+                    s.done_as(id, owner, None, Some("person"), false, None, &mut title)?;
                     Ok::<_, stoolap::Error>(())
                 })
                 .unwrap();
@@ -1177,7 +1177,7 @@ mod check_queue {
         assert!(!call(&mut ann, "task", original).1);
         assert!(!call(&mut bob, "claim", serde_json::json!({"id":1})).1);
         // A reviewer can require a command already in the author's list.
-        f.hub.write(|s| s.done_as(1, "bob", Some("first"), Some("ann"), true, &mut String::new())).unwrap();
+        f.hub.write(|s| s.done_as(1, "bob", Some("first"), Some("ann"), true, None, &mut String::new())).unwrap();
         let (text, err) = call(&mut ann, "review", serde_json::json!({"id":1,"approve":false,"note":"Run the repro.","findings":[repro]}));
         assert!(!err, "{text}");
         let edit = |lines| serde_json::json!({"id":1,"accept":lines});
@@ -1230,6 +1230,42 @@ mod check_queue {
         let (text, err) = done.join().unwrap();
         assert!(err && text.contains("Acceptance criteria changed"), "{text}");
         assert_eq!(f.status(1), "claimed");
+    }
+
+    #[test]
+    fn a_done_keeps_its_commit_as_it_goes_into_review_though_its_notice_fails() {
+        let f = Fixture::new();
+        let root = &f.paths.root;
+        assert!(git(root, &["branch", "collab/bob"]).is_some());
+        let mut bob = Local::join(f.hub.clone(), &f.paths, "bob").unwrap();
+        let mut ann = Local::join(f.hub.clone(), &f.paths, "ann").unwrap();
+        let call = |local: &mut Local, name, args: serde_json::Value| {
+            local.call(name, Some(&RawValue::from_string(args.to_string()).unwrap()), "1", &AtomicBool::new(false))
+        };
+        assert!(!call(&mut ann, "task", serde_json::json!({"title":"parser"})).1);
+        assert!(!call(&mut bob, "claim", serde_json::json!({"id":1})).1);
+        let on_branch = |msg: &str| {
+            let at = |args: &[&str]| git(root, args).unwrap();
+            let tree = at(&["rev-parse", "collab/bob^{tree}"]);
+            let c = at(&["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", &tree, "-p", "collab/bob", "-m", msg]);
+            at(&["update-ref", "refs/heads/collab/bob", &c]);
+            c
+        };
+        let done = on_branch("parser");
+        // the done notice's id is taken: the done stops after the task went
+        // into review, as a crash there would
+        let db = Database::open(&f.paths.dsn).unwrap();
+        let next = f.hub.next_msg();
+        db.execute("INSERT INTO messages (id, author, kind, body) VALUES ($1, 'test', 'say', 'conflict')", (next,)).unwrap();
+        let (text, err) = call(&mut bob, "done", serde_json::json!({"id":1,"note":"x"}));
+        assert!(err, "{text}");
+        assert_eq!(f.status(1), "review");
+        db.execute("DELETE FROM messages WHERE id = $1", (next,)).unwrap();
+        // a commit after the done is not what was reviewed
+        on_branch("unreviewed");
+        let (text, err) = call(&mut ann, "review", serde_json::json!({"id":1,"approve":true,"note":"ok"}));
+        assert!(!err, "{text}");
+        assert_eq!(f.hub.approved_at("bob").as_deref(), Some(&*done));
     }
 
     fn wait_until(probe: impl Fn() -> bool) {

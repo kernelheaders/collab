@@ -1940,7 +1940,7 @@ fn an_approval_as_a_no_commit_review_opens_merges_nothing() {
     a.call("claim", json!({"id": 1}));
     // the done's one step, and nothing after it yet
     let mut t = String::new();
-    assert!(g.hub.write(|s| s.done_as(1, "alice", Some("x"), Some("bob"), true, &mut t)).unwrap().is_none());
+    assert!(g.hub.write(|s| s.done_as(1, "alice", Some("x"), Some("bob"), true, None, &mut t)).unwrap().is_none());
     let mut out = String::new();
     assert!(server::review(&g.hub, &g.paths.root, &g.paths.data, "bob", 1, true, "ok", &[], &[], &[], &mut out).unwrap(), "{out}");
     assert_eq!(g.hub.approved_at("alice"), None);
@@ -1965,7 +1965,7 @@ fn a_no_commit_check_a_restart_cut_short_is_not_passed_by_an_earlier_one() {
     a.call("read", json!({}));
     // done again, its check cut short by a restart before it ran
     let mut t = String::new();
-    assert!(g.hub.write(|s| s.done_as(1, "alice", Some("again"), Some("bob"), true, &mut t)).unwrap().is_none());
+    assert!(g.hub.write(|s| s.done_as(1, "alice", Some("again"), Some("bob"), true, None, &mut t)).unwrap().is_none());
     use collab::runtime::hub::About;
     g.hub.notice_to("done", "@alice finished task 1 (again)", None, About::of("alice", Some(1), Some("done.check"))).unwrap();
     let (root, data): (Arc<std::path::Path>, Arc<std::path::Path>) = (g.paths.root.clone().into(), g.paths.data.clone().into());

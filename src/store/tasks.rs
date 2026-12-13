@@ -272,14 +272,25 @@ impl Session {
     /// Finishes a claimed task, or a done one again: it waits for
     /// `reviewer`'s review, or is done when there is no reviewer.
     pub fn done(&self, id: i64, owner: &str, note: Option<&str>, reviewer: Option<&str>, title: &mut String) -> Result<Option<Refusal>> {
-        self.done_as(id, owner, note, reviewer, false, title)
+        self.done_as(id, owner, note, reviewer, false, None, title)
     }
 
     /// [`Self::done`], with `no_commit`: the task made no commit, so it
-    /// keeps no done commit.
-    pub fn done_as(&self, id: i64, owner: &str, note: Option<&str>, reviewer: Option<&str>, no_commit: bool, title: &mut String) -> Result<Option<Refusal>> {
+    /// keeps no done commit; else `at`, its done commit, is kept in the
+    /// same write, so no review opens without it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn done_as(
+        &self,
+        id: i64,
+        owner: &str,
+        note: Option<&str>,
+        reviewer: Option<&str>,
+        no_commit: bool,
+        at: Option<&str>,
+        title: &mut String,
+    ) -> Result<Option<Refusal>> {
         let status = if reviewer.is_some() { "review" } else { "done" };
-        let changed = self.done.execute((note, id, owner, status, reviewer, no_commit))?;
+        let changed = self.done.execute((note, id, owner, status, reviewer, no_commit, at))?;
         self.describe(id, title, changed == 1)
     }
 

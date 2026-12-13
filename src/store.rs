@@ -520,10 +520,11 @@ impl Session {
             // to review when there is a reviewer, else done; a done task
             // goes to review again when its branch changed after approval,
             // one in review when its owner adds a fix
-            // with no commit, no done commit either, in the same step as
-            // its review opens: an approval never reads one half
+            // with no commit, no done commit either, else its commit ($7), in
+            // the same step as its review opens: an approval never reads one
+            // half
             done: db.prepare(
-                "UPDATE tasks SET status = $4, note = $1, reviewer = $5, no_commit = $6, done_at = CASE WHEN $6 THEN NULL ELSE done_at END, \
+                "UPDATE tasks SET status = $4, note = $1, reviewer = $5, no_commit = $6, done_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, done_at) END, \
                  report_seq = CASE WHEN $4 = 'done' AND status <> 'done' THEN (SELECT COALESCE(MAX(report_seq), 0) + 1 FROM tasks) ELSE report_seq END \
                  WHERE id = $2 AND owner = $3 AND (status = 'claimed' OR status = 'done' OR status = 'review')",
             )?,

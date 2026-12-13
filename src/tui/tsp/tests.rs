@@ -3612,7 +3612,7 @@ fn task_verdicts_read_only_the_delivery_they_answer() {
         let human = app.opts.human.clone();
         app.submit("/task Lexer");
         app.hub.write(|s| s.claim(1, "alice", &mut String::new())).unwrap();
-        app.hub.write(|s| s.done_as(1, "alice", Some("Measured"), Some(&human), true, &mut String::new())).unwrap();
+        app.hub.write(|s| s.done_as(1, "alice", Some("Measured"), Some(&human), true, None, &mut String::new())).unwrap();
         let announce = |app: &mut App, author, kind, body: &str, about: About| {
             let id = app.hub.post_about(author, kind, body, &about).unwrap();
             app.posted(crate::tui::Posted { id, author: author.into(), kind: kind.into(), body: body.into(), mentions: vec![human.clone()], about });

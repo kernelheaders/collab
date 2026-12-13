@@ -50,6 +50,14 @@ impl Hub {
         Ok(())
     }
 
+    /// Task `id` was done at `commit`, which Session::done_as kept: its
+    /// review reads it from here.
+    pub(crate) fn kept_done_at(&self, id: i64, commit: &str) {
+        let mut st = self.lock();
+        st.done_at.retain(|(t, _)| *t != id);
+        st.done_at.push((id, commit.to_owned()));
+    }
+
     /// Task `id` was done with no commit (Session::done_as kept that): it
     /// has no done commit here either.
     pub fn forget_done_at(&self, id: i64) {

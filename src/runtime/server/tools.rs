@@ -638,7 +638,7 @@ impl Conn {
                         } else if !carry && let Some(crew) = &crew {
                             reviewer = pick_reviewer(s, crew, Role::Reviewer, &self.name, "")?.or(person);
                         }
-                        s.done_as(a.id, &self.name, note, reviewer.as_deref(), none, title).map(Ok)
+                        s.done_as(a.id, &self.name, note, reviewer.as_deref(), none, head.as_deref(), title).map(Ok)
                     })
                     .map_err(db)?
                     .map_err(str::to_owned)?;
@@ -653,6 +653,14 @@ impl Conn {
                 } else {
                     None
                 };
+                // kept with the review's opening, read by its approval,
+                // which waits on check_result
+                if !claim
+                    && refused.is_none()
+                    && let Some(c) = &head
+                {
+                    self.hub.kept_done_at(a.id, c);
+                }
                 drop(check_result);
                 match refused {
                     None => {
@@ -729,7 +737,6 @@ impl Conn {
                         // alone, a finished task is approved as it is, or
                         // once its check passes
                         if let Some(c) = head {
-                            self.hub.set_done_at(a.id, &c).map_err(db)?;
                             // what its reviewer's read carries once it is woken:
                             // now, or when the check passes
                             if let Some(r) = &reviewer {
