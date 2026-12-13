@@ -1235,6 +1235,21 @@ fn a_write_whose_target_this_cannot_tell_is_refused() {
 }
 
 #[test]
+fn oldpwd_is_the_hook_s_own_until_a_cd_makes_it_the_command_s() {
+    let data = Path::new("/home/u/.collab/p/1");
+    let cwd = data.join("worktrees/bob");
+    let said = |c: &str| redirected(data, Some("bob"), &cwd, Some(Path::new("/home/u")), c);
+    // SAFETY: nextest runs each test in its own process
+    unsafe { std::env::set_var("OLDPWD", "/tmp/old") };
+    // /tmp/old/../x is /tmp/x: a path, not an unknown one
+    assert_eq!(said("echo x > $OLDPWD/../x"), None);
+    // after a cd it is the directory the command left: bob
+    assert!(said("cd /tmp && echo x > $OLDPWD/../../rules").is_some());
+    // bob's own tree: an edit by redirect, not an unknown path
+    assert!(said("cd /tmp && echo x > $OLDPWD/y").is_some_and(|r| r.contains("shell redirect")));
+}
+
+#[test]
 fn a_setting_that_loads_code_or_a_sed_that_runs_one_is_no_read() {
     for c in [
         "PATH=tools cat x",
@@ -1265,9 +1280,13 @@ fn a_setting_that_loads_code_or_a_sed_that_runs_one_is_no_read() {
         "sed -e 's/e/x/' f",
         "sed -E 's/(a)+e/\\1/g' f",
         "sed -n -e '3p' -e '/end/p' f",
+        // a multi-byte flag is passed over, not cut
+        "sed -né 1p f",
+        "sed -ée 1p f",
     ] {
         assert_eq!(read_exception(c, "default"), None, "{c}");
     }
+    assert!(read_exception("sed -né 1e f", "default").is_some());
     // what env -S runs is held as a shell's -c is
     for c in ["env -S'sed -i s/a/b/ f'", "env --split-string='sed -i s/a/b/ f'"] {
         assert!(runs(c, 0).is_some(), "{c}");

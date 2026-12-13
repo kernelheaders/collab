@@ -26,8 +26,12 @@
 //! What collab checks itself guards against a member's mistake and its
 //! shortcut (sed -i for an edit, a redirect into collab's files), not
 //! against a member set on getting past it: a script in /tmp can do what
-//! no command line shows. Collab's credentials are the one hard line: no
-//! member call reads them, by any tool or path (`paths::credentials`).
+//! no command line shows. Collab's credentials are the one line held in
+//! every mode (`paths::credentials`): no member call reads one by its path,
+//! a glob, or a recursive read of a directory above it. The Read and Grep
+//! tools follow a link to one; a shell command is judged by the words it
+//! shows, so a link made before is not seen there, and `ln` to one is
+//! refused.
 
 use std::path::{Path, PathBuf};
 
@@ -642,7 +646,7 @@ fn expand(t: &str, vars: &[(String, Option<String>)], home: Option<&Path>, pwd: 
             Some((_, v)) => v.clone(),
             None if homes(var) => home(),
             None if var == "PWD" => pwd.map(|p| p.to_string_lossy().into_owned()),
-            None if var.is_empty() || var == "OLDPWD" => None,
+            None if var.is_empty() => None,
             None => std::env::var(var).ok(),
         }?;
         value + rest
@@ -1027,7 +1031,7 @@ fn sed_runs(args: &[&str]) -> bool {
             return true;
         } else if let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty() && !f.starts_with('-')) {
             for (i, c) in flags.char_indices() {
-                let joined = &flags[i + 1..];
+                let joined = &flags[i + c.len_utf8()..];
                 match c {
                     'f' => return true,
                     'e' if joined.is_empty() => scripts.extend(it.next()),
