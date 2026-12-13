@@ -612,13 +612,14 @@ fn the_hook_refuses_as_claude_code_reads_it_and_else_says_nothing() {
     assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
     // the group's own rule names Edit or Write: an OpenAI member reads its
     // apply_patch, a Claude Code member as written
-    std::fs::write(dir.path().join(FILE), "Bash | sed -i | Change files with your Edit or Write tool, not sed.").unwrap();
-    let input = json!({ "command": "sed -i s/a/b/ /tmp/x" });
+    // (perl: collab's own sed rule refuses a /tmp file on Windows)
+    std::fs::write(dir.path().join(FILE), "Bash | perl -pi | Change files with your Edit or Write tool, not perl.").unwrap();
+    let input = json!({ "command": "perl -pi -e s/a/b/ /tmp/x" });
     let openai = refusal(dir.path(), None, "Bash", &input, Path::new(""), true, false).unwrap();
-    assert!(openai.contains("Change files with your apply_patch tool, not sed."), "{openai}");
+    assert!(openai.contains("Change files with your apply_patch tool, not perl."), "{openai}");
     let e = json!({ "tool_name": "Bash", "tool_input": input });
     let said = hook(dir.path(), None, &e.to_string()).unwrap();
-    assert!(said.contains("Change files with your Edit or Write tool, not sed."), "{said}");
+    assert!(said.contains("Change files with your Edit or Write tool, not perl."), "{said}");
 }
 
 #[test]
@@ -843,8 +844,10 @@ fn home_and_variables_are_put_in_before_a_path_is_judged() {
 #[test]
 fn a_scratch_file_in_tmp_and_a_read_of_another_s_tree_go_on() {
     // refused, though nothing to review changed
-    for c in ["sed -i 's/a/b/' /tmp/x.txt", "sed -i -e s/a/b/ /tmp/a /tmp/b", "perl -pi -e 's/a/b/' /tmp/x", "sed -n -i.bak 1p /tmp/x"] {
-        assert_eq!(runs(c, 0), None, "{c}");
+    assert_eq!(runs("perl -pi -e 's/a/b/' /tmp/x", 0), None);
+    // sed's files must be under the real /tmp; Windows has none, so it refuses them
+    for c in ["sed -i 's/a/b/' /tmp/x.txt", "sed -i -e s/a/b/ /tmp/a /tmp/b", "sed -n -i.bak 1p /tmp/x"] {
+        assert_eq!(runs(c, 0).is_none(), cfg!(unix), "{c}");
     }
     // one file of the worktree among them, or a script taken for a file, is still a change
     for c in [
@@ -1334,10 +1337,11 @@ fn collab_s_credentials_are_read_by_no_member_call() {
     std::fs::create_dir_all(&cwd).unwrap();
     let home = crate::platform::paths::collab_home().unwrap();
     let reason = |tool, input| refusal(data, Some("bob"), tool, &input, &cwd, false, false);
-    let shown = |p: &str| home.join(p).display().to_string();
-    let (key, login, token) = (shown("openai-api-key.json"), shown("codex-login.json"), shown("mcp/fixture.token"));
-    let all = home.display().to_string();
-    let env = data.join("env/bob").display().to_string();
+    // with /, as Git Bash reads \ as an escape
+    let shown = |p: &Path| p.display().to_string().replace('\\', "/");
+    let (key, login, token) = (shown(&home.join("openai-api-key.json")), shown(&home.join("codex-login.json")), shown(&home.join("mcp/fixture.token")));
+    let all = shown(&home);
+    let env = shown(&data.join("env/bob"));
     for (tool, input) in [
         ("Read", json!({"file_path": key})),
         ("Read", json!({"file_path": login})),
@@ -1369,7 +1373,7 @@ fn collab_s_credentials_are_read_by_no_member_call() {
     assert_eq!(reason("Bash", json!({"command": format!("grep -r x {key}")})), Some(format!("Command 1 (grep): {direct}")));
     assert_eq!(reason("Grep", json!({"path": key, "pattern": "x"})).as_deref(), Some(direct));
     // names are no credentials, and a glob reaches only what it matches
-    let up = home.parent().unwrap().display().to_string();
+    let up = shown(home.parent().unwrap());
     for c in [
         format!("ls {all}"),
         format!("find {all} -name '*.token'"),
