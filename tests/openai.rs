@@ -209,7 +209,7 @@ fn turn(a: &mut Agent, rx: &Receiver<(usize, AgentEvent)>, mut each: impl FnMut(
             AgentEvent::Session(id) => a.session = Some(id),
             AgentEvent::Reply(id) => a.last_reply = id,
             AgentEvent::Text(t) => text.push_str(&t),
-            AgentEvent::TurnEnd { is_error, cost, window, error } => {
+            AgentEvent::TurnEnd { is_error, cost, window, error, .. } => {
                 a.on_turn_end(cost, window);
                 return (text, is_error.then_some(error));
             }

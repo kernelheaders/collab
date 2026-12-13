@@ -29,7 +29,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{Answer, Harness, Launch, McpAsk, Started, Turn, hook_command, own_env, read};
-use crate::runtime::agents::{AgentEvent, Init, Limit, allowed, with_rule, workdir};
+use crate::runtime::agents::{AgentEvent, Init, Limit, TurnRetry, allowed, with_rule, workdir};
 use crate::runtime::hub::Hub;
 use crate::store::Paid;
 use crate::trust::{self, Blocked, Snapshot};
@@ -687,6 +687,7 @@ pub(crate) fn events(m: Value) -> Vec<AgentEvent> {
             out.push(AgentEvent::TurnEnd {
                 is_error: m["is_error"] == true,
                 cost: m["total_cost_usd"].as_f64().unwrap_or(0.0),
+                retry: TurnRetry::ProviderText,
                 window: m["modelUsage"].as_object().into_iter().flatten().filter_map(|(_, u)| u["contextWindow"].as_u64()).max().unwrap_or(0),
                 error: match m["is_error"] == true {
                     true => api_error(s(&m["result"]).lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim()),

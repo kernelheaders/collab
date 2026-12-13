@@ -290,7 +290,7 @@ pub(super) fn send_on(
                 continue;
             }
             if retry {
-                return Err(Error::Failed("Retry limit reached. Choose Retry to continue".into()));
+                return Err(Error::RetryExhausted("Retry limit reached. Choose Retry to continue".into()));
             }
         }
         match &got {
@@ -397,7 +397,7 @@ pub(super) fn keep_on(
                 Err(Error::Failed(said)) if tried.route == Route::Plan && said == "OpenAI did not complete the response" => {
                     *said = end.trim_start_matches(". ").to_owned();
                 }
-                Err(Error::Failed(said) | Error::Status(_, said)) => said.push_str(&end),
+                Err(Error::Failed(said) | Error::RetryExhausted(said) | Error::Status(_, said)) => said.push_str(&end),
                 Err(e @ (Error::Bad(_) | Error::Io(_) | Error::Idle)) => *e = Error::Failed(format!("{e}{end}")),
                 _ => {}
             }
@@ -437,7 +437,7 @@ fn keep_row(
             Error::Io(_) => "io",
             Error::Status(..) => "status",
             Error::Bad(_) => "bad",
-            Error::Failed(_) => "failed",
+            Error::Failed(_) | Error::RetryExhausted(_) => "failed",
             Error::Full => "full",
             Error::EncryptedReasoning => "invalid_encrypted_content",
         }),

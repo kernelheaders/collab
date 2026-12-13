@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::{Answer, Harness, Turn};
 use crate::platform::proc;
-use crate::runtime::agents::AgentEvent;
+use crate::runtime::agents::{AgentEvent, TurnRetry};
 use crate::runtime::forward::AcpNotices;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -659,7 +659,7 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
                     _ if self.stopping => failed(String::new()),
                     Some("cancelled") => failed(String::new()),
                     Some("refusal") if kind == Request::Compact => failed("Antigravity refused /compact".into()),
-                    Some("end_turn" | "refusal") => AgentEvent::TurnEnd { is_error: false, cost: 0., window: 0, error: String::new() },
+                    Some("end_turn" | "refusal") => AgentEvent::TurnEnd { is_error: false, cost: 0., window: 0, error: String::new(), retry: TurnRetry::Never },
                     Some("max_tokens" | "max_turn_requests") => failed("ACP agent reached its turn limit".into()),
                     _ => failed("ACP agent returned an unknown stop reason".into()),
                 };
@@ -773,7 +773,7 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
 }
 
 fn failed(error: String) -> AgentEvent {
-    AgentEvent::TurnEnd { is_error: true, cost: 0., window: 0, error }
+    AgentEvent::TurnEnd { is_error: true, cost: 0., window: 0, error, retry: TurnRetry::ProviderText }
 }
 
 fn tool_name(call: &Value) -> &str {

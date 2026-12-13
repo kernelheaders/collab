@@ -34,7 +34,7 @@ use super::permit::{self, Decision};
 use super::responses::{self, Event};
 use super::{Call, Output, Tools, group, image, patch, shell};
 use crate::harness::http::{self, Error};
-use crate::runtime::agents::{AgentEvent, ApiAttempt};
+use crate::runtime::agents::{AgentEvent, ApiAttempt, TurnRetry};
 use crate::store::{self, Session};
 
 mod compact;
@@ -490,18 +490,24 @@ impl Member<'_> {
         // Authentication can stop before the first request. Keep the user
         // item before that wait, including when a compaction comes first.
         if let Err(e) = self.store.items_add(&self.session, std::slice::from_ref(&user)) {
-            emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: format!("collab cannot keep the conversation: {e}") });
+            emit(AgentEvent::TurnEnd {
+                is_error: true,
+                cost: 0.0,
+                window: 0,
+                error: format!("collab cannot keep the conversation: {e}"),
+                retry: TurnRetry::Never,
+            });
             return true;
         }
         if let Err(e) = self.web_check() {
             items.push(user);
-            emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: e });
+            emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: e, retry: TurnRetry::Never });
             return true;
         }
         if self.auto && self.history_route == self.login.route() && self.context.max(self.estimate) >= compact_at(set.window, self.login.route()) {
             if let Err(error) = self.compact_before(set, items, true, Some(&user), emit) {
                 items.push(user);
-                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error });
+                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: TurnRetry::Never });
                 return true;
             }
         } else {
@@ -781,14 +787,20 @@ impl Member<'_> {
             }
             // the calls ran: their kept results answer them on a read again
             if let Err(e) = self.store.items_add(&self.session, &items[kept..]) {
-                emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: format!("collab cannot keep the conversation: {e}") });
+                emit(AgentEvent::TurnEnd {
+                    is_error: true,
+                    cost: 0.0,
+                    window: 0,
+                    error: format!("collab cannot keep the conversation: {e}"),
+                    retry: TurnRetry::Never,
+                });
                 return false;
             }
             if self.auto
                 && self.context >= compact_at(set.window, self.login.route())
                 && let Err(error) = self.compact(set, items, true, emit)
             {
-                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error });
+                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: TurnRetry::Never });
                 return true;
             }
             kept = items.len();
@@ -797,6 +809,7 @@ impl Member<'_> {
 
     /// Ends the turn with `error` (none: it went well or was stopped), the
     /// items it has not kept yet written first; false if they are not.
+    /// The request loop owns automatic retries for OpenAI.
     fn end(&self, mut error: String, new: &[Box<RawValue>], emit: &mut dyn FnMut(AgentEvent)) -> bool {
         let kept = self.store.items_add(&self.session, new);
         if let Err(e) = &kept {
@@ -805,7 +818,7 @@ impl Member<'_> {
             }
             error.push_str(&format!("collab cannot keep the conversation: {e}"));
         }
-        emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error });
+        emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: TurnRetry::Never });
         kept.is_ok()
     }
 }

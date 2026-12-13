@@ -47,6 +47,8 @@ pub enum Error {
     Bad(&'static str),
     /// The model's service said the response failed.
     Failed(String),
+    /// The harness spent the request's retry budget.
+    RetryExhausted(String),
     /// The model refused the request: it is longer than its context window.
     Full,
     /// Encrypted reasoning from another credential could not be read.
@@ -68,7 +70,7 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "{e}"),
             Error::Status(code, body) => write!(f, "HTTP {code}: {body}"),
             Error::Bad(what) => f.write_str(what),
-            Error::Failed(msg) => f.write_str(msg),
+            Error::Failed(msg) | Error::RetryExhausted(msg) => f.write_str(msg),
             Error::Full => f.write_str("the conversation is longer than the model's context window"),
             Error::EncryptedReasoning => f.write_str("OpenAI rejected encrypted reasoning in this conversation"),
         }

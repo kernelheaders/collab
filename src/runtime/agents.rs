@@ -181,6 +181,13 @@ pub enum RequestState {
     Retry { status: Option<u16>, next: usize, limit: usize, until: Instant },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TurnRetry {
+    Never,
+    /// The harness has only a provider message, not a structured failure.
+    ProviderText,
+}
+
 pub enum AgentEvent {
     Text(String),
     /// An MCP recovery notice written with this member's ACP prompt.
@@ -279,6 +286,7 @@ pub enum AgentEvent {
         cost: f64,
         window: u64,
         error: String,
+        retry: TurnRetry,
     },
     /// The process's session id, to continue it if the process ends.
     Session(String),

@@ -375,7 +375,7 @@ mod live {
             match e {
                 AgentEvent::Session(id) => a.session = Some(id),
                 AgentEvent::Reply(id) => a.last_reply = id,
-                AgentEvent::TurnEnd { is_error, cost, window, error } => {
+                AgentEvent::TurnEnd { is_error, cost, window, error, .. } => {
                     a.on_turn_end(cost, window);
                     return is_error.then_some(error);
                 }

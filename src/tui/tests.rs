@@ -1,5 +1,6 @@
 use super::startup::StatusMsg;
 use super::*;
+use agents::TurnRetry::{Never, ProviderText};
 
 pub(super) fn app() -> App {
     App::offline(&["alice"])
@@ -1218,7 +1219,7 @@ fn a_member_s_text_grows_as_it_is_written_and_comes_once() {
     assert_eq!(app.turns[0].1, Some(0));
     // the next text is a new entry; one cut short ends with the turn
     delta(&mut app, "Next");
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: String::new(), retry: Never });
     delta(&mut app, "Later");
     assert_eq!(shown(&app), ["Rivers carry water.", "Next", "@alice's turn ended early (interrupted or failed)", "Later"]);
 }
@@ -1229,7 +1230,7 @@ fn a_turns_spend_is_added_to_today_without_reading_the_days_again() {
     app.read_days();
     let end = |app: &mut App, cost: f64| {
         app.agents[0].status = Status::Working;
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new() });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
     };
     let today = |app: &App| app.days.last().map(|d| d.1);
     // the first turn counts none, the next its spend over the first
@@ -1253,7 +1254,7 @@ fn a_members_context_is_asked_on_its_own_once() {
     app.tern = true;
     for _ in 0..2 {
         app.agents[0].status = Status::Working;
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     }
     // asked after the first turn (here it cannot be reached), not again
     assert!(app.events.context_auto.contains("alice"));
@@ -1266,7 +1267,7 @@ fn codex_context_is_not_requested_after_a_turn_or_from_the_picker() {
     app.tern = true;
     app.agents[0].harness = crate::harness::Kind::OpenAi;
     app.agents[0].status = Status::Working;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     app.submit("/context @alice");
     assert!(!app.events.context_auto.contains("alice"));
     assert!(!app.agents[0].context_waits());
@@ -1317,7 +1318,7 @@ fn a_context_reply_goes_to_its_sheet_not_the_stream() {
     let kept = kept_usages(&app.paths, &["alice".into(), "bob".into()]);
     assert!(kept.len() == 1 && kept.get("alice") == Some(&u), "{kept:?}");
     // its turn's end ends the asking
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     assert!(!app.agents[0].context_asked);
     // no name, or one not in the group: how to use it
     app.submit("/context @nobody");
@@ -1351,7 +1352,7 @@ pub(super) fn context_table(model: &str, window: &str) -> String {
 #[test]
 fn a_members_context_size_is_its_own_context_tables_for_the_model_it_runs() {
     let init = |model: &str| AgentEvent::Init(crate::runtime::agents::Init { model: model.into(), ..Default::default() });
-    let end = |app: &mut App, window| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window, error: String::new() });
+    let end = |app: &mut App, window| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window, error: String::new(), retry: Never });
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 24)).unwrap();
     let mut draw = |app: &mut App| {
         term.draw(|f| app.draw(f)).unwrap();
@@ -1415,7 +1416,7 @@ fn a_turn_the_member_starts_itself_shows_it_working_until_its_end() {
     // Claude Code's own turn on a background shell's end: no send started it
     app.agent_event(0, AgentEvent::Thinking("The tests ended.".into()));
     assert!(app.agents[0].status == Status::Working && app.agents[0].since.is_some());
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     assert!(app.agents[0].status == Status::Idle);
 }
 
@@ -1534,7 +1535,7 @@ fn a_held_task_past_three_times_the_median_cost_tells_its_owner_once() {
     app.agents[0].init = Some(agents::Init { key_source: "none".into(), ..Default::default() });
     app.agents[0].login = Paid::Plan;
     app.delivery.claims.insert(6, Claim { owner: Some(working("alice", 0.5, (Paid::Plan, 0))), ..Claim::default() });
-    let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new() });
+    let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
     let told = |app: &App| {
         let mut out = String::new();
         app.hub.read(|s| s.query("SELECT body FROM messages WHERE kind = 'budget'", 10_000, &mut out)).unwrap();
@@ -1590,7 +1591,7 @@ fn a_task_s_cost_says_how_it_was_paid() {
             app.agents[0].init = way.map(|s| agents::Init { key_source: s.into(), ..Default::default() });
             app.agents[0].login = Paid::Plan;
         };
-        let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new() });
+        let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
         let notice = |app: &mut App, kind: &str| {
             let body = format!("@alice {kind} task 1");
             let id = app.hub.notice_to(kind, &body, None, About::of("alice", Some(1), None)).unwrap();
@@ -1646,7 +1647,7 @@ fn a_budget_weighs_a_member_by_the_tasks_paid_as_it_pays() {
         app.hub.add_metric(id, SYSTEM, "cost", 1.0, Some("$"), None, Some("api")).unwrap();
     }
     app.hub.write(|s| s.claim(21, "alice", &mut String::new())).unwrap();
-    let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new() });
+    let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
     let told = |app: &App| {
         let mut out = String::new();
         app.hub.read(|s| s.query("SELECT body FROM messages WHERE kind = 'budget'", 10_000, &mut out)).unwrap();
@@ -1682,7 +1683,7 @@ fn a_held_task_paid_two_ways_is_over_no_budget() {
         }
         app.hub.write(|s| s.claim(6, "alice", &mut String::new())).unwrap();
         let pays = |app: &mut App, s: &str| app.agents[0].init = Some(agents::Init { key_source: s.into(), ..Default::default() });
-        let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new() });
+        let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
         // how it pays at its claim
         pays(&mut app, if moved { "none" } else { "ANTHROPIC_API_KEY" });
         end(&mut app, 0.0);
@@ -1737,7 +1738,7 @@ fn a_claude_member_s_api_dollars_are_kept_apart_across_a_restart() {
         app.agents[0].status = Status::Idle;
         app.tell(0, 0, "[collab] go on".into());
     };
-    let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new() });
+    let end = |app: &mut App, cost| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
     let shown = |app: &App| {
         let members: Vec<&Agent> = app.agents.iter().collect();
         (app.spend_member_value(&app.agents[0]), claude_api_line(&members))
@@ -1861,7 +1862,7 @@ fn handoff(how: Handoff, restart: u8) -> (String, Vec<f64>, usize) {
     }
     let end = |app: &mut App, i: usize, cost| {
         app.agents[i].status = Status::Idle;
-        app.agent_event(i, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new() });
+        app.agent_event(i, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
     };
     // kept, as the server does, and shown; apart in time from the turns
     let notice = |app: &mut App, kind: &str, who: &str| {
@@ -2405,7 +2406,7 @@ impl Works {
         let spent = *spent;
         self.app.agents[self.me].status = Status::Idle;
         self.app.agent_event(self.me, AgentEvent::Used([1, 10, 0, 1]));
-        self.app.agent_event(self.me, AgentEvent::TurnEnd { is_error: false, cost: spent, window: 0, error: String::new() });
+        self.app.agent_event(self.me, AgentEvent::TurnEnd { is_error: false, cost: spent, window: 0, error: String::new(), retry: Never });
     }
 
     /// collab starts again: it reads the parts back.
@@ -3035,7 +3036,7 @@ fn antigravity_starts_a_plan_from_the_marker_and_keeps_it_after_stop() {
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(&marker, "").unwrap();
         app.agents[0].stopped = stopped;
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: stopped, cost: 0.0, window: 0, error: String::new() });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: stopped, cost: 0.0, window: 0, error: String::new(), retry: Never });
         assert!(app.agents[0].planning);
         if stopped {
             assert!(app.held.is_empty());
@@ -3327,7 +3328,7 @@ fn a_claude_member_s_move_lines_call_is_allowed_once_as_its_mode_says() {
     // nor does one of a turn that ended
     app.opts.permission_mode = None;
     ask(&mut app, "q9", "toolu_tui_9", "auto");
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     assert!(!allowed("toolu_tui_9", &input));
     // nor one Claude Code never got
     let mut ends = if cfg!(windows) { Command::new("cmd") } else { Command::new("true") };
@@ -3640,7 +3641,7 @@ fn turn_events_cost() {
                     AgentEvent::ToolUse { id: format!("t{n}"), name: "Read".into(), input: serde_json::json!({"file_path": "src/lib.rs"}) },
                     AgentEvent::Context(40_000, Some(std::time::Duration::from_secs(300))),
                     AgentEvent::Used([1, 30_000, 20_000, 500]),
-                    AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 200_000, error: String::new() },
+                    AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 200_000, error: String::new(), retry: Never },
                 ]
             })
             .collect();
@@ -4425,7 +4426,7 @@ fn antigravity_keeps_the_session_and_usage_but_does_not_retry_failed_startup() {
     app.handle(Ev::Agent(0, AgentEvent::Session("agy-fixture".into())));
     app.handle(Ev::Agent(0, AgentEvent::Context(701, None)));
     app.handle(Ev::Agent(0, AgentEvent::Used([0, 2_409, 1_305, 88])));
-    app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() }));
+    app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never }));
     assert_eq!(app.hub.read(|s| s.turns_between("alice", chrono::DateTime::UNIX_EPOCH, chrono::Utc::now())).unwrap(), [0, 2_409, 1_305, 88]);
     assert_eq!(app.hub.read(|s| s.turns("alice", 1)).unwrap(), [(0.0, 701)]);
 
@@ -4481,7 +4482,7 @@ fn both_screens_deliver_one_report_through_the_member_turn() {
         app.handle(wake);
         assert_eq!(*turns.lock().unwrap(), [None]);
         assert!(app.agents[0].status == Status::Working);
-        app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() }));
+        app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never }));
         app.prepare_report();
         assert!(app.hub.read(|s| s.report_batch().unwrap().is_none()));
         assert_eq!(*turns.lock().unwrap(), [None]);
@@ -4512,7 +4513,7 @@ fn a_report_plan_limit_holds_user_wakes_until_manual_retry() {
     app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     app.tell(0, 0, "A queued user wake".into());
     let error = "HTTP 429: the ChatGPT plan's usage is used up (subscription_sharing_usage_limit_exceeded)";
-    app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into() }));
+    app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: Never }));
     assert!(app.agents[0].limited);
     assert!(!app.events.retries.contains_key("alice"));
     let card = app.entries.iter().rposition(|e| e.text.contains("nothing until you choose Retry")).unwrap();
@@ -4530,7 +4531,7 @@ fn a_report_plan_limit_holds_user_wakes_until_manual_retry() {
     assert!(!app.agents[0].limited);
     assert_eq!(turns.lock().unwrap().len(), 2);
     assert!(app.agents[0].queue.is_empty());
-    let end = || Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    let end = || Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     app.handle(end());
     app.prepare_report();
     app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
@@ -5923,7 +5924,7 @@ fn a_turn_ending_with_no_task_under_way_compacts_a_big_context() {
     let end = |app: &mut App, context| {
         app.agents[0].status = Status::Working;
         app.agents[0].context = context;
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_000_000, error: String::new() });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_000_000, error: String::new(), retry: Never });
     };
     let mut t = String::new();
     app.hub.add_task("parser", "semih", None, &[], i64::MAX, &mut t).unwrap();
@@ -5957,13 +5958,13 @@ fn antigravity_compacts_at_the_same_thresholds_but_not_for_a_stale_prompt() {
     a.context = 149_999;
     a.prompt_stale = true;
     let start = app.entries.len();
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0., window: 1_000_000, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0., window: 1_000_000, error: String::new(), retry: Never });
     assert_eq!(app.entries.len(), start);
     // past 150k at a turn's end with no task under way it is, as any
     // member (no process takes it here: trying is the error)
     app.agents[0].status = Status::Working;
     app.agents[0].context = 150_000;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0., window: 1_000_000, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0., window: 1_000_000, error: String::new(), retry: Never });
     assert!(app.entries[start..].iter().any(|e| e.text == "could not reach @alice: not running"));
     let start = app.entries.len();
 
@@ -6015,7 +6016,7 @@ fn antigravity_compaction_keeps_usage_without_marking_the_current_prompt_as_take
     a.prompt_stale = true;
     app.agent_event(0, AgentEvent::Used([0, 2_409, 1_305, 88]));
     app.agent_event(0, AgentEvent::Compacted { auto: false, before: 0, after: 0 });
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0., window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0., window: 0, error: String::new(), retry: Never });
     assert!(app.agents[0].prompt_stale);
     assert_eq!(app.hub.read(|s| s.turns_between("alice", chrono::DateTime::UNIX_EPOCH, chrono::Utc::now())).unwrap(), [0, 2_409, 1_305, 88]);
 }
@@ -6031,7 +6032,7 @@ fn antigravity_compaction_without_usage_does_not_record_zero_tokens() {
             app.agent_event(0, AgentEvent::Used(usage));
         }
         app.agent_event(0, AgentEvent::Compacted { auto: false, before: 0, after: 0 });
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0., window: 0, error: String::new() });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0., window: 0, error: String::new(), retry: Never });
         assert!(app.agents[0].status == Status::Idle);
     };
     end(&mut app, None);
@@ -6053,7 +6054,7 @@ fn an_api_member_s_turn_compacts_at_100k_though_its_window_is_known() {
         let end = |app: &mut App, context| {
             app.agents[0].status = Status::Working;
             app.agents[0].context = context;
-            app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_050_000, error: String::new() });
+            app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_050_000, error: String::new(), retry: Never });
         };
         end(&mut app, 99_999);
         assert!(!tried(&app), "api {api}");
@@ -6094,7 +6095,7 @@ fn an_idle_member_is_compacted_before_its_cache_ends_and_a_stale_prompt_at_its_t
     let end = |app: &mut App| {
         app.agents[0].status = Status::Working;
         app.agents[0].context = 10_000;
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_000_000, error: String::new() });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_000_000, error: String::new(), retry: Never });
     };
     end(&mut app);
     assert_eq!(tried(&app), 1);
@@ -6475,18 +6476,57 @@ fn which_failures_collab_retries_and_when() {
 }
 
 #[test]
+fn the_openai_retry_budget_ends_without_a_turn_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app();
+    app.paths.data = dir.path().to_path_buf();
+    app.agents[0].harness = harness::Kind::OpenAi;
+    app.agents[0].status = Status::Working;
+    app.tx = Some(mpsc::channel().0);
+    let turns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    app.agents[0].run_on(Box::new(Suggests(turns.clone())));
+    // An older pending timer must not retry the new failed turn.
+    app.events.retries.insert("alice".into(), 1);
+    app.agent_event(
+        0,
+        AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "Retry limit reached. Choose Retry to continue".into(), retry: Never },
+    );
+    let card = app.entries.iter().rposition(|e| e.topic == "failed").unwrap();
+    assert_eq!(app.events.retries.get("alice"), None, "{}", app.entries[card].text);
+    let (_, buttons) = app.special_lines(card, &app.entries[card], false, 8, 100).unwrap();
+    assert!(buttons.iter().any(|(_, _, _, msg)| matches!(*msg, tsp::Msg::Retry(ix) if ix == card)));
+    app.handle(Ev::Retry("alice".into(), 1));
+    assert!(turns.lock().unwrap().is_empty());
+    assert_eq!(app.entries[card].topic, "failed");
+
+    app.keep().unwrap();
+    let mut reopened = App::offline(&["alice"]);
+    reopened.paths.data = dir.path().to_path_buf();
+    reopened.agents[0].harness = harness::Kind::OpenAi;
+    reopened.agents[0].run_on(Box::new(Suggests(turns.clone())));
+    assert!(reopened.restore());
+    assert!(reopened.entries.iter().any(|e| e.detail.contains("Choose Retry")));
+    reopened.handle(Ev::Retry("alice".into(), 1));
+    assert!(reopened.events.retries.is_empty() && turns.lock().unwrap().is_empty());
+
+    app.retry(card);
+    app.retry(card);
+    assert_eq!(*turns.lock().unwrap(), [None]);
+}
+
+#[test]
 fn the_chatgpt_plan_s_usage_limit_holds_the_member_until_retry() {
     let mut app = app();
     let (tx, _rx) = std::sync::mpsc::channel();
     app.tx = Some(tx);
     // a passing failure first: its timer is set
     app.agents[0].status = Status::Working;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "API Error: 529 Overloaded".into() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "API Error: 529 Overloaded".into(), retry: ProviderText });
     assert_eq!(app.events.retries.get("alice"), Some(&1));
     app.agents[0].status = Status::Working;
     let error =
         "HTTP 429: the ChatGPT plan's usage is used up (subscription_sharing_usage_limit_exceeded). Manage ChatGPT usage: https://chatgpt.com/settings/usage";
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: Never });
     // no timer and no reset time guessed: it waits for the person
     let ix = app.entries.iter().rposition(|e| e.topic == "failed").unwrap();
     assert!(app.agents[0].limited && !app.events.retries.contains_key("alice"));
@@ -6512,7 +6552,7 @@ fn the_chatgpt_plan_s_usage_limit_holds_the_member_until_retry() {
     assert!(app.agents[0].limited && app.entries[ix].detail.contains("nothing until you choose Retry"));
     // a turn that ends meanwhile leaves the side question's Retry be
     app.agents[0].status = Status::Working;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     assert!(app.agents[0].limited && app.entries[ix].topic == "btw failed");
     // its Retry asks the question again aside: the member's conversation
     // is told nothing
@@ -6525,7 +6565,7 @@ fn the_chatgpt_plan_s_usage_limit_holds_the_member_until_retry() {
     assert_eq!(app.entries.last().unwrap().text, "asking @alice aside: what now?");
     // a failure that passes holds nothing
     app.agents[0].status = Status::Working;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "API Error: 529 Overloaded".into() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "API Error: 529 Overloaded".into(), retry: ProviderText });
     assert!(!app.agents[0].limited && app.events.retries.contains_key("alice"));
 }
 
@@ -6692,7 +6732,7 @@ fn a_post_has_no_line_of_whom_it_reached_and_a_done_task_says_what_it_took() {
     app.posted(post(6, SYSTEM, "done", "@alice finished task 8 (y); @bob reviews it", &[]));
     let ix = app.entries.len() - 1;
     assert!(app.entries[ix].text.ends_with("\n· 0s"), "{}", app.entries[ix].text);
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 2.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 2.0, window: 0, error: String::new(), retry: Never });
     assert!(app.entries[ix].text.ends_with("\n· 0s · $0.75"), "{}", app.entries[ix].text);
     let kept = app.hub.measured(<[_]>::to_vec).unwrap();
     assert!(kept.iter().any(|m| m.task == 8 && m.name == "cost" && m.last == 0.75), "{}", kept.len());
@@ -6755,7 +6795,7 @@ fn a_done_task_keeps_the_openai_requests_since_its_claim_as_tokens() {
     app.agent_event(0, AgentEvent::Session("s2".into()));
     assert_eq!(app.agents[0].tokens, [2, 100, 80, 14]);
     app.hub.write(row("s2"));
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     assert_eq!(app.agents[0].tokens, [3, 150, 120, 21]);
     // each request's context brings its count, in the turn too
     app.hub.write(row("s2"));
@@ -6778,7 +6818,7 @@ fn a_done_task_keeps_a_claude_or_codex_member_s_turns_since_its_claim_as_tokens(
     let mut app = App::offline(&["alice"]);
     let about = About::of("alice", Some(7), None);
     let pause = || std::thread::sleep(Duration::from_millis(5));
-    let end = |app: &mut App| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    let end = |app: &mut App| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     for n in 1..=7 {
         app.hub.add_task(&format!("t{n}"), "carol", None, &[], i64::MAX, &mut String::new()).unwrap();
     }
@@ -6814,7 +6854,7 @@ fn a_task_counts_each_harness_s_requests_once_and_an_ended_process_its_own() {
     use crate::store::{Ended, Request};
     let mut app = App::offline(&["alice"]);
     let pause = || std::thread::sleep(Duration::from_millis(5));
-    let end = |app: &mut App| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    let end = |app: &mut App| app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     let notice = |app: &mut App, id: i64, kind: &str, task: i64| {
         let about = About::of("alice", Some(task), None);
         let body = format!("@alice {kind} task {task}");
@@ -7659,7 +7699,7 @@ fn suggestions_keep_one_address_and_only_the_first_line() {
 fn suggestions_expire_for_paused_recipients_and_new_turns() {
     let mut app = App::offline(&["alice", "bob"]);
     let suggest = |app: &mut App, i, text: &str| app.agent_event(i, AgentEvent::Suggestion(text.into()));
-    let end = AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() };
+    let end = AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never };
     app.agents[0].status = Status::Idle;
     app.agents[0].run_on(Box::new(Suggests(Default::default())));
     app.pause(true);
@@ -7951,7 +7991,7 @@ fn a_wake_reads_for_the_member_idle_now_busy_at_its_turn_end() {
     app.agents[1].status = Status::Working;
     let id = say(&mut app, "@bob look", "bob");
     assert!(app.hub.seen("bob") < id && app.agents[1].queue.len() == 1);
-    app.agent_event(1, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(1, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     assert_eq!(app.hub.seen("bob"), id);
 }
 
@@ -7979,7 +8019,7 @@ fn a_waiting_restart_holds_new_turns_and_says_what_it_waits_for() {
     app.input.insert_str("@bob hi");
     assert!(row(&app).starts_with("─ ✉ messages ─ → @bob ─"), "{}", row(&app));
     app.input = Prompt::default();
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     assert!(app.agents[0].queue.is_empty());
     assert_eq!(app.held.len(), 2);
     app.restart_if_idle();
@@ -9134,7 +9174,7 @@ fn a_member_compacting_says_so_until_it_ends() {
     assert_eq!((activity(&app.agents[0]), online(&app)), ("thinking".into(), "ann (thinking · 6m)".into()));
     // a turn's end with no compaction end (/stop, a failure): not left compacting
     app.agent_event(0, AgentEvent::Compacting(true));
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: String::new() });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: String::new(), retry: Never });
     assert_eq!((activity(&app.agents[0]), app.agents[0].doing_since), ("idle".into(), None));
 }
 

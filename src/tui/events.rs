@@ -739,7 +739,7 @@ impl App {
                 self.tokens(i);
             }
             AgentEvent::Window(window) => self.agents[i].window = window,
-            AgentEvent::TurnEnd { is_error, cost, window, error } => {
+            AgentEvent::TurnEnd { is_error, cost, window, error, retry } => {
                 self.surface.member_failures.remove(&i);
                 let a = &mut self.agents[i];
                 let read_quota = a.harness.features().billing == harness::Billing::Quota && !a.stopped && !self.waiting && !self.paused;
@@ -875,7 +875,8 @@ impl App {
                     } else if report {
                         self.events.retries.remove(&name);
                         text.push_str("; the report waits for new work or /resume");
-                    } else if let Some(after) = retry_after(&error, tries)
+                    } else if retry == agents::TurnRetry::ProviderText
+                        && let Some(after) = retry_after(&error, tries)
                         && let Some(tx) = self.tx.clone()
                     {
                         retrying = true;
@@ -887,6 +888,8 @@ impl App {
                             thread::sleep(after);
                             let _ = tx.send(Ev::Retry(who, tries + 1));
                         });
+                    } else if retry == agents::TurnRetry::Never {
+                        self.events.retries.remove(&name);
                     }
                     if self.tern && !retrying && !self.agents[i].limited {
                         self.surface.member_failures.insert(i, tsp::MemberFailure::Turn);

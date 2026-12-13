@@ -2309,6 +2309,7 @@ fn an_early_eof_retries_only_within_the_busy_budget() {
     let result = turn(&url, dir.path(), &store, "auto", &AtomicBool::new(false), |_| {});
     let (failed, why) = end(&result.events);
     assert!(failed && why.contains("Choose Retry") && why.contains("connection closed"), "{why}");
+    assert!(matches!(result.events.last(), Some(AgentEvent::TurnEnd { retry: TurnRetry::Never, .. })));
     assert_eq!(seen.lock().unwrap().len(), BUSY.len() + 1);
     assert_eq!(result.events.iter().filter(|e| matches!(e, AgentEvent::RequestRetry(_))).count(), BUSY.len());
     assert!(result.ran.is_empty());

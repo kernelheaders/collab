@@ -36,7 +36,7 @@ use super::turn::{Answered, Live, Member, Settings, WEB, item};
 use super::{Call, Output, Tools};
 use crate::harness::sign_in::Provider;
 use crate::harness::{Answer, Features, Harness, Launch, SideAnswer, SideQuestion, SideRun, Started, Turn};
-use crate::runtime::agents::AgentEvent;
+use crate::runtime::agents::{AgentEvent, TurnRetry};
 use crate::store::{self, Session};
 
 /// Its models are the ones the signed-in plan lists: with no
@@ -846,7 +846,7 @@ fn run(
         // sees `cut` here, or sets `stop` after it
         stop.store(false, Ordering::SeqCst);
         if seq <= cut.load(Ordering::SeqCst) {
-            emit(AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+            emit(AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: TurnRetry::Never });
             continue;
         }
         let model = model.or_else(|| own.model.clone());
@@ -855,11 +855,11 @@ fn run(
         // it is `own.live`, which each call reads
         let mode = own.mode.clone();
         let Some(model) = model.as_deref().map(slug) else {
-            emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "no model: pick openai/<model>".into() });
+            emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "no model: pick openai/<model>".into(), retry: TurnRetry::Never });
             continue;
         };
         if let Err(error) = own.login.prepare() {
-            emit(AgentEvent::TurnEnd { is_error: !stop.load(Ordering::Acquire), cost: 0.0, window: 0, error: error.to_string() });
+            emit(AgentEvent::TurnEnd { is_error: !stop.load(Ordering::Acquire), cost: 0.0, window: 0, error: error.to_string(), retry: TurnRetry::Never });
             continue;
         }
         let (window, default_effort) = windows(model, own.login.route());
@@ -871,7 +871,13 @@ fn run(
             }
         }));
         if done.is_err() {
-            emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "the member failed in its turn (a panic)".into() });
+            emit(AgentEvent::TurnEnd {
+                is_error: true,
+                cost: 0.0,
+                window: 0,
+                error: "the member failed in its turn (a panic)".into(),
+                retry: TurnRetry::Never,
+            });
             return;
         }
     }
@@ -891,7 +897,7 @@ fn offer_mcp(own: &mut Own, items: &[Box<RawValue>], stop: &AtomicBool, emit: &m
         emit(AgentEvent::McpNotice(notice));
     }
     if stop.load(Ordering::Acquire) {
-        emit(AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+        emit(AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: TurnRetry::Never });
         return false;
     }
     for note in &offer.notes {
@@ -902,7 +908,13 @@ fn offer_mcp(own: &mut Own, items: &[Box<RawValue>], stop: &AtomicBool, emit: &m
     // a start before this one may have kept an offer: this one replaces it
     if specs.get() != own.specs.get() {
         if let Err(e) = own.store.prompt_set(&own.session, &own.instructions, Some(specs.get())) {
-            emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: format!("collab cannot keep the MCP tools: {e}") });
+            emit(AgentEvent::TurnEnd {
+                is_error: true,
+                cost: 0.0,
+                window: 0,
+                error: format!("collab cannot keep the MCP tools: {e}"),
+                retry: TurnRetry::Never,
+            });
             return false;
         }
         own.estimate = estimated_context(&own.instructions, &specs, items);
@@ -927,7 +939,7 @@ fn turn(
     if own.unkept
         && let Err(e) = reread(own, items)
     {
-        emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: format!("collab cannot keep the conversation: {e}") });
+        emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: format!("collab cannot keep the conversation: {e}"), retry: TurnRetry::Never });
         return false;
     }
     if own.mcp_due && text.is_some() && items.is_empty() && !offer_mcp(own, items, stop, emit) {
@@ -968,7 +980,7 @@ fn turn(
         emit(AgentEvent::Window(window));
     }
     let mut hold = |e: AgentEvent| match e {
-        AgentEvent::TurnEnd { is_error, cost, error, .. } => end = Some(AgentEvent::TurnEnd { is_error, cost, window, error }),
+        AgentEvent::TurnEnd { is_error, cost, error, retry, .. } => end = Some(AgentEvent::TurnEnd { is_error, cost, window, error, retry }),
         e => emit(e),
     };
     // a new conversation begins with the decisions the user keeps, as a
@@ -990,11 +1002,11 @@ fn turn(
         }
     }
     match (text, kept) {
-        (Some(_), Err(error)) => hold(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error }),
+        (Some(_), Err(error)) => hold(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error, retry: TurnRetry::Never }),
         (Some(text), Ok(())) => synced = m.turn(text, set, items, &mut hold),
         (None, _) => {
             let error = m.compact(set, items, false, &mut hold).err().unwrap_or_default();
-            hold(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error });
+            hold(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: TurnRetry::Never });
         }
     }
     (own.context, own.estimate) = (m.context, m.estimate);
