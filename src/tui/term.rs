@@ -207,7 +207,7 @@ impl App {
     /// notice that moves the work as a card in its tone, a turn's receipt,
     /// a compaction or restart as a rule across the stream, a release's
     /// notes, the usage limit's gauge, a failed turn with Retry, closing
-    /// words folded under "after its post", a post to the person marked
+    /// closing notes, a post to the person marked
     /// "for you" while unread and a plan's Review. None for the rest.
     pub(super) fn special_lines(&self, i: usize, e: &Entry, selected: bool, who_w: usize, body_w: usize) -> Option<(Vec<Line<'static>>, Vec<Button>)> {
         let dim = Style::default().fg(Color::DarkGray);
@@ -410,18 +410,23 @@ impl App {
                     lines.push(Line::from(usage));
                 }
             }
-            // closing words that repeat the member's post: folded under
-            // "after its post", its first two lines showing; a click opens it
             Kind::Text if e.fold => {
-                let mut first = head(" ", Style::default());
-                first.push(Span::styled(if open { "after its post ▾" } else { "after its post ▸" }, dim));
-                lines.push(Line::from(first));
-                let mut body = md(&e.text, Style::default().fg(Color::Gray));
-                if !open {
-                    body.truncate(2);
+                if super::md::inline_fits(&e.text, super::CLOSING_NOTE_WIDTH) {
+                    lines = md(&e.text, dim);
+                    if let Some(first) = lines.first_mut() {
+                        first.spans.splice(..1, head(" ", Style::default()));
+                    }
+                } else {
+                    let mut first = head(" ", Style::default());
+                    first.push(Span::styled(if open { "Closing note ▾" } else { "Closing note ▸" }, dim));
+                    lines.push(Line::from(first));
+                    let mut body = md(&e.text, Style::default().fg(Color::Gray));
+                    if !open {
+                        body.truncate(2);
+                    }
+                    lines.extend(body);
+                    buttons.push((0, 0, u16::MAX, Msg::Unfold(i, !open)));
                 }
-                lines.extend(body);
-                buttons.push((0, 0, u16::MAX, Msg::Unfold(i, !open)));
             }
             _ => return None,
         }

@@ -226,21 +226,25 @@ impl App {
                 let m = if to_me { m.prop("role", FOR_ME) } else { m };
                 if to_me && self.unread.contains(&i) { m.prop("status", "for you") } else { m }
             }
-            // closing words that repeat the member's post: one line, opened by a click
-            // a short head that never wraps against the frame; the words
-            // themselves in the padded body, their first lines showing
-            Kind::Text if e.fold => head(ui::message(), "reply")
-                .prop("side", "start")
-                .child(
-                    ui::card()
-                        .key("fold")
-                        .head("after its post")
-                        .prop("collapsible", true)
-                        .prop("collapsed", true)
-                        .prop("preview", serde_json::json!({ "lines": 2 }))
-                        .child(ui::md(e.text.clone()).key("t")),
-                )
-                .into(),
+            Kind::Text if e.fold => {
+                let note = ui::md(e.text.clone()).key("t");
+                let message = head(ui::message(), "reply").prop("side", "start");
+                if super::super::md::inline_fits(&e.text, super::super::CLOSING_NOTE_WIDTH) {
+                    message.child(note.role("collab.closing-note")).into()
+                } else {
+                    message
+                        .child(
+                            ui::card()
+                                .key("fold")
+                                .head("Closing note")
+                                .prop("collapsible", true)
+                                .prop("collapsed", true)
+                                .prop("preview", serde_json::json!({ "lines": 2 }))
+                                .child(note),
+                        )
+                        .into()
+                }
+            }
             // a reply still arriving: Tern types it out at a steady pace and
             // shows it whole once it ends
             Kind::Text if self.surface.pace && self.live.contains(&Some(i)) => bubble().child(ui::md(e.text.clone()).stream(true).key("t")).into(),

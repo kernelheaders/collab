@@ -258,6 +258,9 @@ enum Kind {
     Error,
 }
 
+// Keep the same closing note inline when the pane is resized.
+const CLOSING_NOTE_WIDTH: usize = 64;
+
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum ToolState {
     Running,

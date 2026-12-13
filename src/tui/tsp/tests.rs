@@ -3068,7 +3068,7 @@ fn native_tool_cards_and_folded_words_show_on_the_screen() {
     app.agent_event(0, call("2", "git status"));
     app.agent_event(0, AgentEvent::ToolResult { id: "2".into(), is_error: false, text: "On branch main".into() });
     app.agent_event(0, call("3", "cargo build"));
-    app.entry("alice", Some(0), Kind::Text, "Posted the plan.\nNothing else.".into(), String::new());
+    app.entry("alice", Some(0), Kind::Text, "Posted the plan.\nThe next two lines are details.\nNothing else.".into(), String::new());
     let last = app.entries.len() - 1;
     app.entries[last].fold = true;
     app.entry("alice", Some(0), Kind::Text, "And one more thing.".into(), String::new());
@@ -3096,11 +3096,75 @@ fn native_tool_cards_and_folded_words_show_on_the_screen() {
     let card = &msg.child_nodes()[1];
     assert_eq!(card.kind(), "card");
     assert_eq!(card.props()["collapsed"], true);
-    assert_eq!((card.props()["head"].clone(), card.props()["preview"]["lines"].clone()), (serde_json::json!("after its post"), serde_json::json!(2)));
+    assert_eq!(card.props()["head"], "Closing note");
+    assert_eq!(card.props()["preview"]["lines"], 2);
     // the words after it, by the same member, continue it
     let said: Vec<&Node<Msg>> = nodes.iter().filter(|n| n.kind() == "message").collect();
     assert_eq!(said[0].props()["continued"], false);
     assert_eq!(said[1].props()["continued"], true);
+}
+
+#[test]
+fn closing_notes_only_fold_when_long_in_both_front_ends() {
+    let mut app = App::offline(&["ann", "bob"]);
+    let add = |app: &mut App, who, agent, kind, text: &str, fold| {
+        let i = app.entry(who, Some(agent), kind, text.into(), String::new());
+        app.entries[i].fold = fold;
+        i
+    };
+    let short_text = format!("See [checks](https://example.invalid/{}) for `test`.", "long-path/".repeat(12));
+    let short = add(&mut app, "ann", 0, Kind::Text, &short_text, true);
+    let long = add(&mut app, "ann", 0, Kind::Text, "First line.\nSecond line.\nLast detail.", true);
+    let reply = add(&mut app, "ann", 0, Kind::Text, "A short ordinary reply.", false);
+    let post = add(&mut app, "ann", 0, Kind::Post { to_me: true }, "Direct post.", false);
+    let other = add(&mut app, "bob", 1, Kind::Text, "Other member.", true);
+    app.unread.push(post);
+    let old = app.node(short, true, true);
+    let note = &old.child_nodes()[0];
+    assert_eq!(note.kind(), "md");
+    assert_eq!(note.props()["role"], "collab.closing-note");
+    assert_eq!(note.props()["text"], short_text);
+    assert_eq!(app.node(reply, false, false).props()["variant"], "bubble");
+    assert_eq!(app.node(post, false, false).props()["status"], "for you");
+    let (rows, hits) = app.entry_lines(short, false, 7, 64);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].to_string().ends_with("See checks for test."));
+    assert!(rows[0].spans.iter().any(|s| s.content == "See" && s.style.fg == Some(ratatui::style::Color::DarkGray)));
+    assert!(hits.is_empty());
+    let (rows, hits) = app.entry_lines(long, false, 7, 64);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].to_string().contains("Closing note ▸"));
+    assert!(rows[2].to_string().ends_with("Second line."));
+    assert!(matches!(hits.as_slice(), [(_, _, _, Msg::Unfold(i, true))] if *i == long));
+    app.on_msg(hits[0].3.clone());
+    let (rows, hits) = app.entry_lines(long, false, 7, 64);
+    assert!(rows[0].to_string().contains("Closing note ▾"));
+    assert!(rows[3].to_string().ends_with("Last detail."));
+    app.on_msg(hits[0].3.clone());
+    assert_eq!(app.entry_lines(long, false, 7, 64).0.len(), 3);
+    assert!(app.entry_lines(post, false, 7, 64).0.iter().any(|r| r.to_string().contains("for you")));
+    app.filter = Filter::Agent(0);
+    assert!(!app.visible(&app.entries[other]));
+    assert!(app.visible(&app.entries[short]));
+    let view = app.view().regions()[0].unwrap().to_json().to_string();
+    assert!(view.contains("collab.closing-note") && view.contains("Direct post.") && !view.contains("Other member."));
+}
+
+#[test]
+fn the_closing_note_cutoff_counts_visible_columns_not_pane_width() {
+    let mut app = App::offline(&["ann"]);
+    let i = app.entry("ann", Some(0), Kind::Text, "漢".repeat(32), String::new());
+    app.entries[i].fold = true;
+    for cols in [42, 100] {
+        app.surface.cols = cols;
+        assert_eq!(app.node(i, true, false).child_nodes()[0].kind(), "md");
+        let (rows, hits) = app.entry_lines(i, false, 7, cols as usize - 8);
+        assert_eq!(rows.iter().map(|r| r.to_string().matches('漢').count()).sum::<usize>(), 32);
+        assert!(hits.is_empty());
+    }
+    app.entries[i].text.push('!');
+    assert_eq!(app.node(i, true, false).child_nodes()[0].kind(), "card");
+    assert_eq!(app.entry_lines(i, false, 7, 64).1.len(), 1);
 }
 
 #[test]

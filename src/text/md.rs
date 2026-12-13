@@ -19,7 +19,7 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// One rendered line: its styled pieces.
 pub type MdLine = Vec<Span<'static>>;
@@ -136,6 +136,19 @@ pub fn starts_with_block(text: &str) -> bool {
 /// The text of a rendered line, for tests and widths.
 pub fn plain(line: &MdLine) -> String {
     line.iter().map(|s| s.content.as_ref()).collect()
+}
+
+/// Whether one line of prose fits, without counting its Markdown delimiters
+/// or the destinations of its links. Block Markdown needs its own space.
+pub(crate) fn inline_fits(text: &str, width: usize) -> bool {
+    if text.contains(['\n', '\r']) || starts_with_block(text) || text.contains("![") {
+        return false;
+    }
+    if text.width() <= width {
+        return true;
+    }
+    // Plain text needs no parser. Bound the inline parse even for a long URL.
+    text.len() <= 4096 && text.contains(['`', '[', '*', '_', '~']) && inline(text, Style::default()).iter().map(|(run, _)| run.width()).sum::<usize>() <= width
 }
 
 /// Splits a line into styled runs: `code`, **bold**, *italic* or _italic_,
