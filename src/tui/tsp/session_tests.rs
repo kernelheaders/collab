@@ -333,9 +333,12 @@ fn the_tern_loop_draws_the_recap_when_its_wait_ends() {
     assert!(String::from_utf8_lossy(&peer.borrow().writes).contains("Recap while you were away"), "the recap row was not drawn");
 }
 
-/// An app whose member works, with no progress label shown yet.
+/// An app whose member works, with no progress label shown yet. Its group
+/// was just checked: the loop's first check, which draws a frame in a wake
+/// the threads' order picks, does not come in a count of frames.
 fn working() -> App {
     let mut app = conversation();
+    app.checked = Some(Instant::now());
     app.agents[0].status = Status::Working;
     app.agents[0].since = Some(Instant::now());
     app.agents[0].request_state = Some((Instant::now(), crate::runtime::agents::RequestState::Progress));
@@ -378,7 +381,6 @@ fn progress_ticks_that_change_no_label_draw_no_frame_and_the_next_text_draws_one
     // the last tick makes sure the loop was woken for what came before it
     let quiet: Vec<_> = (0..50).map(|_| tick()).chain([tick()]).collect();
     let ticks_then_text: Vec<_> = (0..50).map(|_| tick()).chain([text(), tick()]).collect();
-    // the first wake draws in each run: the loop's first check of the group comes with it
     let text_alone: Vec<_> = std::iter::once(tick()).chain((1..50).map(|_| Vec::new())).chain([text(), tick()]).collect();
     let (quiet, ticks_then_text, text_alone) = (frames_for(quiet), frames_for(ticks_then_text), frames_for(text_alone));
     let counts = format!("quiet {quiet}, ticks then text {ticks_then_text}, text alone {text_alone}");
