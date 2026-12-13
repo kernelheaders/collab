@@ -267,6 +267,7 @@ impl App {
         }) {
             crate::log!("collab: could not restore the plans: {e}");
         }
+        self.recap_replayed();
         let ix = self.entry(SYSTEM, None, Kind::Info, "collab started again".into(), String::new());
         self.entries[ix].topic = "restarted".into();
         true

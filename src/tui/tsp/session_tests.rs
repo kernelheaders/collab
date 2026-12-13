@@ -235,6 +235,65 @@ impl Terminal for Ticks {
     }
 }
 
+/// A terminal whose empty input times out: it waits the loop's whole
+/// timeout, then gives nothing. A wait of a second or more stands for
+/// the 30 s a real pane waits with nothing to do: the waits left are
+/// skipped.
+struct Waits(Rc<RefCell<Peer>>, tern_sdk::term::Waker);
+
+impl Terminal for Waits {
+    fn waker(&self) -> Option<tern_sdk::term::Waker> {
+        Some(self.1.clone())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.borrow_mut().writes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn read(&mut self, buf: &mut [u8], timeout: Option<Duration>) -> io::Result<Option<usize>> {
+        let mut peer = self.0.borrow_mut();
+        let Some(mut next) = peer.input.pop_front() else { return Ok(Some(0)) };
+        if next.is_empty() {
+            let Some(timeout) = timeout.filter(|t| *t < Duration::from_secs(1)) else {
+                while next.is_empty() {
+                    next = peer.input.pop_front().unwrap_or_default();
+                }
+                buf[..next.len()].copy_from_slice(&next);
+                return Ok(Some(next.len()));
+            };
+            std::thread::sleep(timeout);
+            return Ok(None);
+        }
+        buf[..next.len()].copy_from_slice(&next);
+        Ok(Some(next.len()))
+    }
+}
+
+/// The Tern loop draws the recap at the first timeout, with no other
+/// input after it.
+#[test]
+fn the_tern_loop_draws_the_recap_when_its_wait_ends() {
+    let mut app = conversation();
+    let (hub, server) = crate::runtime::server::start(&app.paths).unwrap();
+    app.hub = hub;
+    app.recap.armed = true;
+    app.recap.idle = Duration::from_millis(50);
+    let hello = serde_json::json!({"r":"hello","v":1,"term":"tern","apc":65536,"credits":1000000,"cols":100,"features":[]});
+    let gone = serde_json::json!({"ev":"gone","sf":"s1","ids":["s1"]});
+    // the hello, waits that time out, then the pane goes
+    let input = std::iter::once(format!("\x1b_tsp;r;{hello}\x1b\\").into_bytes())
+        .chain(std::iter::repeat_n(Vec::new(), 10))
+        .chain(std::iter::once(format!("\x1b_tsp;e;{gone}\x1b\\").into_bytes()))
+        .collect();
+    let peer = Rc::new(RefCell::new(Peer { input, ..Peer::default() }));
+    let (_tx, rx) = mpsc::sync_channel(0);
+    let session = Session::with_terminal(Waits(peer.clone(), tern_sdk::term::Waker::new().unwrap()), options().record(None)).unwrap().unwrap();
+    app.run_tsp(session, rx, &mut Some(server), &mut false, None).unwrap();
+    assert_eq!(app.entries.iter().filter(|e| e.topic == "recap").count(), 1);
+    assert!(String::from_utf8_lossy(&peer.borrow().writes).contains("Recap while you were away"), "the recap row was not drawn");
+}
+
 /// An app whose member works, with no progress label shown yet.
 fn working() -> App {
     let mut app = conversation();

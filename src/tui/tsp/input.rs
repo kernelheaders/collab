@@ -533,6 +533,9 @@ impl App {
             if !matches!(self.panel, Some((Panel::Inbox, _))) && self.reading.take().is_some() {
                 self.left_post();
             }
+            // an armed recap wakes the loop when the group has been settled
+            // long enough; one due now is written before this frame
+            let recap = self.recap_tick(Instant::now());
             if visible && !skip {
                 drawn_at = Instant::now();
                 // a done's png goes to tern once, as the blob its card shows;
@@ -579,8 +582,7 @@ impl App {
                 }
                 deadline = timeout.map(|t| Instant::now() + t);
             }
-            // an armed recap wakes the loop when the group has been settled long enough
-            if let Some(left) = self.recap_tick(Instant::now()) {
+            if let Some(left) = recap {
                 let at = Instant::now() + left;
                 deadline = Some(deadline.map_or(at, |d| d.min(at)));
             }

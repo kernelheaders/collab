@@ -30,21 +30,26 @@ pub(super) const LIMIT: usize = 280;
 const TITLE: usize = 40;
 /// The longest question line kept.
 const QUESTION: usize = 120;
+/// The longest a model's recap may take; then the records line goes.
+const WAIT: Duration = Duration::from_secs(60);
 /// The longest records block, inside its tags.
 const RECORDS: usize = 2000;
 
 pub(super) struct State {
     /// A member's turn ended with news since the last recap or the
     /// person's last message.
-    armed: bool,
+    pub(super) armed: bool,
     /// Since when the group has been settled while armed.
     settled: Option<Instant>,
     /// The newest group message the last recap covered.
     seen: i64,
+    /// The newest group message the start replayed: none of them is news
+    /// that arms the recap.
+    replayed: i64,
     /// `COLLAB_RECAP=0`: no recap comes on its own; `/recap` still works.
     off: bool,
     /// `COLLAB_RECAP_IDLE`, in seconds.
-    idle: Duration,
+    pub(super) idle: Duration,
     /// The model's recap under way: its stop.
     running: Option<Arc<AtomicBool>>,
     /// A login was refused (401, 403, the plan's codes): no recap goes on
@@ -54,7 +59,7 @@ pub(super) struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { armed: false, settled: None, seen: 0, off: false, idle: IDLE, running: None, refused: false }
+        State { armed: false, settled: None, seen: 0, replayed: 0, off: false, idle: IDLE, running: None, refused: false }
     }
 }
 
@@ -190,7 +195,7 @@ impl App {
         // /stop @name and the close stop it with the side questions
         self.commands.side_runs.retain(|run| !run.thread.is_finished());
         match thread::Builder::new().name("recap".into()).spawn(move || {
-            let answer = run.run(hub.stop_flag(), &worker_stop);
+            let answer = run.run_until(hub.stop_flag(), &worker_stop, Some(Instant::now() + WAIT));
             let _ = tx.send(Ev::Recap(worker_stop, answer, fallback));
         }) {
             Ok(thread) => {
@@ -282,9 +287,15 @@ impl App {
         if report {
             self.recap.seen = newest;
             self.recap.disarm();
-        } else if newest > self.recap_since().0 {
+        } else if newest > self.recap_since().0.max(self.recap.replayed) {
             self.recap.armed = true;
         }
+    }
+
+    /// The start replayed the group's messages: only those after them arm
+    /// the recap.
+    pub(super) fn recap_replayed(&mut self) {
+        self.recap.replayed = self.newest_post();
     }
 
     /// Writes the recap once the group has stayed settled long enough;

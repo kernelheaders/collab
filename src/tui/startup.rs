@@ -485,6 +485,9 @@ impl App {
             if !matches!(self.panel, Some((Panel::Diff | Panel::Plan, _))) {
                 self.drop_note();
             }
+            // an armed recap wakes the loop when the group has been settled
+            // long enough; one due now is written before this frame
+            let recap = self.recap_tick(Instant::now());
             if !skip {
                 term.draw(|f| {
                     if self.close_screen.confirming {
@@ -505,8 +508,6 @@ impl App {
             let bloom = self.blooming().is_some();
             let ticks = self.sign_in.is_some() || self.agents.iter().any(|a| a.since.is_some()) || !self.hub.checks().is_empty() || bloom;
             let tick = drawn_at + Duration::from_millis(if bloom { 34 } else { 100 });
-            // an armed recap wakes the loop when the group has been settled long enough
-            let recap = self.recap_tick(Instant::now());
             let ev = if ticks {
                 // the spinner's comet steps a dot each 100ms
                 match rx.recv_timeout(tick.saturating_duration_since(std::time::Instant::now())) {

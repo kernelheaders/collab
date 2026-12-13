@@ -158,6 +158,60 @@ fn off_stops_the_recap_on_its_own_but_not_the_command() {
     assert_eq!(recaps(&app).len(), 1);
 }
 
+/// Old news replayed at a start arms nothing; a post after it does, once.
+#[test]
+fn a_restart_s_replayed_news_arms_no_recap() {
+    let mut app = App::offline(&["alice"]);
+    app.hub.post("semih", "say", "@alice go on").unwrap();
+    app.hub.post("alice", "say", "@semih task 5 is merged").unwrap();
+    assert!(app.replay());
+    let t0 = Instant::now();
+    end(&mut app);
+    assert_eq!(app.recap_tick(t0), None);
+    say(&mut app, "alice", "@semih task 6 is merged too");
+    end(&mut app);
+    assert_eq!(app.recap_tick(t0), Some(IDLE));
+    assert_eq!(app.recap_tick(t0 + IDLE), None);
+    assert_eq!(recaps(&app).len(), 1);
+}
+
+/// The terminal loop draws the recap at the first timeout, with no
+/// other input after it.
+#[test]
+fn the_terminal_loop_draws_the_recap_when_its_wait_ends() {
+    let mut app = news();
+    end(&mut app);
+    app.recap.idle = Duration::from_millis(50);
+    let (tx, rx) = mpsc::channel();
+    // the loop runs until the channel closes, long after the wait
+    let held = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(600));
+        drop(tx);
+    });
+    let screen = Screen::default();
+    let viewport = ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 120, 30));
+    let mut term = ratatui::Terminal::with_options(ratatui::backend::CrosstermBackend::new(screen.clone()), ratatui::TerminalOptions { viewport }).unwrap();
+    app.run(&mut term, &rx).unwrap();
+    held.join().unwrap();
+    assert_eq!(recaps(&app).len(), 1);
+    let out = String::from_utf8_lossy(&screen.0.lock().unwrap()).into_owned();
+    assert!(out.contains("recap:"), "the recap line was not drawn");
+}
+
+/// The bytes the terminal loop wrote, read after it ends.
+#[derive(Clone, Default)]
+struct Screen(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl io::Write for Screen {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A model's recap under way, as `recap` starts one: its stop.
 fn running(app: &mut App) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));

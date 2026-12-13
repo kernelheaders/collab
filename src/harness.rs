@@ -367,8 +367,21 @@ pub enum SideRun {
 impl SideRun {
     /// Run until an answer, member interruption or group shutdown.
     pub fn run(self, closing: &AtomicBool, stop: &AtomicBool) -> io::Result<SideAnswer> {
-        let cancelled = || closing.load(Ordering::Acquire) || stop.load(Ordering::Acquire);
-        let interrupted = || io::Error::new(io::ErrorKind::Interrupted, "the side question was stopped");
+        self.run_until(closing, stop, None)
+    }
+
+    /// `run`, also stopped at `deadline`: the recap's, as a refused
+    /// `claude -p` tries again for minutes.
+    pub fn run_until(self, closing: &AtomicBool, stop: &AtomicBool, deadline: Option<std::time::Instant>) -> io::Result<SideAnswer> {
+        let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
+        let cancelled = || closing.load(Ordering::Acquire) || stop.load(Ordering::Acquire) || late();
+        let interrupted = || {
+            if late() {
+                io::Error::new(io::ErrorKind::TimedOut, "no answer in time")
+            } else {
+                io::Error::new(io::ErrorKind::Interrupted, "the side question was stopped")
+            }
+        };
         if cancelled() {
             return Err(interrupted());
         }
