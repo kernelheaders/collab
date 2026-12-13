@@ -58,7 +58,7 @@ impl App {
         self.query_external_models_from(None);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn query_external_models_with(&mut self, exe: std::borrow::Cow<'static, std::ffi::OsStr>) {
         self.query_external_models_from(Some(exe));
     }

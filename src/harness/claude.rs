@@ -1304,6 +1304,7 @@ mod tests {
     }
 
     /// Waits until a write to `claude` has failed.
+    #[cfg(unix)]
     fn broken(claude: &mut Claude) {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while claude.write(&user("x")).is_ok() {

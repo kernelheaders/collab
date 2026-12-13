@@ -1,8 +1,10 @@
 use super::*;
+#[cfg(unix)]
 use std::io::Write as _;
 
 /// One start of the fake hook, as a plugin's SessionStart hook writes it
 /// each start: the same names each time, a path that differs by start.
+#[cfg(unix)]
 fn hook(file: &Path, start: usize) {
     let block = format!("export FAKE_SESSION='s-1'\nexport FAKE_TRANSCRIPT='/tmp/t/{}.jsonl'\nexport FAKE_DATA=/tmp/data\n", start % 3);
     let mut f = fs::OpenOptions::new().create(true).append(true).open(file).unwrap();

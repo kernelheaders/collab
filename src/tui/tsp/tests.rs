@@ -187,6 +187,7 @@ fn a_request_state_draws_only_when_it_changes_the_wait_label() {
     assert!(app.handle_drawn(Ev::Redraw));
 }
 
+#[cfg(unix)]
 #[test]
 fn waiting_member_fake_retry_is_screen_only_and_omits_response_secrets() {
     use crate::harness::openai::turn::tests::{RETRY_FIXTURE_SECRETS, fake_busy_retry};
