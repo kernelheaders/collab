@@ -165,6 +165,19 @@ for scenario do
   status=0
   wait "$shot" || status=$?
   shot=
+  if [ "${PREPARE:-0}" = 1 ] && [ -n "$setup" ]; then
+    # Tern can take a screenshot of an error and still exit successfully.
+    if [ -f "$tmp/scene.ready" ]; then
+      read -r prepared < "$tmp/scene.ready"
+      if [ "$prepared" -ne 0 ]; then
+        printf 'run.sh: %s setup exited with status %s\n' "$name" "$prepared" >&2
+        exit "$prepared"
+      fi
+    elif [ "$status" -eq 0 ]; then
+      printf 'run.sh: %s setup did not finish\n' "$name" >&2
+      exit 1
+    fi
+  fi
   [ "$status" -eq 0 ] || exit "$status"
   cleanup
   trap - EXIT INT TERM HUP
