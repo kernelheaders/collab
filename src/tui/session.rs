@@ -69,21 +69,12 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     })?;
     // a newer release, installed in the background, hourly till one is:
     // the restart seg then offers it
-    if crate::cli::update::automatic() {
-        let hub = Arc::downgrade(&hub);
-        thread::Builder::new().name("update".into()).spawn(move || {
-            let stopped = || hub.upgrade().is_none_or(|hub| hub.is_stopping());
-            while !stopped() {
-                match crate::cli::update::once(&stopped) {
-                    Ok(Some(_)) => break,
-                    Ok(None) => {}
-                    Err(_) if stopped() => break,
-                    Err(e) => crate::log!("collab: update: {e}"),
-                }
-                thread::sleep(Duration::from_secs(3600));
-            }
-        })?;
-    }
+    let update = crate::cli::update::automatic()
+        .then(|| {
+            let hub = Arc::downgrade(&hub);
+            crate::cli::update::Background::start(move || hub.upgrade().is_none_or(|hub| hub.is_stopping()))
+        })
+        .transpose()?;
 
     agents::main_tree(&paths);
     // a /rename collab stopped in, finished: the members read before it
@@ -307,6 +298,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         // The terminal is already restored and the restart marker is not set.
         exit_without_waiting();
     }
+    drop(update);
     if result.is_ok() && app.restart {
         let _ = std::fs::write(app.paths.data.join(RESTARTED_FILE), app.asked.as_deref().unwrap_or_default());
         crate::runtime::agents::clean_builds(&app.paths, crate::runtime::agents::BUILD_LIMIT);

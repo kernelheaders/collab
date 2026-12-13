@@ -18,6 +18,8 @@
 //! client of its own.
 
 use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// Where releases are tagged.
@@ -94,29 +96,41 @@ fn output(cmd: &mut Command, timeout: Duration, stopped: &dyn Fn() -> bool) -> R
 fn install(v: Version, stopped: &dyn Fn() -> bool) -> Result<(), String> {
     check_active(stopped)?;
     let exe = crate::platform::paths::exe().map_err(|e| format!("this collab's file: {e}"))?;
-    let dir = exe.parent().ok_or("this collab's file has no directory")?;
-    // beside it, so the rename stays on one file system
-    let tmp = dir.join(format!(".collab-update-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let (name, file) = archive();
     let url = format!("{REPO}/releases/download/v{}.{}.{}/{name}", v.0, v.1, v.2);
-    let tgz = tmp.join(&name);
     // the archive is installed only as its release hashed it: a broken
     // download is not. SHA256SUMS is a download, which GitHub's API limit
     // (60 an hour for a network) does not stop; a release without it has
     // the API's digest
     // tar -m: the file's time is now, which the restart seg compares on macOS;
     // Windows' tar (bsdtar) reads the zip as it is
-    let done = (|| {
+    install_at(&exe, file, stopped, |tmp| {
+        let tgz = tmp.join(&name);
         let want = sums(v, stopped).and_then(|s| summed(&s, &name)).or_else(|| release(v, 10, stopped).and_then(|r| digest(&r, &name)));
         check_active(stopped)?;
         let want = want.ok_or_else(|| format!("GitHub gives no sha256 for {name}"))?;
         output(Command::new("curl").args(["-fsSL", "-o"]).arg(&tgz).arg(&url), DOWNLOAD, stopped)?;
         matches(&tgz, &want)?;
-        output(Command::new("tar").arg(if cfg!(windows) { "-xmf" } else { "-xzmf" }).arg(&tgz).arg("-C").arg(&tmp).arg(file), DOWNLOAD, stopped)?;
+        output(Command::new("tar").arg(if cfg!(windows) { "-xmf" } else { "-xzmf" }).arg(&tgz).arg("-C").arg(tmp).arg(file), DOWNLOAD, stopped)?;
+        Ok(())
+    })
+}
+
+fn install_at(
+    exe: &std::path::Path,
+    file: &str,
+    stopped: &dyn Fn() -> bool,
+    download: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> Result<(), String> {
+    check_active(stopped)?;
+    let dir = exe.parent().ok_or("this collab's file has no directory")?;
+    // beside it, so the rename stays on one file system
+    let tmp = dir.join(format!(".collab-update-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let done = download(&tmp).and_then(|()| {
         check_active(stopped)?;
-        put(&tmp.join(file), &exe).map_err(|e| format!("{}: {e}", exe.display()))
-    })();
+        put(&tmp.join(file), exe).map_err(|e| format!("{}: {e}", exe.display()))
+    });
     let _ = std::fs::remove_dir_all(&tmp);
     done
 }
@@ -158,6 +172,46 @@ fn put(new: &std::path::Path, exe: &std::path::Path) -> std::io::Result<()> {
 /// set and it is installed, not a build in a checkout's `target`.
 pub fn automatic() -> bool {
     std::env::var_os("COLLAB_NO_UPDATE").is_none() && crate::platform::paths::exe().is_ok_and(|e| !e.components().any(|c| c.as_os_str() == "target"))
+}
+
+/// Stop and join the updater before the session returns or restarts.
+pub struct Background(Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>);
+
+impl Background {
+    pub fn start(session_stopping: impl Fn() -> bool + Send + 'static) -> std::io::Result<Self> {
+        Self::spawn(session_stopping, once)
+    }
+
+    fn spawn(
+        session_stopping: impl Fn() -> bool + Send + 'static,
+        update: impl Fn(&dyn Fn() -> bool) -> Result<Option<Version>, String> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (stop, rx) = mpsc::channel::<()>();
+        let worker = thread::Builder::new().name("update".into()).spawn(move || {
+            let stopped = || matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)) || session_stopping();
+            while !stopped() {
+                match update(&stopped) {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {}
+                    Err(_) if stopped() => break,
+                    Err(e) => crate::log!("collab: update: {e}"),
+                }
+                if matches!(rx.recv_timeout(Duration::from_secs(3600)), Err(mpsc::RecvTimeoutError::Disconnected)) {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self(Some((stop, worker))))
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some((stop, worker)) = self.0.take() {
+            drop(stop);
+            let _ = worker.join();
+        }
+    }
 }
 
 /// Installs a newer release than this one, if there is one: the release
@@ -286,6 +340,59 @@ fn short(notes: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_the_session_waits_for_partial_download_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("collab");
+        std::fs::write(&exe, "installed").unwrap();
+        let (staged, partial) = mpsc::channel();
+        let installed = exe.clone();
+        let update = Background::spawn(
+            || false,
+            move |stopped| {
+                install_at(&installed, "collab", stopped, |tmp| {
+                    staged.send(tmp.to_path_buf()).unwrap();
+                    output(Command::new("/bin/sh").args(["-c", "printf downloading > partial; exec sleep 10"]).current_dir(tmp), DOWNLOAD, stopped).map(|_| ())
+                })?;
+                Ok(None)
+            },
+        )
+        .unwrap();
+        let tmp = partial.recv_timeout(Duration::from_secs(5)).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !tmp.join("partial").exists() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(tmp.join("partial").exists());
+        let start = Instant::now();
+        drop(update);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(!tmp.exists());
+        assert_eq!(std::fs::read_to_string(exe).unwrap(), "installed");
+    }
+
+    #[test]
+    fn closing_the_session_wakes_the_idle_updater() {
+        let (ran, first) = mpsc::channel();
+        let update = Background::spawn(
+            || false,
+            move |_| {
+                ran.send(()).unwrap();
+                Ok(None)
+            },
+        )
+        .unwrap();
+        first.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (closed, done) = mpsc::channel();
+        thread::spawn(move || {
+            drop(update);
+            closed.send(()).unwrap();
+        });
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
 
     #[cfg(unix)]
     #[test]
