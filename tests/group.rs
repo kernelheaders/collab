@@ -1164,6 +1164,31 @@ fn a_side_questions_fork_answers_as_the_member_and_joins_nothing() {
 }
 
 #[test]
+fn a_claude_side_question_lists_the_same_tools_but_cannot_open_a_card() {
+    let g = group();
+    let read_list = |c: &mut Client| {
+        c.send("tools/list", json!({}));
+        let mut line = String::new();
+        c.r.read_line(&mut line).unwrap();
+        line
+    };
+    for (name, main, fork, questions) in [("alice", " managed", " btw", false), ("bob", " managed ask", " btw ask", true)] {
+        let pinned = json!([{"name":"mcp__collab__fixture__echo","description":"Echo","inputSchema":{"type":"object"}}]);
+        g.hub.write(|s| s.mcp_offer_set(name, &pinned.to_string(), "")).unwrap();
+        let mut member = Client::hello(&g.paths.sock, name, main);
+        let mut side = Client::hello(&g.paths.sock, name, fork);
+        let listed = read_list(&mut member);
+        assert!(listed.contains("fixture__echo"));
+        assert_eq!(listed.contains(r#""name":"ask""#), questions);
+        assert_eq!(read_list(&mut side), listed);
+        let before = g.hub.next_msg();
+        let questions: Value = serde_json::from_str(include_str!("../src/tui/question-example.json")).unwrap();
+        assert_eq!(side.call("ask", json!({"questions":questions})), ("a side question runs no tool".into(), true));
+        assert_eq!(g.hub.next_msg(), before);
+    }
+}
+
+#[test]
 fn the_read_position_survives_a_reconnect() {
     let g = group();
     let mut b = Client::join(&g, "bob");

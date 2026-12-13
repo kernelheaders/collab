@@ -781,7 +781,9 @@ fn mcp(args: &[String]) -> std::io::Result<()> {
         _ => return Err(usage("mcp")),
     };
     let (mode, rest) = match rest {
-        [m, rest @ ..] if matches!(m.as_str(), "--managed" | "--managed-ask" | "--acp" | "--btw") => (Some(&m[2..]), rest),
+        [m, flag, rest @ ..] if flag == "--ask" && m == "--managed" => (Some("managed ask"), rest),
+        [m, flag, rest @ ..] if flag == "--ask" && m == "--btw" => (Some("btw ask"), rest),
+        [m, rest @ ..] if matches!(m.as_str(), "--managed" | "--acp" | "--btw") => (Some(&m[2..]), rest),
         _ => (None, rest),
     };
     let dir = match rest {

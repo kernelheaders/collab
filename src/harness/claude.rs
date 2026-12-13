@@ -84,11 +84,17 @@ starts members with a short list, and `COLLAB_TOOLS=default collab` gives the fu
 /// tool list, not its model, effort or what is only shown.
 pub(crate) fn command(l: &Launch, server: &str) -> io::Result<(Command, String, Option<Blocked>)> {
     let exe = crate::platform::paths::exe()?;
+    let questions = ask_tools(l);
+    let mut args = vec![json!("mcp"), json!("--as"), json!(l.name), json!(server)];
+    if questions {
+        args.push(json!("--ask"));
+    }
+    args.push(json!(l.paths.root));
     // its tools in the prompt from the start, not deferred behind tool
     // search: every wake would cost a ToolSearch first
     let mcp = json!({"mcpServers": {"collab": {
         "command": exe,
-        "args": ["mcp", "--as", l.name, server, l.paths.root],
+        "args": args,
         "alwaysLoad": true,
     }}});
     // every call is checked against the group's rules before it runs; a
@@ -104,7 +110,6 @@ pub(crate) fn command(l: &Launch, server: &str) -> io::Result<(Command, String, 
     // (16 KB came whole)
     let system = format!("{}\n\n{}", brief(l.name), l.place);
     let asked = std::env::var("COLLAB_TOOLS").ok();
-    let questions = server == "--managed-ask" || (server == "--btw" && ask_tools(l));
     let tools = tools(asked.as_deref());
     let fresh_tools;
     let tools = if questions && let Some(list) = tools {
@@ -250,8 +255,7 @@ fn ask_login(cmd: Command, name: &str, ix: usize, tx: &Sender<(usize, AgentEvent
 pub(crate) fn member(l: &Launch) -> io::Result<(Command, String, Option<Blocked>)> {
     // a new session begins with this system prompt and tool list; one
     // it continues began with those kept in the data
-    let server = if ask_tools(l) { "--managed-ask" } else { "--managed" };
-    let (mut cmd, prompt, blocked) = command(l, server)?;
+    let (mut cmd, prompt, blocked) = command(l, "--managed")?;
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .arg("--include-partial-messages")
         // after each turn, what its user would write next: the person's
@@ -1027,18 +1031,19 @@ mod tests {
             hub: None,
         };
         let contains = |cmd: &Command, arg| cmd.get_args().any(|a| a == arg);
-        let server = |cmd: &Command| {
+        let mcp_args = |cmd: &Command| {
             let arg = cmd.get_args().skip_while(|a| *a != "--mcp-config").nth(1).unwrap();
-            serde_json::from_str::<Value>(arg.to_str().unwrap()).unwrap()["mcpServers"]["collab"]["args"][3].clone()
+            serde_json::from_str::<Value>(arg.to_str().unwrap()).unwrap()["mcpServers"]["collab"]["args"].clone()
         };
         let (fresh, prompt, _) = member(&l).unwrap();
-        assert_eq!(server(&fresh), "--managed-ask");
+        assert_eq!(&mcp_args(&fresh).as_array().unwrap()[3..5], ["--managed", "--ask"]);
         assert!(contains(&fresh, "--disallowedTools") && contains(&fresh, "AskUserQuestion") && contains(&fresh, "plan"));
         assert!(!fresh.get_args().any(|a| a.to_string_lossy().contains(ASK_PROMPT)));
         l.session = Some("old");
         l.mode = "auto";
         let (old, _, _) = member(&l).unwrap();
-        assert_eq!(server(&old), "--managed");
+        assert_eq!(mcp_args(&old)[3], "--managed");
+        assert_eq!(mcp_args(&command(&l, "--btw").unwrap().0).as_array().unwrap().len(), 5);
         assert!(contains(&old, "--resume") && contains(&old, "old") && !contains(&old, "--disallowedTools"));
         let past = json!({"type":"assistant", "message":{"content":[{"type":"tool_use", "id":"old-question", "name":"AskUserQuestion", "input":{}}]}});
         assert!(member_events("alice", None, past).iter().any(|e| matches!(e, AgentEvent::ToolUse { name, .. } if name == "AskUserQuestion")));
@@ -1052,15 +1057,16 @@ mod tests {
         std::fs::write(kept, &prompt).unwrap();
         l.session = Some("new");
         let (resumed, same, _) = member(&l).unwrap();
-        assert_eq!(server(&resumed), "--managed-ask");
+        assert_eq!(mcp_args(&resumed)[4], "--ask");
+        assert_eq!(&mcp_args(&command(&l, "--btw").unwrap().0).as_array().unwrap()[3..5], ["--btw", "--ask"]);
         assert!(contains(&resumed, "--resume") && contains(&resumed, "new") && contains(&resumed, "--disallowedTools"));
         assert_eq!(same, prompt);
         crate::runtime::agents::rename_tree(&paths, "alice", "newname").unwrap();
         l.name = "newname";
-        assert_eq!(server(&member(&l).unwrap().0), "--managed-ask");
+        assert_eq!(mcp_args(&member(&l).unwrap().0)[4], "--ask");
         crate::runtime::agents::finish_tree(&paths, "newname", "alice").unwrap();
         l.name = "alice";
-        assert_eq!(server(&member(&l).unwrap().0), "--managed-ask");
+        assert_eq!(mcp_args(&member(&l).unwrap().0)[4], "--ask");
     }
 
     #[test]

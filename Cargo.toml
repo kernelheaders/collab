@@ -58,3 +58,7 @@ harness = false
 [[test]]
 name = "agy_windows"
 harness = false
+
+[[test]]
+name = "ask_providers"
+harness = false

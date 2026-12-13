@@ -57,11 +57,17 @@ fn main() {
     println!("real: ok");
 }
 
-/// `collab mcp --as NAME [--managed | --btw] DIR`
+/// `collab mcp --as NAME [--managed | --btw] [--ask] DIR`
 fn mcp(args: &[String]) {
-    let [flag, name, mode, dir] = args else { panic!("mcp {args:?}") };
+    let [flag, name, mode, rest @ ..] = args else { panic!("mcp {args:?}") };
     assert_eq!(flag, "--as");
-    shim::run(&Paths::for_dir(Path::new(dir)).unwrap(), name, mode.strip_prefix("--")).unwrap();
+    let mode = mode.strip_prefix("--").unwrap();
+    let (mode, dir) = match rest {
+        [dir] => (mode.to_owned(), dir),
+        [ask, dir] if ask == "--ask" => (format!("{mode} ask"), dir),
+        _ => panic!("mcp {args:?}"),
+    };
+    shim::run(&Paths::for_dir(Path::new(dir)).unwrap(), name, Some(&mode)).unwrap();
 }
 
 /// `collab hook DATA NAME`

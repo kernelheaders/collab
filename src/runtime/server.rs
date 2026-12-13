@@ -400,12 +400,12 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
     // "NAME", "NAME managed" (collab runs the member's process), "NAME acp"
     // (one it runs over ACP) or "NAME btw" (a side question's fork of it)
     let (name, mode) = match hello.trim_end().split_once(' ') {
-        Some((n, m @ ("managed" | "managed-ask" | "acp" | "btw"))) => (n, m),
+        Some((n, m @ ("managed" | "managed ask" | "acp" | "btw" | "btw ask"))) => (n, m),
         _ => (hello.trim_end(), ""),
     };
     let acp = mode == "acp";
-    let managed = matches!(mode, "managed" | "managed-ask") || acp;
-    let questions = mode == "managed-ask" || acp;
+    let managed = matches!(mode, "managed" | "managed ask") || acp;
+    let questions = mode.ends_with(" ask") || acp;
     if !hub::valid_name(name) {
         return Err(other(format!("refused the name {name:?}")));
     }
@@ -415,9 +415,9 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
     }
     let Some(joining) = hub.admit() else { return Ok(()) };
     let session = Session::new(db).map_err(other)?;
-    if mode == "btw" {
+    if matches!(mode, "btw" | "btw ask") {
         drop(joining);
-        return serve_btw(&hub, &session, name, reader, stream);
+        return serve_btw(&hub, &session, name, questions, reader, stream);
     }
     let (_, seen) = session.join(name).map_err(other)?;
     let Some(slot) = hub.join(name) else {
@@ -657,7 +657,7 @@ fn standing(session: &Session, out: &mut String, room: usize) {
 /// fork joins nothing: no slot, no join or leave, so the member's tasks,
 /// reviews and read position stay; a tool call is refused, the fork runs
 /// none.
-fn serve_btw(hub: &Hub, session: &Session, name: &str, mut reader: BufReader<Stream>, mut stream: Stream) -> io::Result<()> {
+fn serve_btw(hub: &Hub, session: &Session, name: &str, questions: bool, mut reader: BufReader<Stream>, mut stream: Stream) -> io::Result<()> {
     let mut line = Vec::new();
     let mut b = Bufs::new();
     loop {
@@ -681,7 +681,12 @@ fn serve_btw(hub: &Hub, session: &Session, name: &str, mut reader: BufReader<Str
                 initialize(session, name, true, msg.id, msg.params, &mut b);
             }
             "ping" => mcp::result(&mut b.out, msg.id, "{}"),
-            "tools/list" => mcp::result(&mut b.out, msg.id, &mcp::tools(true, false, true, false)),
+            "tools/list" => {
+                let Some(_work) = hub.admit() else { return Ok(()) };
+                let list = mcp::tools(true, false, true, questions);
+                let list = mcp::append_tools(list, super::forward::kept_specs(session, name));
+                mcp::result(&mut b.out, msg.id, &list);
+            }
             "tools/call" => mcp::tool_text(&mut b.out, msg.id.map_or("null", RawValue::get), "a side question runs no tool", true),
             _ if method.starts_with("notifications/") => {}
             _ => mcp::error(&mut b.out, msg.id, mcp::METHOD_NOT_FOUND, "method not found"),

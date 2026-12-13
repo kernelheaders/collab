@@ -137,10 +137,7 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &At
             Vec::new()
         }
     };
-    let listed = tools
-        .iter()
-        .map(|t| serde_json::json!({"name": t.name.strip_prefix(COLLAB).unwrap_or(&t.name), "description": t.description, "inputSchema": t.input_schema}))
-        .collect();
+    let listed = wire_specs(&tools);
     let titles = match (titles, dir) {
         (Some(titles), _) => titles,
         (None, Some(dir)) if !tools.is_empty() => kept_titles(dir, &tools),
@@ -150,6 +147,25 @@ pub(crate) fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &At
     o.retain(|(n, _)| n != name);
     o.push((name.to_owned(), Arc::new(Listed { tools, titles })));
     listed
+}
+
+/// A side question shares the prompt prefix but cannot discover, keep or
+/// call tools. Read the descriptions already offered to the main session.
+pub(crate) fn kept_specs(store: &Session, name: &str) -> Vec<Value> {
+    match store.mcp_offered(name) {
+        Ok(Offered::Kept { tools, .. }) => {
+            let tools: Vec<Tool> = serde_json::from_str(&tools).unwrap_or_default();
+            wire_specs(&tools)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn wire_specs(tools: &[Tool]) -> Vec<Value> {
+    tools
+        .iter()
+        .map(|t| serde_json::json!({"name": t.name.strip_prefix(COLLAB).unwrap_or(&t.name), "description": t.description, "inputSchema": t.input_schema}))
+        .collect()
 }
 
 /// How the screens name tool `tool` of a new offer, by its full name

@@ -191,6 +191,17 @@ pub fn tools(managed: bool, plan_mode: bool, moves: bool, questions: bool) -> St
     list.to_string()
 }
 
+pub(super) fn append_tools(list: String, mut extra: Vec<serde_json::Value>) -> String {
+    if !extra.is_empty()
+        && let Ok(mut all) = serde_json::from_str::<serde_json::Value>(&list)
+        && let Some(tools) = all["tools"].as_array_mut()
+    {
+        tools.append(&mut extra);
+        return all.to_string();
+    }
+    list
+}
+
 /// One line: MCP over stdio frames messages by newline.
 pub const TOOLS: &str = concat!(
     r#"{"tools":["#,

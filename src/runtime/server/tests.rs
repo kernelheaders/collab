@@ -30,7 +30,7 @@ fn native_question_mcp_returns_before_the_user_and_recovers_across_restart() {
     hub.set_person("robin");
     let (tx, posts) = mpsc::channel();
     hub.set_listener(tx);
-    for (name, mode) in [("alice", "managed-ask"), ("bob", "acp"), ("legacy", "managed")] {
+    for (name, mode) in [("alice", "managed ask"), ("bob", "acp"), ("legacy", "managed")] {
         let (mut send, mut recv) = connect(name, mode);
         writeln!(send, "{}", json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"})).unwrap();
         let list = read(&mut recv);
@@ -93,7 +93,7 @@ fn native_question_mcp_returns_before_the_user_and_recovers_across_restart() {
     assert!(hub.read(Session::pending_questions).unwrap().is_empty());
     let saved = hub.read(Session::unread_question_answers).unwrap();
     assert_eq!(saved.iter().filter(|(name, id, body)| name == "alice" && *id == answer.id && *body == answer.body).count(), 1);
-    let _client = connect("alice", "managed-ask");
+    let _client = connect("alice", "managed ask");
     assert!(read_for(&hub, "alice", false).unwrap().contains(&answer.body));
     assert!(!read_for(&hub, "alice", false).unwrap().contains(&answer.body));
     server.close().unwrap();
