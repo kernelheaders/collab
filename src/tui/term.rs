@@ -47,11 +47,7 @@ impl App {
         // a failure's last lines show in its body: its head does not say
         // the error again
         let tail = state == ToolState::Failed && e.diff.is_empty() && !out.is_empty();
-        let (mark, mark_style) = match state {
-            ToolState::Running => ("⚙", Style::default().fg(Color::Gray)),
-            ToolState::Ok => ("✓", Style::default().fg(Color::Green)),
-            ToolState::Failed => ("✗", Style::default().fg(Color::Red)),
-        };
+        let (mark, mark_style) = state_mark(state);
         // the edit's head names the line it starts at: "lib.rs:5"; a Write's
         // whole file starts at 1, so not it
         let target = match e.diff.first() {
@@ -714,6 +710,7 @@ fn state_mark(state: ToolState) -> (&'static str, Style) {
         ToolState::Running => ("⚙", Style::default().fg(Color::Gray)),
         ToolState::Ok => ("✓", Style::default().fg(Color::Green)),
         ToolState::Failed => ("✗", Style::default().fg(Color::Red)),
+        ToolState::Interrupted => ("■", Style::default().fg(Color::Gray)),
     }
 }
 

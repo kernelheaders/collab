@@ -270,6 +270,8 @@ enum ToolState {
     Running,
     Ok,
     Failed,
+    #[serde(skip)]
+    Interrupted,
 }
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]

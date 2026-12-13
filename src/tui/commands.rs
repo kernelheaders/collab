@@ -602,6 +602,8 @@ impl App {
                 if let Err(e) = self.agents[i].interrupt() {
                     let name = self.agents[i].name.clone();
                     self.error(format!("could not interrupt @{name}: {e}"));
+                } else if self.agents[i].stopped {
+                    self.interrupt_tools(i, false);
                 }
                 self.remove_sign_in_waiter(i);
             }

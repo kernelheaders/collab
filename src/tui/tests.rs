@@ -4745,6 +4745,79 @@ impl crate::harness::Harness for Suggests {
 }
 
 #[test]
+fn unfinished_tool_bands_close_at_the_end_of_work() {
+    for end in ["turn", "exit", "stop"] {
+        let mut app = App::offline(&["alice", "bob"]);
+        app.agents[0].run_on(Box::new(Suggests(Default::default())));
+        app.agents[0].status = Status::Working;
+        let call = |id: &str, name: &str| AgentEvent::ToolUse { id: id.into(), name: name.into(), input: serde_json::json!({"command":"ls"}) };
+        app.agent_event(0, call("a", "Bash"));
+        app.agent_event(1, call("b", "Bash"));
+        app.agent_event(0, call("background", "Agent"));
+        app.agent_event(0, AgentEvent::ToolResult { id: "background".into(), is_error: false, text: "Async agent launched successfully.\nagentId: a1".into() });
+        app.agent_event(0, AgentEvent::Step { parent: "background".into(), event: Box::new(call("child", "Bash")) });
+        let [tool, other, sub, child] = ["a", "b", "background", "child"].map(|id| app.tools[id]);
+        app.entries[tool].since -= Duration::from_secs(3);
+        let span_width = |app: &App, ix| {
+            let span = app.tape_lanes().2.into_iter().flat_map(|l| l.spans).find(|s| s.key == ix).unwrap();
+            span.t1.map(|t1| t1 - span.t0)
+        };
+        assert!(span_width(&app, tool).is_none());
+        match end {
+            "turn" => app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never }),
+            "exit" => app.agent_event(0, AgentEvent::Exited),
+            _ => app.stop_named(&["alice".into()]),
+        }
+        let ended = span_width(&app, tool).unwrap_or_else(|| panic!("{end} left the tool band open"));
+        assert!(ended >= 3000 && app.entries[tool].kind == Kind::Tool(ToolState::Interrupted));
+        let lane = |app: &App| app.tape_lanes().2.into_iter().find(|lane| lane.key == "alice").unwrap();
+        let closed = lane(&app);
+        // A process crash is a lane failure, unlike a turn ending or a stop.
+        assert_eq!(closed.status == "failed", end == "exit");
+        let span = closed.spans.iter().find(|s| s.key == tool).unwrap();
+        assert!(span.label.ends_with(" · interrupted") && span.state == "ok");
+        assert!(span_width(&app, other).is_none());
+        for ix in [sub, child] {
+            assert_eq!(span_width(&app, ix).is_some(), end == "exit", "{end}: wrong state for background work");
+        }
+        let check_card = |app: &App, ix| {
+            let e = &app.entries[ix];
+            let term = app.tool_lines(ix, e, ToolState::Interrupted, false, 8, 80)[0].to_string();
+            assert!(term.contains("■") && term.contains(&took(e.took.unwrap()).unwrap()), "{term}");
+            let tern = app.transcript_node(ix, false, false, true).to_json();
+            assert_eq!(tern["p"]["status"], "cancelled");
+            assert_eq!(tern["p"]["took"], ended);
+            assert!(["at", "age"].iter().all(|p| tern["p"].get(p).is_none()));
+        };
+        // A delayed tool result can fill the card, but cannot move the end.
+        if end == "stop" {
+            let since = app.entries[tool].since;
+            app.entries[tool].since -= Duration::from_secs(30);
+            check_card(&app, tool);
+            app.agent_event(0, AgentEvent::ToolResult { id: "a".into(), is_error: false, text: "late result".into() });
+            app.entries[tool].since = since;
+            assert_eq!(span_width(&app, tool), Some(ended));
+            assert!(app.entries[tool].kind == Kind::Tool(ToolState::Ok));
+            assert!(app.entries[tool].detail.contains("late result"));
+            let after = lane(&app);
+            let span = after.spans.iter().find(|s| s.key == tool).unwrap();
+            assert!(!span.label.contains("interrupted") && span.state == "ok");
+        } else if end == "turn" {
+            app.keep().unwrap();
+            let path = app.paths.data.join(STREAM_FILE);
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(!saved.contains("Interrupted"));
+            app.entries.clear();
+            assert!(app.restore());
+            let restored = app.entries.iter().position(|e| e.agent == Some(0) && e.text.starts_with("Bash ") && e.under.is_empty()).unwrap();
+            assert_eq!(span_width(&app, restored), Some(ended));
+            check_card(&app, restored);
+            assert!(app.entries.iter().any(|e| e.agent == Some(1) && e.kind == Kind::Tool(ToolState::Interrupted) && e.took.is_none()));
+        }
+    }
+}
+
+#[test]
 fn antigravity_keeps_the_session_and_usage_but_does_not_retry_failed_startup() {
     let mut app = app();
     app.agents[0].harness = harness::Kind::Antigravity;
@@ -6756,7 +6829,7 @@ fn a_restart_shows_the_stream_as_it_was_the_members_work_too() {
         ]
     );
     let kinds: Vec<Kind> = next.entries[first..].iter().map(|e| e.kind).collect();
-    assert!(kinds == [Kind::Tool(ToolState::Ok), Kind::Text, Kind::Tool(ToolState::Failed), Kind::Ask(AskState::Withdrawn), Kind::Notice, Kind::Info]);
+    assert!(kinds == [Kind::Tool(ToolState::Ok), Kind::Text, Kind::Tool(ToolState::Interrupted), Kind::Ask(AskState::Withdrawn), Kind::Notice, Kind::Info]);
     let edit = &next.entries[first];
     assert_eq!((edit.diff.len(), edit.took, edit.detail.as_str()), (2, Some(Duration::from_millis(1500)), "the call"));
     assert_eq!(next.titles.get(&7).map(String::as_str), Some("the lexer"));

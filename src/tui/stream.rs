@@ -291,6 +291,7 @@ impl App {
             Kind::Tool(ToolState::Running) => ("⚙", Style::default().fg(Color::Gray), 1),
             Kind::Tool(ToolState::Ok) => ("✓", Style::default().fg(Color::DarkGray), 1),
             Kind::Tool(ToolState::Failed) => ("✗", Style::default().fg(Color::Red), 1),
+            Kind::Tool(ToolState::Interrupted) => ("■", Style::default().fg(Color::Gray), 1),
             Kind::Ask(AskState::Pending) => ("?", Style::default().fg(Color::Black).bg(Color::Magenta), 3),
             Kind::Ask(AskState::Allowed) => ("✓", Style::default().fg(Color::Magenta), 1),
             Kind::Ask(AskState::Denied) => ("✗", Style::default().fg(Color::Magenta), 1),

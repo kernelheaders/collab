@@ -358,7 +358,7 @@ impl App {
                 at: e.at.clone(),
                 who: e.who.clone(),
                 agent: e.agent.map(|i| self.agents[i].name.clone()),
-                kind: e.kind,
+                kind: if e.kind == Kind::Tool(ToolState::Interrupted) { Kind::Tool(ToolState::Running) } else { e.kind },
                 text: e.text.clone(),
                 detail: e.detail.clone(),
                 fold: e.fold,
@@ -379,7 +379,7 @@ impl App {
     }
 
     /// The stream a last collab kept, if any, as it was but nothing live:
-    /// an ask unanswered is withdrawn, a call still running failed.
+    /// an ask unanswered is withdrawn, a call still running was interrupted.
     pub(super) fn restore(&mut self) -> bool {
         let file = self.paths.data.join(STREAM_FILE);
         let Ok(text) = std::fs::read_to_string(&file) else { return false };
@@ -393,7 +393,7 @@ impl App {
             }
             let kind = match k.kind {
                 Kind::Ask(AskState::Pending) => Kind::Ask(AskState::Withdrawn),
-                Kind::Tool(ToolState::Running) => Kind::Tool(ToolState::Failed),
+                Kind::Tool(ToolState::Running) => Kind::Tool(ToolState::Interrupted),
                 kind => kind,
             };
             let agent = k.agent.and_then(|n| agents::find(&self.agents, &n));

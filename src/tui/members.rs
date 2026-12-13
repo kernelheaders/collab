@@ -136,8 +136,8 @@ impl App {
         e.kind = Kind::Tool(if is_error { ToolState::Failed } else { ToolState::Ok });
         // a failure is worth seeing even after later calls
         e.hidden &= !is_error;
-        e.took = Some(e.since.elapsed());
-        if let Some(t) = took(e.since.elapsed()) {
+        let waited = *e.took.get_or_insert_with(|| e.since.elapsed());
+        if let Some(t) = took(waited) {
             e.text.push_str(" · ");
             e.text.push_str(&t);
         }
@@ -158,6 +158,25 @@ impl App {
         e.ci = out.filter(|_| e.text.contains("gh ")).and_then(ci::read);
         e.diags = out.filter(|_| e.text.contains("cargo ")).and_then(diags::read);
         e.matches = out.filter(|_| e.text.strip_prefix("Bash ").is_some_and(matches::search)).and_then(matches::Matches::read);
+    }
+
+    /// Close calls that can no longer report in this turn. Keep their ids
+    /// so results already in flight can fill the cards without moving the end.
+    pub(super) fn interrupt_tools(&mut self, agent: usize, exited: bool) {
+        let now = Instant::now();
+        for &ix in self.tools.values() {
+            let e = &self.entries[ix];
+            if e.agent != Some(agent) || e.kind != Kind::Tool(ToolState::Running) {
+                continue;
+            }
+            if !exited && (e.bg.is_some() || self.tools.get(&e.under).is_some_and(|&parent| self.entries[parent].bg.is_some())) {
+                continue;
+            }
+            let e = &mut self.entries[ix];
+            e.kind = Kind::Tool(ToolState::Interrupted);
+            e.took = Some(now.saturating_duration_since(e.since));
+            self.runs[agent] = None;
+        }
     }
 
     /// `$ command`: the person's own shell command, run in the project; its

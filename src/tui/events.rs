@@ -811,6 +811,7 @@ impl App {
                 }
                 // a failure nobody asked for, not a /stop
                 let failed = is_error && !self.agents[i].stopped && !error.is_empty();
+                self.interrupt_tools(i, false);
                 self.withdraw_asks(i);
                 self.runs[i] = None;
                 self.live[i] = None;
@@ -1216,6 +1217,7 @@ impl App {
                     && let Some(lost) = self.agents[i].harness.features().lost_session
                     && std::fs::read_to_string(self.paths.data.join(format!("{name}.stderr"))).is_ok_and(|e| e.contains(lost)) =>
             {
+                self.interrupt_tools(i, true);
                 let a = &mut self.agents[i];
                 a.on_exit();
                 a.resuming = false;
@@ -1277,6 +1279,7 @@ impl App {
                 for id in subs {
                     self.agent_event(i, AgentEvent::ToolResult { id, is_error: true, text: "its member's process ended before the report".into() });
                 }
+                self.interrupt_tools(i, true);
                 self.withdraw_asks(i);
                 self.turns[i] = (false, None);
                 self.runs[i] = None;

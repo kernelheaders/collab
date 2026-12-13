@@ -821,10 +821,11 @@ pub(in crate::tui) fn tool_line(text: &str) -> ToolLine<'_> {
 /// A tool call's times as tern takes them, in milliseconds: `at` when it
 /// began (on collab's own clock), `age` while it runs, `took` once it ended.
 /// tern counts the live timer itself and times a run from them.
-pub(super) fn timed(t: Node<Msg>, since: Instant, took: Option<Duration>, running: bool) -> Node<Msg> {
+pub(super) fn timed(t: Node<Msg>, since: Instant, took: Option<Duration>, state: ToolState) -> Node<Msg> {
     match took {
+        Some(d) if state == ToolState::Interrupted => t.prop("took", d.as_millis() as u64),
         Some(d) => t.prop("at", work_at(since)).prop("took", d.as_millis() as u64),
-        None if running => t.prop("at", work_at(since)).prop("age", since.elapsed().as_millis() as u64),
+        None if state == ToolState::Running => t.prop("at", work_at(since)).prop("age", since.elapsed().as_millis() as u64),
         None => t,
     }
 }
@@ -840,6 +841,7 @@ pub(super) fn tool_status(state: ToolState) -> &'static str {
         ToolState::Running => "running",
         ToolState::Ok => "done",
         ToolState::Failed => "error",
+        ToolState::Interrupted => "cancelled",
     }
 }
 

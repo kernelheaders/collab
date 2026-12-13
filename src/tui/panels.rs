@@ -802,6 +802,7 @@ impl App {
                 let (mark, color, time) = match (e.kind, e.took) {
                     (Kind::Tool(ToolState::Running), _) => ("⚙", Color::Yellow, e.since.elapsed()),
                     (Kind::Tool(ToolState::Failed), took) => ("✗", Color::Red, took.unwrap_or_default()),
+                    (Kind::Tool(ToolState::Interrupted), took) => ("■", Color::Gray, took.unwrap_or_default()),
                     (_, took) => ("✓", Color::Green, took.unwrap_or_default()),
                 };
                 lines.push(Line::from(vec![

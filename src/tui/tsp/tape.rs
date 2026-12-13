@@ -291,6 +291,9 @@ impl App {
                         label.replace_range(i..i + 1, ": ");
                     }
                     (format!("asks: {label}"), "ask".to_owned())
+                } else if e.kind == Kind::Tool(ToolState::Interrupted) {
+                    // Tape has no cancelled state; use a closed span without adding a failure.
+                    (format!("{} · interrupted", cut(&e.text, 66)), line.name.to_lowercase())
                 } else {
                     (cut(&e.text, 80), line.name.to_lowercase())
                 };

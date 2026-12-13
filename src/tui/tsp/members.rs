@@ -233,6 +233,7 @@ impl App {
                 let (state, time) = match (state, e.took) {
                     (ToolState::Running, _) => ("run", time.prop("age", e.since.elapsed().as_millis() as u64)),
                     (ToolState::Failed, took) => ("err", time.prop("stopped", took.unwrap_or_default().as_millis() as u64)),
+                    (ToolState::Interrupted, took) => ("cancelled", time.prop("stopped", took.unwrap_or_default().as_millis() as u64)),
                     (_, took) => ("ok", time.prop("stopped", took.unwrap_or_default().as_millis() as u64)),
                 };
                 ui::row()
