@@ -10471,6 +10471,27 @@ fn a_clear_that_cannot_drop_the_tasks_clears_nothing() {
 }
 
 #[test]
+fn a_pending_question_follows_the_renamed_member_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::offline(&["alice"]);
+    app.paths = Paths::new(dir.path().to_owned(), dir.path().join("sock"));
+    app.paths.make_data().unwrap();
+    let questions: Vec<crate::store::questions::Question> = serde_json::from_str(
+        r#"[{"header":"Format","question":"Which format?","options":[{"label":"SQL","description":"Database"},{"label":"Text","description":"File"}]}]"#,
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    app.hub.set_listener(tx);
+    let crate::runtime::hub::Ask::Sent(id) = app.hub.open_question("alice", &questions, || false).unwrap() else { panic!("question not sent") };
+    app.posted(rx.try_recv().unwrap());
+    assert_eq!((app.questions[0].id, app.questions[0].member.as_str()), (id, "alice"));
+    app.submit("/rename @alice ann");
+    assert_eq!(app.agents[0].name, "ann");
+    assert_eq!((app.questions[0].id, app.questions[0].member.as_str()), (id, "ann"));
+    assert_eq!(app.questions[0].questions, questions);
+}
+
+#[test]
 fn a_renamed_member_keeps_its_task_and_conversation_under_its_new_name() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::offline(&["alice", "bob"]);

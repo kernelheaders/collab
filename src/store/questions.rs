@@ -228,4 +228,31 @@ mod tests {
         assert_eq!(post.about.whom.as_deref(), Some("rob"));
         assert_eq!(s.unread_question_answers().unwrap(), [("rob".into(), 8, post.body.clone())]);
     }
+
+    #[test]
+    fn a_renamed_member_recovers_only_its_unread_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let dsn = format!("file://{}", dir.path().join("db").display());
+        let db = stoolap::Database::open(&dsn).unwrap();
+        init_schema(&db).unwrap();
+        let s = Session::new(db.clone()).unwrap();
+        s.join("ann").unwrap();
+        let about = About { whom: Some("ann".into()), step: Some(ANSWER.into()), ..About::default() };
+        for id in [1, 3] {
+            s.post_question(id, "ann", &example(), "Question sent.").unwrap();
+            assert!(s.settle_question(id, id + 1, "person", "The user answered.", &about).unwrap());
+        }
+        s.set_seen("ann", 2).unwrap();
+        s.rename_member("ann", "rob", false).unwrap();
+        drop(s);
+        db.close().unwrap();
+
+        let db = stoolap::Database::open(&dsn).unwrap();
+        let s = Session::new(db).unwrap();
+        assert_eq!(s.unread_question_answers().unwrap(), [("rob".into(), 4, "The user answered.".into())]);
+        s.rename_member("rob", "ann", true).unwrap();
+        assert_eq!(s.unread_question_answers().unwrap(), [("ann".into(), 4, "The user answered.".into())]);
+        s.set_seen("ann", 4).unwrap();
+        assert!(s.unread_question_answers().unwrap().is_empty());
+    }
 }

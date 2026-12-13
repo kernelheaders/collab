@@ -562,6 +562,9 @@ impl App {
         new.clone_into(&mut a.name);
         a.dir = dir;
         a.renamed_from = Some(old.to_owned());
+        for card in self.questions.iter_mut().filter(|card| card.member == old) {
+            new.clone_into(&mut card.member);
+        }
         agents::keep_renamed(&self.paths, old, new);
         rename_context(&self.paths, old, new);
         if let Some(u) = self.usages.remove(old) {

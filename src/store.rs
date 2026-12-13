@@ -1048,6 +1048,7 @@ impl Session {
             "UPDATE votes SET voter = $2 WHERE voter = $1",
             "UPDATE polls SET author = $2 WHERE author = $1",
             "UPDATE pending_questions SET member = $2 WHERE member = $1",
+            "UPDATE messages SET whom = $2 WHERE kind = 'ask' AND whom = $1",
             if undo {
                 "DELETE FROM renames WHERE id = (SELECT MAX(id) FROM renames WHERE old = $2 AND new = $1)"
             } else {
