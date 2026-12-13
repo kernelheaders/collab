@@ -17,9 +17,11 @@
 use super::*;
 
 const LIMIT: i64 = 30;
-const CURSOR: &str = "SELECT through FROM report_state WHERE id = 1";
-const ADVANCE: &str = "INSERT INTO report_state (id, through) VALUES (1, $1) \
-    ON CONFLICT (id) DO UPDATE SET through = $1 WHERE report_state.through < $1";
+const CURSOR: &str = "SELECT through, message_through FROM report_state WHERE id = 1";
+const ADVANCE: &str = "INSERT INTO report_state (id, through, message_through) VALUES (1, $1, $2) \
+    ON CONFLICT (id) DO UPDATE SET through = $1, message_through = $2 WHERE report_state.through < $1";
+const REPORT_MESSAGES: &str = "SELECT id, kind, body FROM messages WHERE id > $1 AND id <= $2 \
+    AND author <> $3 AND author <> 'collab' ORDER BY id DESC";
 const TOTALS: &str = "SELECT COUNT(*), COUNT(CASE WHEN status = 'done' THEN 1 END), MAX(report_seq), \
     COUNT(CASE WHEN status = 'done' AND report_seq > $2 THEN 1 END) \
     FROM tasks WHERE report_seq > $1 AND status IN ('done', 'dropped')";
@@ -43,6 +45,9 @@ pub struct ReportBatch {
     pub tasks: Vec<ReportTask>,
     pub more_done: i64,
     pub more_dropped: i64,
+    pub message_since: Option<i64>,
+    pub told: Vec<(i64, String)>,
+    pub more_told: bool,
 }
 
 pub(crate) struct ReportReady {
@@ -66,7 +71,19 @@ impl Session {
         if self.db.query_opt::<i64, _>("SELECT id FROM tasks WHERE status IN ('open', 'claimed', 'review') LIMIT 1", ())?.is_some() {
             return Ok(None);
         }
-        let since = if report { self.db.query_opt::<i64, _>(CURSOR, ())?.unwrap_or(0) } else { notify_after.unwrap_or(i64::MAX) };
+        let (since, message_since) = if report {
+            let mut rows = self.db.query(CURSOR, ())?;
+            if rows.advance() {
+                let row = rows.current_row();
+                (int(row, 0), row.get(1).and_then(Value::as_int64))
+            } else if let Some(err) = rows.error() {
+                return Err(err);
+            } else {
+                (0, None)
+            }
+        } else {
+            (notify_after.unwrap_or(i64::MAX), None)
+        };
         let (total, done, through, finished) = {
             let mut rows = self.db.query(TOTALS, (since, notify_after.unwrap_or(i64::MAX)))?;
             if !rows.advance() {
@@ -81,7 +98,8 @@ impl Session {
         if !report || done == 0 {
             return Ok(Some(ReportReady { through, finished, batch: None }));
         }
-        let mut batch = ReportBatch { through, tasks: Vec::new(), more_done: done, more_dropped: total - done };
+        let mut batch =
+            ReportBatch { through, tasks: Vec::new(), more_done: done, more_dropped: total - done, message_since, told: Vec::new(), more_told: false };
         let mut rows = self.db.query(TASKS, (since, LIMIT))?;
         while rows.advance() {
             let r = rows.current_row();
@@ -104,17 +122,28 @@ impl Session {
         rows.error().map_or(Ok(Some(ReportReady { through, finished, batch: Some(batch) })), Err)
     }
 
+    pub(crate) fn report_messages(&self, since: i64, through: i64, person: &str, mut each: impl FnMut(i64, &str, &str) -> bool) -> Result<()> {
+        let mut rows = self.db.query(REPORT_MESSAGES, (since, through, person))?;
+        while rows.advance() {
+            let r = rows.current_row();
+            if !each(int(r, 0), text(r, 1), text(r, 2)) {
+                break;
+            }
+        }
+        rows.error().map_or(Ok(()), Err)
+    }
+
     /// The advisor's report turn finished normally without a group post.
-    pub fn advance_report(&self, through: i64) -> Result<()> {
-        self.db.execute(ADVANCE, (through,))?;
+    pub fn advance_report(&self, through: i64, message_through: i64) -> Result<()> {
+        self.db.execute(ADVANCE, (through, message_through))?;
         Ok(())
     }
 
     /// Keep the visible post and its report boundary together. A partial
     /// transaction leaves the report eligible, not posted twice after restart.
-    pub fn post_report(&self, id: i64, author: &str, kind: &str, body: &str, through: i64) -> Result<bool> {
+    pub fn post_report(&self, id: i64, author: &str, kind: &str, body: &str, through: i64, message_through: i64) -> Result<bool> {
         let mut tx = self.db.begin()?;
-        if tx.execute(ADVANCE, (through,))? == 0 {
+        if tx.execute(ADVANCE, (through, message_through))? == 0 {
             return Ok(false);
         }
         tx.execute("INSERT INTO messages (id, author, kind, body) VALUES ($1, $2, $3, $4)", (id, author, kind, body))?;
@@ -145,7 +174,7 @@ mod tests {
         task(&s, 7, None);
         let first = s.report_batch().unwrap().unwrap();
         assert_eq!(first.tasks[0].id, 7);
-        s.advance_report(first.through).unwrap();
+        s.advance_report(first.through, 0).unwrap();
         task(&s, 3, Some("bob"));
         assert!(s.report_batch().unwrap().is_none());
         assert!(s.review(3, false, "Check again").unwrap());
@@ -198,11 +227,11 @@ mod tests {
         task(&s, 1, None);
         let batch = s.report_batch().unwrap().unwrap();
         s.post(1, "sam", "say", "hello", &About::default()).unwrap();
-        assert!(s.post_report(1, "eve", "answer", "Report", batch.through).is_err());
+        assert!(s.post_report(1, "eve", "answer", "Report", batch.through, 1).is_err());
         assert_eq!(s.report_batch().unwrap().as_ref(), Some(&batch));
-        assert!(s.post_report(2, "eve", "answer", "Report", batch.through).unwrap());
-        assert!(!s.post_report(3, "eve", "answer", "Duplicate", batch.through).unwrap());
-        s.advance_report(batch.through - 1).unwrap();
+        assert!(s.post_report(2, "eve", "answer", "Report", batch.through, 1).unwrap());
+        assert!(!s.post_report(3, "eve", "answer", "Duplicate", batch.through, 3).unwrap());
+        s.advance_report(batch.through - 1, 3).unwrap();
         drop(s);
 
         let db = Database::open(&url).unwrap();
@@ -213,5 +242,7 @@ mod tests {
         s.messages_after(0, 10, &mut msgs).unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1].body, "Report");
+        task(&s, 2, None);
+        assert_eq!(s.report_batch().unwrap().unwrap().message_since, Some(1));
     }
 }

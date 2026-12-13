@@ -768,8 +768,8 @@ impl Hub {
     ) -> stoolap::Result<i64> {
         let id = st.next_msg;
         let report = st.report.post_through(author, kind);
-        if let Some(through) = report {
-            if !st.session.post_report(id, author, kind, body, through)? {
+        if let Some((through, message_through)) = report {
+            if !st.session.post_report(id, author, kind, body, through, message_through)? {
                 return Err(stoolap::Error::internal("this advisor report is already complete"));
             }
             st.report.record_post(id);

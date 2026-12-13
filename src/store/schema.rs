@@ -118,6 +118,7 @@ pub fn init_schema(db: &Database) -> Result<()> {
         "ALTER TABLE tasks ADD COLUMN parent INTEGER",
         "ALTER TABLE tasks ADD COLUMN done_at TEXT",
         "ALTER TABLE tasks ADD COLUMN report_seq INTEGER",
+        "ALTER TABLE report_state ADD COLUMN message_through INTEGER",
         "ALTER TABLE agents ADD COLUMN approved TEXT",
         // a task's acceptance criteria, one per line
         "ALTER TABLE tasks ADD COLUMN accept TEXT",
