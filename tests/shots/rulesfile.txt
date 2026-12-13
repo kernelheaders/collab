@@ -1,0 +1,43 @@
+# a rules file collab cannot read: the group check says why once, as every
+# member's call is refused then, and says it once more when it can read it
+# real time for the check, every 15 s, in a pane under collab's: settle's
+# waits are app time, a run may take up to 20 s, and the terminal screen
+# comes back blank once a pane under it closes. A key in collab's pane
+# after each wakes its loop, which runs the check
+split down
+click 600 500
+run "sleep 15" done
+click 600 150
+type "a"
+wait 500
+key BackSpace
+wait 1500
+click 600 500
+run "sleep 15" done
+click 600 150
+type "a"
+wait 500
+key BackSpace
+wait 1500
+click 600 500
+run "sleep 15" done
+click 600 150
+type "a"
+wait 500
+key BackSpace
+wait 1500
+click 600 500
+run "sleep 15" done
+click 600 150
+type "a"
+wait 500
+key BackSpace
+wait 1500
+click 600 500
+run "sleep 15" done
+click 600 150
+type "a"
+wait 500
+key BackSpace
+wait 1500
+shot rulesfile

@@ -629,10 +629,27 @@ fn a_rules_file_collab_cannot_read_refuses_the_call() {
     let event = json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "ls" } }).to_string();
     let out: serde_json::Value = serde_json::from_str(&hook(dir.path(), None, &event).unwrap()).unwrap();
     assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(out["hookSpecificOutput"]["permissionDecisionReason"], format!("collab's rule: {UNREAD_RULES}"));
+    let said = format!("collab could not read its rules file {}. Tell the person.", dir.path().join(FILE).display());
+    assert_eq!(out["hookSpecificOutput"]["permissionDecisionReason"], format!("collab's rule: {said}"));
     // a Codex member's call is refused the same
     let input = json!({ "command": "ls" });
-    assert_eq!(refusal(dir.path(), None, "Bash", &input, Path::new(""), true, false).as_deref(), Some(UNREAD_RULES));
+    assert_eq!(refusal(dir.path(), None, "Bash", &input, Path::new(""), true, false), Some(said));
+    // a byte that is not UTF-8: the file cannot be read, its line named
+    std::fs::remove_dir(dir.path().join(FILE)).unwrap();
+    std::fs::write(dir.path().join(FILE), b"Bash | a | b\n# ok\nBash | \xff | c\n").unwrap();
+    assert_eq!(read(dir.path()), Err("line 3 is not UTF-8".into()));
+    assert!(refusal(dir.path(), None, "Bash", &input, Path::new(""), true, false).is_some());
+    // no file: no rule
+    std::fs::remove_file(dir.path().join(FILE)).unwrap();
+    assert_eq!(read(dir.path()), Ok(String::new()));
+    assert_eq!(refusal(dir.path(), None, "Bash", &input, Path::new(""), true, false), None);
+}
+
+#[test]
+fn the_lines_a_rule_needs_two_bars_for_are_named() {
+    assert_eq!(ignored("# a comment\n\nBash | sed -i | Use Edit.\nBash | sed -i Use Edit.\n  \nEdit\n"), vec![4, 6]);
+    // collab's own first rules are all read
+    assert_eq!(ignored(DEFAULT), Vec::<usize>::new());
 }
 
 #[test]

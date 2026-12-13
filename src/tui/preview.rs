@@ -110,6 +110,7 @@ impl App {
             poll_at: (0, 0),
             delivery: delivery::State::new(mpsc::channel().0),
             checked: None,
+            rules_said: Ok(Vec::new()),
             clear_reads: None,
             unread: Vec::new(),
             opened: Vec::new(),

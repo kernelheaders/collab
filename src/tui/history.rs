@@ -248,6 +248,40 @@ impl App {
         self.entry("collab", None, Kind::Error, text, String::new());
     }
 
+    /// The group check's look at the rules file: an error line when it
+    /// cannot be read, as every member's call is refused then, and one for
+    /// each line it ignores; an info line when it can be read again. Each
+    /// is said once, while what is wrong stays the same.
+    pub(super) fn check_rules(&mut self) {
+        let path = self.paths.data.join(crate::rules::FILE);
+        let now = crate::rules::read(&self.paths.data)
+            .map(|rules| {
+                let ignored = crate::rules::ignored(&rules).into_iter();
+                ignored.map(|n| format!("collab ignores line {n} of its rules file {}: it needs two | marks.", path.display())).collect()
+            })
+            .map_err(|why| {
+                format!(
+                    "collab could not read its rules file {}: {why}. collab refuses every tool call of every member until it can read this file.",
+                    path.display()
+                )
+            });
+        if now == self.rules_said {
+            return;
+        }
+        let new: Vec<String> = match (&now, &self.rules_said) {
+            (Err(why), _) => vec![why.clone()],
+            (Ok(lines), Ok(said)) => lines.iter().filter(|l| !said.contains(l)).cloned().collect(),
+            (Ok(lines), Err(_)) => {
+                self.info("collab reads its rules file again.".into());
+                lines.clone()
+            }
+        };
+        for line in new {
+            self.error(line);
+        }
+        self.rules_said = now;
+    }
+
     /// The last posts before this start, then a rule where it begins: a
     /// restart keeps what was said in sight. False when there
     /// was nothing before.

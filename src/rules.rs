@@ -1523,7 +1523,7 @@ pub(crate) const RULE_ASK: &str = "collab asks the person: ";
 /// is broken, a file of collab's is edited by member `name`, or `name`
 /// makes the call it loops on once more; nothing (the
 /// call goes on) otherwise, also when there is no rules file. A rules
-/// file it cannot read (`UNREAD_RULES`) and an event it cannot read
+/// file it cannot read (`unread_rules`) and an event it cannot read
 /// (`unread`) are refused: collab cannot say what the call does. A Move Lines call that
 /// passes is asked of collab, which answers it as the member's mode says
 /// and keeps the answer for that one call (`move_lines::grant`); with no
@@ -1559,11 +1559,33 @@ pub fn hook(data: &Path, name: Option<&str>, event: &str) -> Option<String> {
     Some(decided(decision, &reason))
 }
 
+/// The rules file's text: none is no rule (empty); one there that cannot
+/// be read gives why, the line with a byte that is not UTF-8 by number.
+pub fn read(data: &Path) -> Result<String, String> {
+    match std::fs::read(data.join(FILE)) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|e| {
+            let line = e.as_bytes()[..e.utf8_error().valid_up_to()].iter().filter(|b| **b == b'\n').count() + 1;
+            format!("line {line} is not UTF-8")
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The numbers of the rules' lines `broken` skips: not blank nor a
+/// comment, without the two | marks a rule needs.
+pub fn ignored(rules: &str) -> Vec<usize> {
+    let rule = |l: &str| l.is_empty() || l.starts_with('#') || l.matches('|').count() >= 2;
+    rules.lines().enumerate().filter(|(_, l)| !rule(l.trim())).map(|(i, _)| i + 1).collect()
+}
+
+/// The refusal when the rules file is there but cannot be read.
+fn unread_rules(data: &Path) -> String {
+    format!("collab could not read its rules file {}. Tell the person.", data.join(FILE).display())
+}
+
 /// The hook's refusal of a call it could not read, `why` in collab's log
 /// for the person: the member is told to tell them.
-/// The refusal when the rules file is there but cannot be read.
-pub(crate) const UNREAD_RULES: &str = "collab could not read its rules file. Tell the person.";
-
 pub fn unread(why: &str) -> String {
     crate::log!("collab hook: a tool call was refused: {why}");
     decided("deny", "collab's rule: collab could not read this tool call. Tell the person.")
@@ -1685,12 +1707,11 @@ pub(crate) fn verdict_at(
         .or_else(|| looped(data, name?, original_tool, tool_input))
         .or_else(|| {
             // no file is no rule; a file collab cannot read hides rules, so the call is refused
-            let rules = match std::fs::read_to_string(data.join(FILE)) {
+            let rules = match read(data) {
                 Ok(rules) => rules,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(e) => {
-                    crate::log!("collab rules: {} cannot be read: {e}", data.join(FILE).display());
-                    return Some(UNREAD_RULES.to_owned());
+                Err(why) => {
+                    crate::log!("collab rules: {} cannot be read: {why}", data.join(FILE).display());
+                    return Some(unread_rules(data));
                 }
             };
             let edit_rule = |path: &str| {

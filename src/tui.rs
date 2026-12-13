@@ -747,6 +747,9 @@ struct App {
     poll_at: (i64, usize),
     delivery: delivery::State,
     checked: Option<std::time::Instant>,
+    /// What the last group check said of the rules file: why it cannot be
+    /// read, else the lines it ignores; said again only when it changes.
+    rules_said: Result<Vec<String>, String>,
     /// A /clear's notice waits for the branches: false till a git read
     /// that starts after it runs, true while that one runs.
     clear_reads: Option<bool>,

@@ -278,7 +278,7 @@ fn the_hook_refuses_when_stdin_fails_stdout_fails_or_the_rules_cannot_be_read() 
     let mut child = hook().stdin(Stdio::piped()).spawn().unwrap();
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), br#"{"tool_name":"Bash","tool_input":{"command":"ls"}}"#).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(denied(&out), "collab's rule: collab could not read its rules file. Tell the person.");
+    assert_eq!(denied(&out), format!("collab's rule: collab could not read its rules file {}. Tell the person.", data.path().join("rules").display()));
     assert!(last_log().starts_with("collab rules: ") && last_log().contains("cannot be read"), "{}", last_log());
 }
 

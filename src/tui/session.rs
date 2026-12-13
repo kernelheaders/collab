@@ -165,6 +165,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         poll_at: (0, 0),
         delivery: delivery::State::new(agent_tx),
         checked: None,
+        rules_said: Ok(Vec::new()),
         clear_reads: None,
         unread: Vec::new(),
         opened: Vec::new(),

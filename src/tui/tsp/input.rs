@@ -669,6 +669,7 @@ impl App {
                 self.announce_update();
                 self.refresh_git();
                 self.retitle();
+                self.check_rules();
                 // kept as it goes too, so a crash loses no more than this
                 let _ = self.keep();
                 self.checked = Some(Instant::now());

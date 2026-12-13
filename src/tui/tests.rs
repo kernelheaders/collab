@@ -10369,3 +10369,46 @@ fn an_always_allow_notice_hides_the_keys_in_its_arguments() {
         }
     }
 }
+
+#[test]
+fn the_group_check_says_once_why_the_rules_file_cannot_be_read_and_when_it_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app();
+    app.paths.data = dir.path().to_path_buf();
+    let file = dir.path().join(crate::rules::FILE);
+    let path = file.display().to_string();
+    let start = app.entries.len();
+    let said = |app: &App| {
+        let kind = |k: Kind| {
+            if k == Kind::Error {
+                "error"
+            } else if k == Kind::Info {
+                "info"
+            } else {
+                "other"
+            }
+        };
+        app.entries[start..].iter().map(|e| format!("{}: {}", kind(e.kind), e.text)).collect::<Vec<_>>()
+    };
+    // no file: nothing to say
+    app.check_rules();
+    assert_eq!(said(&app), Vec::<String>::new());
+    // one line without its two | marks: said once
+    std::fs::write(&file, "Bash | sed -i | Use Edit.\nBash | rm -rf Use rm -r.\n").unwrap();
+    app.check_rules();
+    app.check_rules();
+    assert_eq!(said(&app), [format!("error: collab ignores line 2 of its rules file {path}: it needs two | marks.")]);
+    // the file cannot be read: said once, however many checks
+    std::fs::write(&file, b"Bash | \xff | x\n").unwrap();
+    app.check_rules();
+    app.check_rules();
+    let unread = format!(
+        "error: collab could not read its rules file {path}: line 1 is not UTF-8. collab refuses every tool call of every member until it can read this file."
+    );
+    assert_eq!(said(&app)[1..], [unread]);
+    // read again: the person hears the refusals ended
+    std::fs::write(&file, "Bash | sed -i | Use Edit.\n").unwrap();
+    app.check_rules();
+    app.check_rules();
+    assert_eq!(said(&app)[2..], ["info: collab reads its rules file again.".to_owned()]);
+}
