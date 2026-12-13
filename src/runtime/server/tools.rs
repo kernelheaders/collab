@@ -859,7 +859,9 @@ impl Conn {
                 if a.plan {
                     return review_plan(&self.hub, &self.name, a.id, a.approve, note, &findings, &nits, &mut b.text).map_err(db).map(Some);
                 }
-                review(&self.hub, &self.root, &self.data, &self.name, a.id, a.approve, note, &findings, &checked, &nits, &mut b.text).map_err(db).map(Some)
+                review(&self.hub, &self.root, &self.data, &self.name, a.id, a.approve, note, &findings, &checked, &nits, stop, &mut b.text)
+                    .map_err(db)
+                    .map(Some)
             }
             "ready" => self.ready(&mut b.text, &mut b.scratch).map_err(db).map(Some),
             // a measurement kept with its task and its commit, said with the

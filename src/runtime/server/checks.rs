@@ -305,7 +305,7 @@ impl PendingCheck {
                     }
                     return;
                 }
-                match review(hub, root, data, SYSTEM, id, false, &note, &[why.as_str()], &[], &[], &mut out) {
+                match review(hub, root, data, SYSTEM, id, false, &note, &[why.as_str()], &[], &[], None, &mut out) {
                     Ok(true) => Ok(0),
                     _ => hub.notice_to("check", &format!("✗ task {id}: {note}, so it is not approved: {why}"), Some(owner), about("check.fail")),
                 }
@@ -453,10 +453,15 @@ pub fn finish_rebases(hub: &Hub, root: &Path, data: &Path) {
         let Some(owner) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".moving")) else { continue };
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let mut lines = text.lines();
-        let (Some(approved), Some(rebased), Some(w), None) = (lines.next(), lines.next(), lines.next(), lines.next()) else {
-            crate::log!("collab: a rebase marker that cannot be read was dropped: {}", path.display());
-            let _ = std::fs::remove_file(&path);
-            continue;
+        // two commit ids (sha1 or sha256) and a worktree, nothing more
+        let sha = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let (approved, rebased, w) = match (lines.next(), lines.next(), lines.next(), lines.next()) {
+            (Some(a), Some(r), Some(w), None) if sha(a) && sha(r) => (a, r, w),
+            _ => {
+                crate::log!("collab: a rebase marker that cannot be read was dropped: {}", path.display());
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
         };
         let branch = format!("collab/{owner}");
         let at = git(root, &["rev-parse", "--verify", "--quiet", &branch]);

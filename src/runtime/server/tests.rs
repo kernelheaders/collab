@@ -1008,7 +1008,7 @@ fn task_approval_notices_record_the_current_criteria_only_when_present() {
         }
     });
     let verdict = |id, approve, findings| {
-        assert!(review(&hub, tmp.path(), &paths.data, "bob", id, approve, "verdict", findings, &[], &[], &mut String::new()).unwrap());
+        assert!(review(&hub, tmp.path(), &paths.data, "bob", id, approve, "verdict", findings, &[], &[], None, &mut String::new()).unwrap());
     };
     verdict(1, false, &["$ echo repro"]);
     hub.write(|s| assert!(s.done_as(1, "ann", None, Some("bob"), true, None, &mut String::new()).unwrap().is_none()));
@@ -1280,16 +1280,65 @@ mod check_queue {
         let (hub, root, data) = (f.hub.clone(), f.paths.root.clone(), f.paths.data.clone());
         let approval = thread::spawn(move || {
             let mut out = String::new();
-            let ok = review(&hub, &root, &data, "ann", 1, true, "ok", &[], &[], &[], &mut out).unwrap();
+            let ok = review(&hub, &root, &data, "ann", 1, true, "ok", &[], &[], &[], None, &mut out).unwrap();
             (ok, out)
         });
         thread::sleep(Duration::from_millis(200));
         let mut out = String::new();
-        review(&f.hub, &f.paths.root, &f.paths.data, SYSTEM, 1, false, "its check failed", &["exit 1"], &[], &[], &mut out).unwrap();
+        review(&f.hub, &f.paths.root, &f.paths.data, SYSTEM, 1, false, "its check failed", &["exit 1"], &[], &[], None, &mut out).unwrap();
         drop(guard);
         let (ok, out) = approval.join().unwrap();
         assert!(!ok && out.contains("not in review"), "{out}");
         assert_eq!(f.status(1), "claimed");
+    }
+
+    #[test]
+    fn a_stop_ends_an_approval_s_wait_and_approves_nothing() {
+        let f = Fixture::new();
+        f.prepare(1, "bob");
+        let head = f.commit();
+        f.hub.set_done_at(1, &head).unwrap();
+        let approve = |stop: &AtomicBool| {
+            let mut out = String::new();
+            let ok = review(&f.hub, &f.paths.root, &f.paths.data, "ann", 1, true, "ok", &[], &[], &[], Some(stop), &mut out).unwrap();
+            (ok, out)
+        };
+        let stopped = "Review was stopped before it was accepted. Call review again.";
+        // stopped before it waits
+        let guard = f.hub.lock_check_result(|| false).unwrap();
+        assert_eq!(approve(&AtomicBool::new(true)), (false, stopped.to_owned()));
+        // stopped while it waits
+        let stop = Arc::new(AtomicBool::new(false));
+        let later = stop.clone();
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            later.store(true, Ordering::Release);
+        });
+        assert_eq!(approve(&stop), (false, stopped.to_owned()));
+        stopper.join().unwrap();
+        drop(guard);
+        assert_eq!(f.status(1), "review");
+        assert_eq!(f.hub.approved_at("bob"), None);
+    }
+
+    #[test]
+    fn an_approval_keeps_the_commit_done_before_it_not_a_later_done_s() {
+        let f = Fixture::new();
+        f.prepare(1, "bob");
+        let done = f.commit();
+        f.hub.set_done_at(1, &done).unwrap();
+        let later = f.commit();
+        // a second done of the task comes in as soon as the approval lets
+        // check_result go
+        let hub = f.hub.clone();
+        let again = later.clone();
+        super::review::AFTER_WRITE.with(|h| *h.borrow_mut() = Some(Box::new(move || hub.set_done_at(1, &again).unwrap())));
+        let mut out = String::new();
+        let ok = review(&f.hub, &f.paths.root, &f.paths.data, "ann", 1, true, "ok", &[], &[], &[], None, &mut out).unwrap();
+        super::review::AFTER_WRITE.with(|h| *h.borrow_mut() = None);
+        assert!(ok, "{out}");
+        assert_eq!(f.hub.done_at(1).as_deref(), Some(&*later));
+        assert_eq!(f.hub.approved_at("bob").as_deref(), Some(&*done));
     }
 
     #[test]
@@ -1346,6 +1395,10 @@ mod check_queue {
         assert!(!marker.exists());
         // a marker cut while it was written is dropped, and nothing is said
         std::fs::write(&marker, format!("{approved}\n")).unwrap();
+        finish_rebases(&f.hub, root, &f.paths.data);
+        assert!(!marker.exists() && f.posts.try_recv().is_err());
+        // so is one with three lines that are not two commits
+        std::fs::write(&marker, format!("{approved}\nabcdef界\n{}\n", w.display())).unwrap();
         finish_rebases(&f.hub, root, &f.paths.data);
         assert!(!marker.exists() && f.posts.try_recv().is_err());
     }
@@ -1678,7 +1731,7 @@ mod check_queue {
         // approve a commit that would otherwise be rebased and merged.
         let db = Database::open(&f.paths.dsn).unwrap();
         db.execute("ALTER TABLE tasks DROP COLUMN accept", ()).unwrap();
-        let err = review(&f.hub, root, &f.paths.data, "person", 1, true, "approved", &[], &[], &[], &mut String::new()).unwrap_err();
+        let err = review(&f.hub, root, &f.paths.data, "person", 1, true, "approved", &[], &[], &[], None, &mut String::new()).unwrap_err();
         assert!(err.to_string().contains("Could not read acceptance criteria for task 1"), "{err}");
         assert!(f.posts.try_iter().all(|p| p.about.step.as_deref() != Some("review.approve")));
         assert_eq!(f.status(1), "review");

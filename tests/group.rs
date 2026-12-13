@@ -742,7 +742,7 @@ fn alone_with_a_person_a_finished_task_waits_for_their_review() {
     );
     // their /review approves it, as a member's review does
     let mut out = String::new();
-    assert!(collab::runtime::server::review(&g.hub, &g.paths.root, &g.paths.data, "semih", 1, true, "good", &[], &[], &[], &mut out).unwrap(), "{out}");
+    assert!(collab::runtime::server::review(&g.hub, &g.paths.root, &g.paths.data, "semih", 1, true, "good", &[], &[], &[], None, &mut out).unwrap(), "{out}");
     assert!(a.call("read", json!({})).0.contains("@semih approved task 1 by @alice"));
     // a member here reviews, as before
     g.hub.set_roster(vec!["alice".into(), "bob".into()]);
@@ -1942,7 +1942,7 @@ fn an_approval_as_a_no_commit_review_opens_merges_nothing() {
     let mut t = String::new();
     assert!(g.hub.write(|s| s.done_as(1, "alice", Some("x"), Some("bob"), true, None, &mut t)).unwrap().is_none());
     let mut out = String::new();
-    assert!(server::review(&g.hub, &g.paths.root, &g.paths.data, "bob", 1, true, "ok", &[], &[], &[], &mut out).unwrap(), "{out}");
+    assert!(server::review(&g.hub, &g.paths.root, &g.paths.data, "bob", 1, true, "ok", &[], &[], &[], None, &mut out).unwrap(), "{out}");
     assert_eq!(g.hub.approved_at("alice"), None);
     assert_eq!(git(&["rev-parse", "main"]), base);
     let (t, _) = a.call("read", json!({}));

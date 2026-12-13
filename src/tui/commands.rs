@@ -209,6 +209,7 @@ impl App {
                     findings,
                     &[],
                     nits,
+                    None,
                     &mut out,
                 ) {
                     Ok(sent) => {

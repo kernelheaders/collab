@@ -173,6 +173,12 @@ pub(super) fn patch_id(dir: &Path, commit: &str) -> Option<String> {
     out.split_whitespace().next().map(str::to_owned)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs in review once it has let check_result go: a test's later done.
+    pub(super) static AFTER_WRITE: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// `reviewer`'s review of task `id` (a member's `review` tool, or the
 /// person's /review): approves it or sends it back with `note`, the
 /// `findings` that must change before a merge, what it `checked` (looked at,
@@ -193,14 +199,19 @@ pub fn review(
     findings: &[&str],
     checked: &[&str],
     nits: &[&str],
+    stop: Option<&AtomicBool>,
     out: &mut String,
 ) -> stoolap::Result<bool> {
     // a check that has ended gives its result under check_result: an
-    // approval waits for it. A send-back takes no lock, as a check's own
-    // send-back holds it
+    // approval waits for it, or for `stop`, the member's /stop. A send-back
+    // takes no lock, as a check's own send-back holds it
     let result = if approve {
-        let Some(guard) = hub.lock_check_result(|| false) else {
-            out.push_str("Collab is stopping. Call review again after it starts.");
+        let stopped = || stop.is_some_and(|s| s.load(Ordering::Acquire));
+        let Some(guard) = hub.lock_check_result(stopped) else {
+            out.push_str(match stopped() {
+                true => "Review was stopped before it was accepted. Call review again.",
+                false => "Collab is stopping. Call review again after it starts.",
+            });
             return Ok(false);
         };
         Some(guard)
@@ -236,7 +247,13 @@ pub fn review(
         s.review(id, approve, note)?;
         Ok(Ok((owner, title, s.pr(id)?, s.no_commit(id)?, accept)))
     })?;
+    // what was done is what may be merged: read under check_result, which a
+    // later done takes before it moves done_at. A commit added after done
+    // waits for its own review; a task with no done commit approves none
+    let done = task.as_ref().ok().filter(|t| !t.3).and_then(|_| hub.done_at(id));
     drop(result);
+    #[cfg(test)]
+    AFTER_WRITE.with(|f| f.borrow().as_ref().map(|f| f()));
     let (owner, title, pr, none, accept) = match task {
         Ok(t) => t,
         Err(why) => {
@@ -244,15 +261,10 @@ pub fn review(
             return Ok(false);
         }
     };
-    // what was done is what may be merged: a commit added after done waits
-    // for its own review. An approval of an earlier task keeps a later
-    // approved commit that has its change, as it was or rebased: git cherry
-    // marks none of its commits "+", not in the later one
-    // with no commit, nothing of it merges and the branch keeps its approval
-    let done = match none {
-        true => None,
-        false => hub.done_at(id).or_else(|| git(root, &["rev-parse", "--verify", "--quiet", &format!("collab/{owner}")])),
-    };
+    // An approval of an earlier task keeps a later approved commit that has
+    // its change, as it was or rebased: git cherry marks none of its commits
+    // "+", not in the later one. With no commit, nothing of it merges and the
+    // branch keeps its approval
     // a pull request merges on GitHub: the owner's branch keeps its approval
     let merges = pr.is_none() && !none;
     if approve
