@@ -159,6 +159,11 @@ pub enum Provider {
 impl Provider {
     pub const ALL: [Self; 1] = [Self::Codex];
 
+    /// The account behind the group's shared sign-in, usage and API key.
+    pub const fn group_account() -> Self {
+        Self::Codex
+    }
+
     pub fn named(id: &str) -> Option<Self> {
         if id == "openai" { Some(Self::Codex) } else { Self::ALL.into_iter().find(|p| p.id() == id) }
     }
@@ -189,7 +194,29 @@ impl Provider {
     }
 
     pub fn for_model(model: &str) -> Option<Self> {
-        (super::Kind::of(Some(&super::openai_of(model))) == super::Kind::OpenAi).then_some(Self::Codex)
+        match super::Kind::of(Some(model)) {
+            super::Kind::Wrapper => Some(Self::Codex),
+            kind => Self::for_kind(kind),
+        }
+    }
+
+    pub const fn for_kind(kind: super::Kind) -> Option<Self> {
+        match kind {
+            super::Kind::OpenAi => Some(Self::Codex),
+            _ => None,
+        }
+    }
+
+    pub fn sign_in_cli(self, out: &mut dyn std::io::Write, browser: bool, stop: &AtomicBool) -> Result<(), String> {
+        match self {
+            Self::Codex => openai::oauth::sign_in(out, browser, stop),
+        }
+    }
+
+    pub fn sign_out_cli(self, out: &mut dyn std::io::Write, stop: &AtomicBool) -> Result<(), String> {
+        match self {
+            Self::Codex => openai::oauth::sign_out(out, stop),
+        }
     }
 
     /// A late paste must not send a sign-in return address to a member.

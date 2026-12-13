@@ -55,10 +55,15 @@ impl State {
 
 impl App {
     pub(super) fn query_external_models(&mut self) {
-        self.query_external_models_with(std::borrow::Cow::Borrowed(std::ffi::OsStr::new(harness::antigravity::PROGRAM)));
+        self.query_external_models_from(None);
     }
 
+    #[cfg(test)]
     pub(super) fn query_external_models_with(&mut self, exe: std::borrow::Cow<'static, std::ffi::OsStr>) {
+        self.query_external_models_from(Some(exe));
+    }
+
+    fn query_external_models_from(&mut self, exe: Option<std::borrow::Cow<'static, std::ffi::OsStr>>) {
         let Some(tx) = self.tx.clone().filter(|_| self.picker.external_job.is_none()) else { return };
         if self.picker.external_error == Some("Antigravity: model query stopped") {
             self.picker.external_error = None;
@@ -66,7 +71,7 @@ impl App {
         let stop = Arc::new(AtomicBool::new(false));
         self.picker.external_job = Some(stop.clone());
         thread::spawn(move || {
-            let result = harness::provider::antigravity_catalog(&exe, &stop).map_err(|e| match e.kind() {
+            let result = harness::provider::antigravity_catalog(exe.as_deref(), &stop).map_err(|e| match e.kind() {
                 io::ErrorKind::NotFound => "Antigravity: agy is not installed",
                 io::ErrorKind::Interrupted => "Antigravity: model query stopped",
                 io::ErrorKind::TimedOut => "Antigravity: model query timed out",
@@ -371,7 +376,7 @@ impl App {
     /// the start, a sign-in here or outside, an OpenAI member's start. With
     /// no list, or one with no order, none changes and they wait on.
     pub(super) fn fit_openai(&mut self) {
-        let provider = harness::provider::Provider::Codex;
+        let provider = harness::provider::Provider::group_account();
         if self.picker.openai_fit.is_empty() || provider.api_catalog().is_some() {
             return;
         }
@@ -382,7 +387,12 @@ impl App {
         let mut fit = Vec::new();
         for name in std::mem::take(&mut self.picker.openai_fit) {
             let Some(i) = agents::find(&self.agents, &name).filter(|&i| !self.agents[i].removed) else { continue };
-            let Some(m) = self.agents[i].model.clone().or(self.opts.model.clone()).filter(|m| harness::Kind::of(Some(m)) == harness::Kind::OpenAi) else {
+            let Some(m) = self.agents[i]
+                .model
+                .clone()
+                .or(self.opts.model.clone())
+                .filter(|m| harness::provider::Provider::for_kind(harness::Kind::of(Some(m))) == Some(provider))
+            else {
                 continue;
             };
             let slug = provider.model_slug(&m).unwrap_or(&m);
@@ -471,7 +481,7 @@ impl App {
     /// Reads the kept sign-in into `sign_stamp`: the file read again only
     /// when it changed.
     pub(super) fn sign_read(&mut self) {
-        let p = harness::provider::Provider::Codex;
+        let p = harness::provider::Provider::group_account();
         let stamp = Some(p.changed_at());
         let api_stamp = p.key_changed_at();
         if stamp != self.sign_stamp.0 || self.picker.api_stamp != api_stamp {
@@ -492,13 +502,15 @@ impl App {
 
     pub(super) fn knows_model(&self, model: &str) -> bool {
         let model = harness::openai_of(model);
-        let f = harness::Kind::of(Some(&model)).features();
+        let kind = harness::Kind::of(Some(&model));
+        let f = kind.features();
         if f.catalog_ids
             && let Some(id) = model.strip_prefix(f.prefix)
         {
             return !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
         }
-        match (&self.picker.api_catalog, harness::provider::Provider::Codex.model_slug(&model)) {
+        let id = harness::provider::Provider::for_kind(kind).and_then(|p| p.model_slug(&model));
+        match (&self.picker.api_catalog, id) {
             (Some(_), Some(id)) => !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic()),
             _ => known_model(&model),
         }
@@ -507,7 +519,7 @@ impl App {
     pub(super) fn warn_api_window(&mut self, model: Option<&str>) {
         if self.picker.api_catalog.is_some()
             && let Some(model) = model.map(harness::openai_of)
-            && harness::provider::Provider::Codex.api_window_unknown(&model)
+            && harness::provider::Provider::for_model(&model).is_some_and(|p| p.api_window_unknown(&model))
         {
             self.info(format!("Collab does not know the context window for {model}."));
         }
@@ -608,7 +620,7 @@ impl App {
         match rest {
             "openai --api-key" => {
                 self.picker.logout_ask = None;
-                return match harness::provider::Provider::Codex.remove_key() {
+                return match harness::provider::Provider::group_account().remove_key() {
                     Ok(note) => {
                         self.sign_state();
                         self.info(note);

@@ -1003,7 +1003,7 @@ fn sign_in_choice(id: &str) -> Option<harness::sign_in::Provider> {
 /// Why no OpenAI model is listed, when none is: the plan's list comes
 /// with a sign-in.
 fn unlisted() -> Option<&'static str> {
-    harness::provider::Provider::Codex.models().is_empty().then_some("sign in to see the plan's models")
+    harness::provider::Provider::group_account().models().is_empty().then_some("sign in to see the plan's models")
 }
 
 /// Whether /model and /spawn accept this choice.

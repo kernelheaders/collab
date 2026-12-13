@@ -37,7 +37,8 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     let mut starting = Starting(Some(server));
     // the kept credential's route, so a restored card has its model's
     // window on that route before its first turn
-    harness::provider::Provider::Codex.settle_route(&hub);
+    let account = harness::provider::Provider::group_account();
+    account.settle_route(&hub);
     let route = if hub.api_spend.is_api() { harness::provider::Route::Api } else { harness::provider::Route::Plan };
     opts.hub = Some(hub.clone());
     let (tx, rx) = mpsc::channel::<Ev>();
@@ -63,10 +64,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         LIGHT.store(light_ground(), std::sync::atomic::Ordering::Relaxed);
         read_keys(tx.clone())?;
     }
-    watch_sign_in(tx.clone(), SIGN_EVERY, || {
-        let p = harness::provider::Provider::Codex;
-        (p.changed_at(), p.key_changed_at())
-    })?;
+    watch_sign_in(tx.clone(), SIGN_EVERY, move || (account.changed_at(), account.key_changed_at()))?;
     // a newer release, installed in the background, hourly till one is:
     // the restart seg then offers it
     let update = crate::cli::update::automatic()

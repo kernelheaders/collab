@@ -42,7 +42,7 @@ impl super::Kind {
     /// Models that the external CLI lists. Call from a worker, not a frame.
     pub fn external_models(self, stop: &AtomicBool) -> Option<io::Result<Vec<String>>> {
         match self {
-            Self::Antigravity => Some(antigravity_catalog(super::antigravity::PROGRAM, stop)),
+            Self::Antigravity => Some(antigravity_catalog(None, stop)),
             _ => None,
         }
     }
@@ -57,7 +57,8 @@ impl super::Kind {
     }
 }
 
-pub(crate) fn antigravity_catalog(exe: impl AsRef<std::ffi::OsStr>, stop: &AtomicBool) -> io::Result<Vec<String>> {
+pub(crate) fn antigravity_catalog(exe: Option<&std::ffi::OsStr>, stop: &AtomicBool) -> io::Result<Vec<String>> {
+    let exe = exe.unwrap_or_else(|| std::ffi::OsStr::new(super::antigravity::PROGRAM));
     external_output(Command::new(exe).arg("models"), stop, Duration::from_secs(5))
         .and_then(|bytes| antigravity_models(&bytes, super::Kind::Antigravity.features().prefix))
 }
@@ -309,6 +310,12 @@ impl Provider {
     pub fn key_changed_at(self) -> Option<(std::time::SystemTime, u64)> {
         match self {
             Self::Codex => openai::api_key::changed_at(),
+        }
+    }
+
+    pub fn key_configured(self) -> Result<bool, String> {
+        match self {
+            Self::Codex => openai::api_key::configured(),
         }
     }
 

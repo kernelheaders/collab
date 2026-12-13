@@ -16,6 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use collab::cli::{mcp_server, shim};
+use collab::harness::provider::Provider;
 use collab::platform::paths::Paths;
 use collab::runtime::agents::Options;
 use collab::runtime::hub::valid_name;
@@ -25,7 +26,7 @@ use collab::tui;
 fn login_api_key() -> std::io::Result<()> {
     if let Some(key) = hidden_input("OpenAI API key", "Enter the API key in an interactive terminal.")? {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let note = collab::harness::openai::api_key::save_here(key, &stop).map_err(bad)?;
+        let note = Provider::group_account().save_key(key, &stop).map_err(bad)?;
         println!("{note}");
     }
     Ok(())
@@ -385,14 +386,14 @@ fn main() -> ExitCode {
         Some("login") if matches!(args.get(1).map(String::as_str), Some("codex" | "openai"))
             && (args.len() == 2 || args[2..] == ["--no-browser"]) => {
             let stop = std::sync::atomic::AtomicBool::new(false);
-            collab::harness::openai::oauth::sign_in(&mut std::io::stdout(), args.len() == 2, &stop).map_err(bad)
+            Provider::group_account().sign_in_cli(&mut std::io::stdout(), args.len() == 2, &stop).map_err(bad)
         }
         Some("logout") if args[1..] == ["openai", "--api-key"] => {
-            collab::harness::openai::api_key::remove_here().map(|note| println!("{note}")).map_err(bad)
+            Provider::group_account().remove_key().map(|note| println!("{note}")).map_err(bad)
         }
         Some("logout") if args[1..] == ["codex"] || args[1..] == ["openai", "--chatgpt"] => {
             let stop = std::sync::atomic::AtomicBool::new(false);
-            collab::harness::openai::oauth::sign_out(&mut std::io::stdout(), &stop).map_err(bad)
+            Provider::group_account().sign_out_cli(&mut std::io::stdout(), &stop).map_err(bad)
         }
         Some("doctor") if args.len() <= 2 => doctor(args.get(1).map_or(".", String::as_str)),
         Some("retention") => retention(&args[1..]),

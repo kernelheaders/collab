@@ -157,7 +157,7 @@ impl Probe {
                 routes.push(Route::Claude(probe_claude(&check)));
             }
             if !check.load(Ordering::Relaxed) {
-                routes.push(Route::Provider(Provider::Codex, Provider::Codex.access()));
+                routes.extend(Provider::ALL.into_iter().map(|p| Route::Provider(p, p.access())));
             }
             routes
         })?;
