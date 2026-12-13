@@ -690,8 +690,10 @@ impl App {
             }
         } else {
             facts.push(vec![Span::styled(format!("spent {}", spent(a)), dim)]);
-            if a.harness.features().billing == harness::Billing::Collab {
-                let (label, url) = harness::provider::Provider::Codex.manage_usage();
+            if a.harness.features().billing == harness::Billing::Collab
+                && let Some(provider) = harness::provider::Provider::for_kind(a.harness)
+            {
+                let (label, url) = provider.manage_usage();
                 facts.push(vec![Span::styled(format!("{label}: {url}"), dim)]);
             }
         }

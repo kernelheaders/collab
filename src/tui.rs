@@ -452,6 +452,7 @@ fn requested(a: &Agent, route: harness::provider::Route) -> Option<Usage> {
     if !a.harness.features().records_requests || a.window == 0 || a.context == 0 || input == 0 || a.last_compact {
         return None;
     }
+    let provider = harness::provider::Provider::for_kind(a.harness)?;
     let share = |n: u64| (n as f64 * 1000.0 / a.window as f64).round() / 10.0;
     let mut kept = a.prompt_tokens.as_ref().filter(|p| a.session.as_deref() == Some(p.0.as_str())).map_or([0; 4], |p| p.1);
     // a short conversation's input under the estimate: the parts shrink
@@ -462,7 +463,7 @@ fn requested(a: &Agent, route: harness::provider::Route) -> Option<Usage> {
     }
     // past the compaction point the buffer holds part of the request: that
     // part is counted once, in its rows
-    let buffer = (a.window - harness::provider::Provider::Codex.compact_at(Some(a.window), route)).min(a.window.saturating_sub(input + output));
+    let buffer = (a.window - provider.compact_at(Some(a.window), route)).min(a.window.saturating_sub(input + output));
     let parts = ["System prompt ~", "AGENTS.md ~", "Skills ~", "Tools ~"].into_iter().zip(kept).filter(|p| p.1 > 0);
     let rows = parts.chain([
         ("Messages", input - kept.iter().sum::<u64>()),

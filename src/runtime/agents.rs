@@ -1008,7 +1008,7 @@ impl Agent {
     /// the wrapper's to OpenAI, which reads it once from its rollout.
     /// An OpenAI session begun here is no codex thread.
     pub fn thread_moves(&self, to: Kind) -> bool {
-        (self.harness, to) == (Kind::Wrapper, Kind::OpenAi) && self.session.as_deref().is_some_and(|s| !crate::store::openai_migration::is_openai_session(s))
+        self.harness.keeps_session_on(to, self.session.as_deref())
     }
 
     /// Starts it over on a new conversation (/clear): now if it is not in a

@@ -302,7 +302,7 @@ pub(super) const OPENAI_LIMIT: &str = "openai_";
 /// The ChatGPT plan's window of an OpenAI member's usage limit, as
 /// "five_hour"; None for another limit.
 pub(super) fn openai_window(name: &str) -> Option<&str> {
-    Provider::Codex.usage_window(name)
+    Provider::group_account().usage_window(name)
 }
 
 /// How a limit the codex program read starts.
@@ -346,7 +346,8 @@ pub(super) fn plan_words(a: &Agent, limits: &[agents::Limit]) -> Option<String> 
 /// `route`, the kept credential's.
 pub(super) fn openai_card(a: &mut Agent, hub: &Hub, default: Option<&str>, route: Route) {
     let Some(session) = a.session.clone().filter(|_| a.harness.features().records_requests) else { return };
-    a.window = Provider::Codex.window(a.model.as_deref().or(default).unwrap_or_default(), route);
+    let Some(provider) = Provider::for_kind(a.harness) else { return };
+    a.window = provider.window(a.model.as_deref().or(default).unwrap_or_default(), route);
     let after = counted_to(a, &session);
     let (new, last) = hub.write(|s| stoolap::Result::Ok((s.request_usage(&session, after)?, s.last_in(&session)?))).unwrap_or_default();
     add_requests(a, &session, new);
@@ -362,8 +363,10 @@ pub(super) fn kept_prompt(a: &mut Agent, hub: &Hub, session: &str) {
         return;
     }
     // a session from before prompts were kept has none: read once too
-    if let Ok(kept) = hub.write(|s| s.prompt_of(session)) {
-        let parts = kept.map_or([0; 4], |(text, tools)| Provider::Codex.prompt_tokens(&text, tools));
+    if let Some(provider) = Provider::for_kind(a.harness)
+        && let Ok(kept) = hub.write(|s| s.prompt_of(session))
+    {
+        let parts = kept.map_or([0; 4], |(text, tools)| provider.prompt_tokens(&text, tools));
         a.prompt_tokens = Some((session.to_owned(), parts));
     }
 }
@@ -661,17 +664,18 @@ impl App {
         let Some(tx) = self.tx.clone() else { return };
         self.spend.codex_read = Some(Instant::now());
         let codex = self.spend.codex.clone();
-        let _ = thread::Builder::new().name("codex-limits".into()).spawn(move || match Provider::Codex.read_limits(&codex, Duration::from_secs(20)) {
-            Ok(limits) => {
-                let _ = tx.send(Ev::CodexLimits(limits));
-            }
-            Err(e) => {
-                crate::log!("collab: reading codex's rate limits: {e}");
-                if e.kind() == io::ErrorKind::NotFound {
-                    let _ = tx.send(Ev::CodexMissing);
+        let _ =
+            thread::Builder::new().name("codex-limits".into()).spawn(move || match Provider::group_account().read_limits(&codex, Duration::from_secs(20)) {
+                Ok(limits) => {
+                    let _ = tx.send(Ev::CodexLimits(limits));
                 }
-            }
-        });
+                Err(e) => {
+                    crate::log!("collab: reading codex's rate limits: {e}");
+                    if e.kind() == io::ErrorKind::NotFound {
+                        let _ = tx.send(Ev::CodexMissing);
+                    }
+                }
+            });
     }
 
     /// No codex program to ask: /spend asks it no more.
@@ -819,6 +823,10 @@ impl App {
     /// Whether an OpenAI member is on the ChatGPT plan now, signed in.
     pub(super) fn spend_plan_active(&self, members: &[&Agent]) -> bool {
         self.plan_signed_in() && members.iter().any(|a| a.harness.features().billing == harness::Billing::Collab)
+    }
+
+    pub(super) fn spend_plan_link(&self, members: &[&Agent]) -> Option<(&'static str, &'static str)> {
+        self.spend_plan_active(members).then(|| Provider::group_account().manage_usage())
     }
 
     pub(super) fn spend_members(&self) -> Vec<(usize, &Agent)> {

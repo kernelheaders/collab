@@ -227,7 +227,8 @@ impl App {
         // again with what codex added. A cut after it changes nothing: the
         // member is still on codex
         let thread = moves && a.thread_moves(to);
-        if thread && to == harness::Kind::OpenAi && !matches!(a.status, agents::Status::Working | agents::Status::Asking) {
+        let runs_in_collab = to.features().records_requests;
+        if thread && runs_in_collab && !matches!(a.status, agents::Status::Working | agents::Status::Asking) {
             let from = a.session.clone().unwrap_or_default();
             if let Err(e) = self.openai_aside(&from) {
                 return self.error(format!("could not switch @{name}'s model: its old turns run in collab could not be kept aside: {e}"));
@@ -241,7 +242,7 @@ impl App {
         }
         let api_model = (changed.is_ok() && self.picker.api_catalog.is_some()).then(|| own.or(default).map(str::to_owned)).flatten();
         match changed {
-            Ok(()) if thread && to == harness::Kind::OpenAi => self.info(format!("@{name} now runs on {}; it goes on with its codex thread", shown(m))),
+            Ok(()) if thread && runs_in_collab => self.info(format!("@{name} now runs on {}; it goes on with its codex thread", shown(m))),
             Ok(()) if thread => self.info(format!(
                 "@{name} now runs on {}; it goes on with its codex thread. Its turns run in collab stay saved, but the codex thread does not have them",
                 shown(m)
@@ -270,7 +271,7 @@ impl App {
     /// their own: codex owns the thread, so they are older than it, and a
     /// OpenAI start reads the thread again. With none, nothing.
     fn openai_aside(&self, from: &str) -> stoolap::Result<()> {
-        let to = harness::provider::Provider::Codex.aside_session(from);
+        let to = harness::provider::Provider::group_account().aside_session(from);
         self.hub.write(|s| s.openai_move(from, &to))
     }
 
@@ -308,7 +309,8 @@ impl App {
         for i in 0..self.agents.len() {
             let a = &self.agents[i];
             let Some(from) = a.model.clone().or(old.clone()).filter(|m| harness::Kind::of(Some(m)) == harness::Kind::Wrapper) else { continue };
-            let (name, thread) = (a.name.clone(), a.thread_moves(harness::Kind::OpenAi));
+            let to = harness::openai_of(&from).into_owned();
+            let (name, thread) = (a.name.clone(), a.thread_moves(harness::Kind::of(Some(&to))));
             // never on the wrapper: it follows the group's model as it is
             if a.model.is_none() && !thread {
                 self.agents[i].harness = harness::Kind::of(new.as_deref());
@@ -327,7 +329,6 @@ impl App {
             }
             let a = &mut self.agents[i];
             let before = a.model.clone();
-            let to = harness::openai_of(&from).into_owned();
             // from the wrapper's model, its own or the group's
             a.model = Some(from.clone());
             if let Err(e) = a.set_model(Some(to.clone()), new.as_deref()) {

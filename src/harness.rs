@@ -184,6 +184,11 @@ impl Kind {
             None => Kind::Claude,
         }
     }
+
+    /// Whether the replacement can import a session from this program.
+    pub(crate) fn keeps_session_on(self, to: Self, session: Option<&str>) -> bool {
+        matches!((self, to), (Self::Wrapper, Self::OpenAi)) && session.is_some_and(|s| !crate::store::openai_migration::is_openai_session(s))
+    }
 }
 
 /// A model as collab runs it for OpenAI: the wrapper's "codex/X" and
