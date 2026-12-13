@@ -435,19 +435,21 @@ impl App {
                 self.append_delta(i, &name, safe);
             }
             AgentEvent::Text(t) => {
-                self.live_masks[i] = secrets::Stream::default();
+                let stream = &mut self.live_masks[i];
+                let t = if self.live[i].is_some() || stream.pending() {
+                    stream.replace(t)
+                } else {
+                    *stream = secrets::Stream::default();
+                    t
+                };
                 // the whole text takes the place of the one written so far
                 let ix = match self.live[i].take() {
                     Some(ix) => {
-                        let t = secrets::mask(&t);
                         self.entries[ix].text.clone_from(&t);
                         self.entries[ix].detail = t;
                         ix
                     }
-                    None => {
-                        let first = t.clone();
-                        self.entry(&name, Some(i), Kind::Text, first, t)
-                    }
+                    None => self.entry(&name, Some(i), Kind::Text, t.clone(), t),
                 };
                 if self.agents[i].api_attempt.is_none() {
                     self.turns[i].1 = Some(ix);

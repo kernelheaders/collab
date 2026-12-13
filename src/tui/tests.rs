@@ -1583,6 +1583,26 @@ fn split_credentials_are_hidden_before_text_and_after_interruption() {
 }
 
 #[test]
+fn the_final_text_cannot_restore_a_credentials_interrupted_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app();
+    app.paths.data = dir.path().to_path_buf();
+    // ACP flushes the whole text before it reports the interrupted turn.
+    for event in [
+        AgentEvent::Delta("before and Bear".into()),
+        AgentEvent::Delta("er somepartial".into()),
+        AgentEvent::Text("before and Bearer somepartial".into()),
+        AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: String::new(), retry: Never },
+    ] {
+        app.agent_event(0, event);
+        assert!(app.entries.iter().all(|e| !e.text.contains("somepartial") && !e.detail.contains("somepartial")));
+        app.keep().unwrap();
+        assert!(!std::fs::read_to_string(dir.path().join(STREAM_FILE)).unwrap().contains("somepartial"));
+    }
+    assert!(app.entries.iter().any(|e| e.text == "before and Bearer …[secret]" && e.text == e.detail));
+}
+
+#[test]
 fn a_discarded_attempt_cannot_carry_mask_state_into_a_retry() {
     use agents::ApiAttempt::{Begin, Commit, Discard};
     let mut app = app();

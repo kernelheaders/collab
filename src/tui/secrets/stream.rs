@@ -68,6 +68,19 @@ fn prefix_start(rest: &str) -> bool {
 }
 
 impl Stream {
+    pub(in crate::tui) fn pending(&self) -> bool {
+        !self.tail.is_empty() || !matches!(self.hide, Hide::None)
+    }
+
+    pub(in crate::tui) fn replace(&mut self, text: String) -> String {
+        // ACP can repeat an interrupted response as final text. Apply the
+        // same rules to the replacement, including its unfinished tail.
+        *self = Self::default();
+        let mut safe = self.push_owned(text);
+        safe.push_str(&self.finish());
+        safe
+    }
+
     pub(in crate::tui) fn push_owned(&mut self, piece: String) -> String {
         if self.tail.is_empty() && matches!(self.hide, Hide::None) {
             let mut word = self.word;
@@ -289,5 +302,15 @@ mod tests {
         assert_eq!(guard.push(" db://user:private"), " db");
         assert_eq!(guard.finish(), "://…[secret]");
         assert_eq!(guard.push("new turn"), "new turn");
+    }
+
+    #[test]
+    fn a_replacement_masks_an_entirely_held_candidate_and_resets_the_stream() {
+        let mut guard = Stream::default();
+        assert_eq!(guard.push("Bearer somepartial"), "");
+        assert!(guard.pending());
+        assert_eq!(guard.replace("Bearer somepartial".into()), "Bearer …[secret]");
+        assert!(!guard.pending());
+        assert_eq!(guard.push("ordinary text"), "ordinary text");
     }
 }
