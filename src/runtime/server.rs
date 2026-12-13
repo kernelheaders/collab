@@ -696,10 +696,12 @@ fn cli(hub: &Hub, db: Database, root: &Path, cmd: &str, mut reader: BufReader<St
             Ok(n) if n > FRAME_MAX as u64 => return write!(stream, "error: {FRAME_TOO_LONG}"),
             Ok(n) => _ = reader.by_ref().take(n).read_to_string(&mut body)?,
             Err(_) => {
-                reader.by_ref().take(FRAME_MAX as u64).read_to_string(&mut body)?;
-                if body.len() == FRAME_MAX && !reader.fill_buf()?.is_empty() {
+                let mut bytes = Vec::new();
+                reader.by_ref().take(FRAME_MAX as u64).read_to_end(&mut bytes)?;
+                if bytes.len() == FRAME_MAX && !reader.fill_buf()?.is_empty() {
                     return write!(stream, "error: {FRAME_TOO_LONG}");
                 }
+                body = String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             }
         }
     }

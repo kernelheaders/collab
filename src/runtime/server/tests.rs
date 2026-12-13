@@ -74,13 +74,14 @@ fn cli_say_bounds_the_body_with_or_without_a_byte_count() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::new(dir.path().to_owned(), dir.path().join("s.sock"));
     let (_hub, _server) = start(&paths).unwrap();
-    for count in [String::new(), (FRAME_MAX + 1).to_string()] {
+    let ascii = vec![b'x'; FRAME_MAX + 1];
+    let mut split = vec![b'x'; FRAME_MAX - 1];
+    split.extend_from_slice("ş".as_bytes());
+    for (count, body) in [(String::new(), ascii.as_slice()), (String::new(), split.as_slice()), ((FRAME_MAX + 1).to_string(), &[])] {
         let mut stream = ipc::connect(&paths.sock).unwrap();
         ipc::read_timeout(&stream, Some(Duration::from_secs(2))).unwrap();
         writeln!(stream, "collab-cli alice say {count}").unwrap();
-        if count.is_empty() {
-            stream.write_all(&vec![b'x'; FRAME_MAX + 1]).unwrap();
-        }
+        stream.write_all(body).unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
         assert_eq!(answer, format!("error: {FRAME_TOO_LONG}"));
