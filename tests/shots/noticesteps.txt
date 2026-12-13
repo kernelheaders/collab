@@ -1,0 +1,12 @@
+# Semih's #18000: cem's task added and claimed between ann's and bob's
+# thoughts and tool steps, in one work group. Run with
+# MEMBERS=ann,bob,cem SHOTS_DELAY=1.5.
+type "@ann @bob go"
+key Return
+settle 1
+# real time for the plays and cem's calls: settle's waits are app time
+split down
+run "sleep 15" done
+close
+settle 1
+shot noticesteps

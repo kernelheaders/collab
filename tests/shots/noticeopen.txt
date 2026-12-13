@@ -1,0 +1,18 @@
+# cem's long task notices among ann's steps are cut to one line, and a
+# click opens the full text. ann's own task call in its play shows no step:
+# collab leaves its own tools out of the stream. Run with MEMBERS=ann,cem
+# SHOTS_DELAY=1.5.
+type "@ann go"
+key Return
+settle 1
+# real time for the play and ann's call: settle's waits are app time
+split down
+run "sleep 15" done
+run "sleep 10" done
+close
+settle 1
+shot noticeopen
+# open cem's added-task step
+click 400 280
+settle 1
+shot noticeopen-open

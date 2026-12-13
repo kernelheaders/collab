@@ -72,15 +72,59 @@ impl App {
         loud(e) == Some(ui::Token::Warning) || shot_of(e).is_some() || self.review_of(e).is_some()
     }
 
-    /// A run of collab's notices as omp's steps: a line each on a hairline
-    /// rail, its head and the task's title, cut to the line; one opens to
-    /// its note. A dot of the notice's color: done for what went through,
-    /// pending for what waits on someone until a later notice answers it,
-    /// none for joins and claims.
+    /// A run of collab's loud notices as omp's steps: a line each on a
+    /// hairline rail, its head and the task's title, cut to the line; one
+    /// opens to its note. A dot of the notice's color: done for what went
+    /// through, pending for what waits on someone until a later notice
+    /// answers it.
     pub(super) fn rail(&self, run: &[usize]) -> Node<Msg> {
         let mut t = ui::trace().key(run[0]).prop("variant", "rail").prop("chatPart", "notice");
-        // joins and leaves next to each other are one line, "@a, @b left;
-        // @a, @b joined": a restart is not six steps
+        for &i in run {
+            let e = &self.entries[i];
+            // the head and the task's title
+            let (head, title, _) = notice_parts(&e.text);
+            let note = notice_note(&e.text);
+            // a done's text has no title: the task's own
+            let title = done_task(e).and_then(|id| self.titles.get(&id)).map_or(title, String::as_str);
+            let (text, rest) = match title.is_empty() {
+                false => (format!("{head} · {title}"), note.as_str()),
+                true => match note.split_once('\n').unwrap_or((&note, "")) {
+                    ("", rest) => (head.to_owned(), rest),
+                    (first, rest) => (format!("{head} · {first}"), rest),
+                },
+            };
+            let mut line = ui::TraceLine::new(i.to_string(), text);
+            match loud(e) {
+                Some(ui::Token::Success) => line = line.status("done"),
+                // only while no later notice answered it
+                Some(_) if !self.settled.contains(&e.post) => line = line.status("pending"),
+                _ => {}
+            }
+            t = t.line(line);
+            // a done's "(the note); @x reviews it" without the parentheses
+            let rest = rest.trim();
+            let rest = match closing(rest) {
+                Some(c) if e.topic == "done" && rest.starts_with('(') => format!("{}{}", &rest[1..c], &rest[c + 1..]),
+                _ => rest.to_owned(),
+            };
+            if !rest.is_empty() {
+                t = t.child(ui::md(rest).key(i.to_string()));
+            }
+        }
+        t.into()
+    }
+
+    /// A run of collab's quiet notices (a task added or claimed, a join or
+    /// leave) as work steps in Tern's own tool step style, as collab's tool
+    /// calls are: "@ann · claimed task 7: Lexer", cut to the line; one opens
+    /// to its whole text. Joins and leaves next to each other are one step,
+    /// "@a, @b left; @a, @b joined": a restart is not six steps.
+    pub(super) fn quiet_steps(&self, run: &[usize]) -> Vec<Node<Msg>> {
+        let step = |i: usize, title: String, body: &str| -> Node<Msg> {
+            let t = ui::node("tool").key(i).prop("name", "collab").prop("title", title).prop("status", "done");
+            if body.is_empty() { t } else { t.prop("collapsible", true).prop("collapsed", true).child(ui::md(body.to_owned()).key("t")) }
+        };
+        let mut steps = Vec::new();
         let mut crowd: Vec<(&str, Vec<&str>)> = Vec::new();
         let mut crowd_at = 0;
         let said = |crowd: &[(&str, Vec<&str>)]| crowd.iter().map(|(verb, who)| format!("{} {verb}", who.join(", "))).collect::<Vec<_>>().join("; ");
@@ -97,49 +141,23 @@ impl App {
                 continue;
             }
             if !crowd.is_empty() {
-                t = t.line(ui::TraceLine::new(crowd_at.to_string(), said(&crowd)));
+                steps.push(step(crowd_at, said(&crowd), ""));
                 crowd.clear();
             }
-            // the head and the task's title; a quiet one (a task added or
-            // claimed) as it is, "(part of 72)" no title
-            let (head, title, _) = notice_parts(&e.text);
-            let note = if loud(e).is_none() { String::new() } else { notice_note(&e.text) };
-            // a done's text has no title: the task's own
-            let title = done_task(e).and_then(|id| self.titles.get(&id)).map_or(title, String::as_str);
-            let (text, rest) = match (loud(e), title.is_empty()) {
-                (None, _) => {
-                    let (first, rest) = e.text.split_once('\n').unwrap_or((&e.text, ""));
-                    (first.to_owned(), rest)
-                }
-                (Some(_), false) => (format!("{head} · {title}"), note.as_str()),
-                (Some(_), true) => match note.split_once('\n').unwrap_or((&note, "")) {
-                    ("", rest) => (head.to_owned(), rest),
-                    (first, rest) => (format!("{head} · {first}"), rest),
-                },
+            // "@ann added task 7: Lexer" as "@ann · added task 7: Lexer"
+            let first = e.text.lines().next().unwrap_or_default();
+            let title = match first.split_once(' ') {
+                Some((who, did)) if who.starts_with('@') => format!("{who} · {did}"),
+                _ => first.to_owned(),
             };
-            let mut line = ui::TraceLine::new(i.to_string(), text);
-            match loud(e) {
-                Some(ui::Token::Success) => line = line.status("done"),
-                // only while no later notice answered it
-                Some(_) if !self.settled.contains(&e.post) => line = line.status("pending"),
-                Some(_) => {}
-                None => {}
-            }
-            t = t.line(line);
-            // a done's "(the note); @x reviews it" without the parentheses
-            let rest = rest.trim();
-            let rest = match closing(rest) {
-                Some(c) if e.topic == "done" && rest.starts_with('(') => format!("{}{}", &rest[1..c], &rest[c + 1..]),
-                _ => rest.to_owned(),
-            };
-            if !rest.is_empty() {
-                t = t.child(ui::md(rest).key(i.to_string()));
-            }
+            // the whole text always, as a thought's: only Tern knows where
+            // its proportional line cuts
+            steps.push(step(i, title, &e.text));
         }
         if !crowd.is_empty() {
-            t = t.line(ui::TraceLine::new(crowd_at.to_string(), said(&crowd)));
+            steps.push(step(crowd_at, said(&crowd), ""));
         }
-        t.into()
+        steps
     }
 
     /// A reply with only a thought is an ordinary step in Tern's work fold.

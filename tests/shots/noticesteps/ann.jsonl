@@ -1,0 +1,11 @@
+{"type":"system","subtype":"init","session_id":"shot-ann"}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Preparing parser tests"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo nextest list --list-type binaries-only","description":"List the test binaries"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"collab"}]}}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking restart semantics"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"src/hub.rs"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"..."}]}}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Reading group guidance"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"ls shots/restartwait/","description":"List the shots"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"dark.png"}]}}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Designing prompt clause"}]}}

@@ -582,6 +582,43 @@ fn member_notice_cost() {
     println!("{n} pairs: {elapsed} ns, {a} allocations, {b} B");
 }
 
+/// What tern's view costs a frame with collab's quiet notices (tasks added
+/// and claimed, joins) among two members' thoughts and tool steps:
+/// bash tests/bench-compare.sh --cpu 2 --loops 2000 tui::tsp::tests::quiet_notices_view_cost
+#[test]
+#[ignore]
+fn quiet_notices_view_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = true;
+    for t in 0..20 {
+        for a in 0..2 {
+            app.agents[a].since = Some(Instant::now());
+            app.agent_event(a, AgentEvent::Thinking("Checking the parser tests".into()));
+            let id = format!("{t}.{a}");
+            app.agent_event(a, AgentEvent::ToolUse { id: id.clone(), name: "Bash".into(), input: serde_json::json!({ "command": "cargo nextest list" }) });
+            app.agent_event(a, AgentEvent::ToolResult { id, is_error: false, text: "collab".into() });
+        }
+        for (topic, text) in [
+            ("join", "@cem joined".to_owned()),
+            ("task", format!("@cem added task {t} (part of 9): 1509: Re-run the Spend measurement")),
+            ("claim", format!("@cem claimed task {t}: 1509: Re-run the Spend measurement")),
+        ] {
+            let n = app.entry("collab", None, Kind::Notice, text, String::new());
+            app.entries[n].topic = topic.into();
+        }
+    }
+    let n: u64 = std::env::var("COLLAB_BENCH_LOOPS").expect("set loop count").parse().unwrap();
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(app.view());
+    }
+    let took = start.elapsed().as_nanos();
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed) - allocs, crate::ALLOC_BYTES.load(Relaxed) - bytes);
+    println!("COLLAB_BENCH {allocs} {bytes} {took}");
+}
+
 #[test]
 fn actionable_notices_after_a_tool_stay_outside_the_tern_fold() {
     for (kind, topic, text, detail, label) in [
@@ -3370,7 +3407,7 @@ fn an_open_poll_is_an_ask_box_until_the_person_votes() {
 }
 
 #[test]
-fn a_tasks_way_to_master_is_a_line_each_on_one_rail() {
+fn a_tasks_way_to_master_is_rail_lines_and_quiet_steps() {
     let mut app = app();
     for (post, (topic, text)) in [
             ("review", "@alice approved task 163 by @claude (Tern: 13px again): 6543b7d iyi.\nIt is done; its owner marks the branch ready when it is committed and rebased."),
@@ -3402,43 +3439,63 @@ fn a_tasks_way_to_master_is_a_line_each_on_one_rail() {
     assert_eq!(task_named("@ann claimed task 12"), None);
     let view = app.view();
     let main = view.regions()[0].unwrap();
-    assert_eq!(main.child_nodes().len(), 1);
+    // loud notices on a rail; quiet ones (claims, tasks added, joins) are
+    // work steps between them, as a tool call's
+    let kinds: Vec<&str> = main.child_nodes().iter().map(|n| n.kind()).collect();
+    assert_eq!(kinds, ["trace", "tool", "tool", "trace", "tool", "tool"]);
     let rail = &main.child_nodes()[0];
     // the head and the task's title on the line; done for what went
     // through, pending for what waits on someone till a later notice
-    // answers it, none for a claim
+    // answers it
     let lines = &rail.props()["lines"];
     assert_eq!(lines[0], serde_json::json!({"id": "0", "title": "@alice approved task 163 by @claude · Tern: 13px again", "status": "done"}));
     assert_eq!(lines[1], serde_json::json!({"id": "1", "title": "@claude marked collab/claude ready to merge into master · 1 commit(s), at 6543b7d Tern"}));
     assert_eq!(lines[2], serde_json::json!({"id": "2", "title": "merged collab/claude into master · 30c0307..6543b7d", "status": "done"}));
-    // a quiet one as it is: "(part of 72)" is not the task's title
-    assert_eq!(lines[3], serde_json::json!({"id": "3", "title": "@bob claimed task 164: a rail"}));
-    assert_eq!(lines[4], serde_json::json!({"id": "4", "title": "@alice added task 165 (part of 72): Tern (semih #1456): a rail"}));
+    assert!(lines.get(3).is_none());
+    // a quiet one as a step, "@who · what": "(part of 72)" is not the
+    // task's title; it opens to its whole text
+    let step = |k: usize| {
+        let p = main.child_nodes()[k].props();
+        (p["key"].clone(), p["title"].as_str().unwrap().to_owned(), p.get("collapsed").cloned())
+    };
+    // even a short one opens: only Tern knows where its line cuts
+    assert_eq!(step(1), (serde_json::json!(3), "@bob · claimed task 164: a rail".to_owned(), Some(serde_json::json!(true))));
+    assert_eq!(step(2).1, "@alice · added task 165 (part of 72): Tern (semih #1456): a rail");
     // a done, reviewed, names its task by the title it was added with
-    assert_eq!(lines[5], serde_json::json!({"id": "5", "title": "@alice finished task 165 · Tern (semih #1456): a rail", "status": "pending"}));
-    // a restart's joins and leaves are one line; one that says more is its own
-    assert_eq!(lines[6], serde_json::json!({"id": "6", "title": "@alice, @bob left; @bob, @alice joined"}));
-    assert_eq!(lines[7], serde_json::json!({"id": "10", "title": "@bob left; reopened task 165"}));
-    assert!(lines.get(8).is_none());
+    let done = &main.child_nodes()[3];
+    assert_eq!(done.props()["lines"][0], serde_json::json!({"id": "5", "title": "@alice finished task 165 · Tern (semih #1456): a rail", "status": "pending"}));
     // a line opens to its note, without what collab tells the members
-    let notes: Vec<(String, String)> =
-        rail.child_nodes().iter().map(|c| (c.props()["key"].as_str().unwrap().to_owned(), c.props()["text"].as_str().unwrap().to_owned())).collect();
-    assert_eq!(
-        notes,
-        [
-            ("0".to_owned(), "6543b7d iyi.".to_owned()),
-            ("2".to_owned(), "2 files changed".to_owned()),
-            ("5".to_owned(), "a618874: the rail; @bob reviews it".to_owned())
-        ]
-    );
+    let notes = |rail: &Node<Msg>| -> Vec<(String, String)> {
+        rail.child_nodes().iter().map(|c| (c.props()["key"].as_str().unwrap().to_owned(), c.props()["text"].as_str().unwrap().to_owned())).collect()
+    };
+    assert_eq!(notes(rail), [("0".to_owned(), "6543b7d iyi.".to_owned()), ("2".to_owned(), "2 files changed".to_owned())]);
+    assert_eq!(notes(done), [("5".to_owned(), "a618874: the rail; @bob reviews it".to_owned())]);
+    // a restart's joins and leaves are one step, with nothing to open; one
+    // that says more is its own
+    assert_eq!(step(4), (serde_json::json!(6), "@alice, @bob left; @bob, @alice joined".to_owned(), None));
+    assert_eq!(step(5).1, "@bob · left; reopened task 165");
     // its review answers the done: the done's dot waits no more
     let n = app.entry("collab", None, Kind::Notice, "@bob approved task 165 by @alice (a rail): iyi.".into(), String::new());
     app.entries[n].topic = "review".into();
     app.entries[n].post = 99;
     app.answered(n);
     let view = app.view();
-    let lines = &view.regions()[0].unwrap().child_nodes()[0].props()["lines"];
-    assert_eq!(lines[5].get("status"), None);
+    let lines = &view.regions()[0].unwrap().child_nodes()[3].props()["lines"];
+    assert_eq!(lines[0].get("status"), None);
+    // a quiet one opens to its whole text, long or wide: few characters
+    // of a wide script fill a narrow pane's line too
+    for long in [
+        format!("@alice added task 166: {}", "a rail ".repeat(20)),
+        "@alice added task 167: 測試標題的寬字元".to_owned(),
+        format!("@ann added task 7: {}", "界".repeat(60)),
+    ] {
+        let n = app.entry("collab", None, Kind::Notice, long.clone(), String::new());
+        app.entries[n].topic = "task".into();
+        let view = app.view();
+        let last = view.regions()[0].unwrap().child_nodes().last().unwrap();
+        assert_eq!(last.props()["collapsed"], true);
+        assert_eq!(last.child_nodes()[0].props()["text"], long.as_str());
+    }
     let none = crate::runtime::hub::About::default();
     assert_eq!(subject("poll", "poll 4 closed: x", &none), None);
     assert_eq!(subject("merge", "@ann collab/ann does not fast-forward master", &none), Some("collab/ann".into()));
@@ -6121,11 +6178,11 @@ fn the_stream_is_drawn_as_messages_and_tool_cards() {
     // its kind goes by the time, out of the text
     assert!(main.child_nodes()[kinds.len() - 3].props()["time"].as_str().unwrap().ends_with(" · finding"));
     assert_eq!(carol[1].props()["text"], "hello");
-    // a line each on one rail, as omp's steps
-    let rail = &main.child_nodes()[kinds.len() - 4];
-    assert_eq!((rail.kind(), &rail.props()["variant"], &rail.props()["key"]), ("trace", &serde_json::json!("rail"), &serde_json::json!(0)));
-    assert_eq!(rail.props()["lines"], serde_json::json!([{"id": "0", "title": "@carol, @dan joined"}]));
-    // one that went wrong stays a card, in its color, between rails
+    // joins in a row are one work step, as a tool call's
+    let joins = &main.child_nodes()[kinds.len() - 4];
+    assert_eq!((joins.kind(), &joins.props()["key"]), ("tool", &serde_json::json!(0)));
+    assert_eq!(joins.props()["title"], "@carol, @dan joined");
+    // one that went wrong stays a card, in its color, between steps
     let n = app.entry("collab", None, Kind::Notice, "@bob sent back task 1 by @carol (Docs: the flow (semih #1)): a finding".into(), String::new());
     app.entries[n].topic = "review".into();
     let n = app.entry("collab", None, Kind::Notice, "@dan left".into(), String::new());
@@ -6133,7 +6190,7 @@ fn the_stream_is_drawn_as_messages_and_tool_cards() {
     let view = app.view();
     let tail: Vec<String> = view.regions()[0].unwrap().child_nodes().iter().rev().take(2).map(|n| serde_json::to_string(&n.to_json()).unwrap()).collect();
     assert!(tail[1].contains("sent back") && tail[1].contains(r#""warning""#), "{}", tail[1]);
-    assert!(tail[0].contains(r#""k":"trace""#) && tail[0].contains("@dan left"), "{}", tail[0]);
+    assert!(tail[0].contains(r#""k":"tool""#) && tail[0].contains("@dan left"), "{}", tail[0]);
     // and it is a toast too, its head with the task's title under it
     let toast = view.regions()[1].unwrap().child_nodes().iter().find(|n| n.kind() == "toast").expect("a toast");
     let p = toast.props();

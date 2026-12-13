@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","session_id":"shot-bob"}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking the restart wait"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Read","input":{"file_path":"shots/restartwait/restartwait-dark.png"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"..."}]}}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking how the formatter handles notice steps"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b2","name":"Bash","input":{"command":"grep -n notice src/tui/tsp/transcript.rs","description":"Find notice steps"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b2","content":"80: rail"}]}}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Comparing the step rows"}]}}
