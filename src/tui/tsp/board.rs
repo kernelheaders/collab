@@ -110,6 +110,62 @@ impl App {
         Some(phases.into())
     }
 
+    /// The Tasks sheet's plan approval, after the checklist: each root task
+    /// on the board, in the checklist's order, with its delegation and the
+    /// button that changes it. None with no root task.
+    pub(super) fn plan_approval(&self, board: &str) -> Option<Node<Msg>> {
+        // a scheduled task is not on the board yet; a part is no root
+        let titles: std::collections::HashMap<&str, &str> = board
+            .lines()
+            .filter_map(board_item)
+            .filter(|(_, state, title)| !state.starts_with("scheduled") && part_of(title).0.is_none())
+            .map(|(id, _, title)| (id, title))
+            .collect();
+        if titles.is_empty() {
+            return None;
+        }
+        let order: Vec<(i64, &str)> = {
+            let cache = self.phases.borrow();
+            let phases = cache.1.as_ref().and_then(|p| p.as_array()).map_or(&[][..], Vec::as_slice);
+            phases
+                .iter()
+                .filter(|p| p["id"] != "finished")
+                .flat_map(|p| if p["id"] == "tasks" { p["items"].as_array().map_or(&[][..], Vec::as_slice).iter().collect() } else { vec![p] })
+                .filter_map(|v| v["id"].as_str())
+                .filter_map(|id| Some((id.parse().ok()?, *titles.get(id)?)))
+                .collect()
+        };
+        // one read per board, not per root nor per frame
+        let delegated = {
+            let mut cache = self.delegated.borrow_mut();
+            if cache.0 != board {
+                cache.1 = self.hub.read(|s| s.plan_delegations()).unwrap_or_default();
+                cache.0 = board.to_owned();
+            }
+            cache.1.clone()
+        };
+        let alone = self.alone();
+        let mut rows: Vec<Node<Msg>> = vec![ui::md("**Plan approval**").key("head").into()];
+        if alone {
+            rows.push(ui::text(ui::span(super::super::commands::ONE_MEMBER).style(ui::Token::Dim)).key("alone").into());
+        }
+        for (id, title) in order {
+            let name = ui::text(format!("task {id} · {title}")).key("t").prop("wrap", "none").prop("truncate", "end").prop("grow", true).prop("shrink", 1);
+            let mut row = ui::row().key(format!("plan{id}")).gap(ui::Gap::Sm).child(name);
+            let button = |label: &str, revoke: bool| {
+                ui::button(label.to_owned()).key("b").size(ui::ButtonSize::Sm).prop("shrink", 0).on_click(Msg::PlanDelegation(id, revoke))
+            };
+            if delegated.contains(&id) {
+                let on = ui::text(ui::span("members approve plans").style(ui::Token::Dim)).key("on").prop("wrap", "none").prop("shrink", 0);
+                row = row.child(on).child(button("Revoke", true));
+            } else if !alone {
+                row = row.child(button("Delegate plan approval", false));
+            }
+            rows.push(row.into());
+        }
+        Some(ui::col().key("plans").role("collab.plans").children(rows).into())
+    }
+
     /// A poll's seg clicked: its card is the one over the composer, the
     /// others put off till theirs is clicked; where its post is.
     pub(super) fn bring(&mut self, id: i64) -> usize {

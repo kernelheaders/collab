@@ -16,6 +16,10 @@
 
 use super::*;
 
+/// Why a group of one cannot delegate plan approval: the command's answer,
+/// and the Tasks sheet's line where its button would be.
+pub(super) const ONE_MEMBER: &str = "No other member can review a plan. Delegation does not replace user approval in a one-member group.";
+
 #[derive(Default)]
 pub(super) struct State {
     /// The /btw threads still running when the group closes.
@@ -331,12 +335,18 @@ impl App {
         }
     }
 
+    /// No other member runs to review a plan.
+    pub(super) fn alone(&self) -> bool {
+        self.agents.iter().filter(|a| !a.removed).take(2).count() < 2
+    }
+
     pub(super) fn change_plan_delegation(&mut self, task: i64, revoke: bool) {
-        if !revoke && self.agents.iter().filter(|a| !a.removed).take(2).count() < 2 {
-            return self.info("No other member can review a plan. Delegation does not replace user approval in a one-member group.".into());
+        if !revoke && self.alone() {
+            return self.info(ONE_MEMBER.into());
         }
         match self.hub.change_plan_delegation(task, revoke) {
-            Ok(true) => {}
+            // the board does not change: the Tasks sheet reads the roots again
+            Ok(true) => self.delegated.borrow_mut().0.clear(),
             Ok(false) if revoke => self.info(format!("Task {task} has no delegation to revoke.")),
             Ok(false) if self.hub.read(|s| s.plan_delegation(task)).unwrap_or(false) => self.info(format!("Task {task} already has delegated plan approval.")),
             Ok(false) => self.info(format!("Task {task} is not an active root task.")),

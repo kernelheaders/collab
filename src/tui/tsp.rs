@@ -316,6 +316,9 @@ pub(super) enum Msg {
     Ballot(i64),
     /// Approve or Send back on a review card: the task, "ok" or "back".
     Review(i64, String),
+    /// A root task's button in the Tasks sheet: plan approval delegated
+    /// (false) or revoked (true), as /plan-delegate does.
+    PlanDelegation(i64, bool),
     /// Diff on a done notice in review: its change in the Diff panel.
     Diff(i64),
     /// A file in the Diff panel's list: its patch shown.
@@ -390,6 +393,7 @@ pub(super) fn button(m: &Msg) -> Option<String> {
         Msg::StopAll => "/stop",
         Msg::Cast => "/vote",
         Msg::BranchMerge => "/merge",
+        Msg::PlanDelegation(..) => "/plan-delegate",
         _ => "",
     };
     if !command.is_empty() {

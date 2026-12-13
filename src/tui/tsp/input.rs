@@ -276,6 +276,7 @@ impl App {
                 self.panel = None;
                 focus_editor = true;
             }
+            Msg::PlanDelegation(task, revoke) => self.change_plan_delegation(task, revoke),
             Msg::Diff(id) => self.open_diff(id),
             Msg::DiffFile(n) => {
                 self.drop_note();

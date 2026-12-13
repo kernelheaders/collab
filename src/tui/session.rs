@@ -177,6 +177,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         picker: Default::default(),
         logout_stop: Arc::new(AtomicBool::new(false)),
         phases: Default::default(),
+        delegated: Default::default(),
         gh_refs: Default::default(),
         preview: Default::default(),
         recap: recap::State::from_env(),

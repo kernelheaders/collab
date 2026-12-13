@@ -89,6 +89,28 @@ fn message_copy_fixture() {
     std::thread::sleep(Duration::from_secs(20));
 }
 
+/// The Tasks sheet with two root tasks, its buttons working, for
+/// tests/tern-plan-delegation.sh: Tern's shot cannot press Ctrl+T.
+/// PLANS_ALONE=1: a group of one.
+#[test]
+#[ignore = "run in a Tern pane"]
+fn plan_delegation_fixture() {
+    let mut app = App::offline(&["ann", "bob"]);
+    app.hub.set_person("robin");
+    let mut t = String::new();
+    app.hub.add_task("Parser", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Lexer: tokens and spans", "robin", Some(1), &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Docs: the merge flow, with the review and the restart after it", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.write(|s| s.claim(2, "ann", &mut t)).unwrap();
+    if std::env::var_os("PLANS_ALONE").is_some() {
+        app.agents[1].removed = true;
+    }
+    app.panel = Some((Panel::Tasks, 0));
+    let session = connect().expect("run in a Tern pane");
+    let (_tx, rx) = std::sync::mpsc::channel();
+    app.run_tsp(session, rx, &mut None, &mut false, None).unwrap();
+}
+
 fn waiting_member_app() -> App {
     let mut app = App::offline(&["alice", "bob"]);
     app.agents[0].harness = crate::harness::Kind::OpenAi;
@@ -7537,4 +7559,56 @@ fn tern_shows_an_always_allow_notice_with_its_key_hidden() {
     let tern = app.view().regions().into_iter().flatten().map(|n| n.to_json().to_string()).collect::<Vec<_>>().join("\n");
     assert!(tern.contains("Always Allow") && tern.contains("PRIVATE KEY") && tern.contains(super::super::secrets::HIDDEN), "{tern}");
     assert!(!tern.contains("MIIEpAIBAAKCAQEA"), "{tern}");
+}
+
+#[test]
+fn the_tasks_sheet_delegates_plan_approval_for_each_root_task() {
+    let mut app = App::offline(&["alice", "bob"]);
+    app.hub.set_person("robin");
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.hub.set_listener(tx);
+    let mut t = String::new();
+    let parser = app.hub.add_task("Parser", "robin", None, &[], i64::MAX, &mut t).unwrap().unwrap();
+    app.hub.add_task("Lexer", "robin", Some(parser), &[], i64::MAX, &mut t).unwrap();
+    let docs = app.hub.add_task("Docs", "robin", None, &[], i64::MAX, &mut t).unwrap().unwrap();
+    // a scheduled task is not on the board yet: no row
+    app.hub.add_task_due("Later", "robin", None, &[], i64::MAX, Some((4_000_000_000, None)), None, &mut t).unwrap();
+    // each root's row: its title, then the label and the buttons' text
+    let rows = |app: &App| -> Vec<String> {
+        let mut board = String::new();
+        app.hub.board(&mut board).unwrap();
+        app.checklist(&board, "full");
+        let Some(plans) = app.plan_approval(&board) else { return Vec::new() };
+        let plans = plans.to_json();
+        plans["c"].as_array().unwrap().iter().map(|r| r.to_string()).collect()
+    };
+    let has = |row: &String, s: &str| row.contains(&format!(r#""{s}""#));
+    let shown = rows(&app);
+    // the head, then the roots as the checklist orders them: a part is no row
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(has(&shown[1], &format!("task {parser} · Parser")) && has(&shown[2], &format!("task {docs} · Docs")), "{shown:?}");
+    assert!(shown.iter().skip(1).all(|r| has(r, "Delegate plan approval") && !has(r, "Revoke")), "{shown:?}");
+    let posted = |app: &mut App| rx.try_iter().for_each(|p| app.posted(p));
+    posted(&mut app);
+    // the button takes the command's path, which reads the roots again:
+    // the board kept is the same
+    let _ = rows(&app);
+    app.on_msg(Msg::PlanDelegation(parser, false));
+    posted(&mut app);
+    let shown = rows(&app);
+    assert!(has(&shown[1], "members approve plans") && has(&shown[1], "Revoke") && !has(&shown[1], "Delegate plan approval"), "{shown:?}");
+    assert!(has(&shown[2], "Delegate plan approval"), "{shown:?}");
+    // the command and the button are one path: revoked, the row offers it again
+    app.submit(&format!("/plan-delegate {parser} revoke"));
+    posted(&mut app);
+    let shown = rows(&app);
+    assert!(has(&shown[1], "Delegate plan approval") && !has(&shown[1], "Revoke"), "{shown:?}");
+    // a second revoke is refused, as the command's
+    app.on_msg(Msg::PlanDelegation(parser, true));
+    assert!(app.entries.last().is_some_and(|e| e.text.contains(&format!("Task {parser} has no delegation to revoke."))));
+    // a group of one: the command's reason where the buttons would be
+    app.agents[1].removed = true;
+    let shown = rows(&app);
+    assert!(has(&shown[1], super::super::commands::ONE_MEMBER) && shown.iter().skip(2).all(|r| !has(r, "Delegate plan approval")), "{shown:?}");
+    assert_eq!(button(&Msg::PlanDelegation(1, false)).as_deref(), Some("/plan-delegate"));
 }

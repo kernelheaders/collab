@@ -124,6 +124,7 @@ impl App {
             picker: Default::default(),
             logout_stop: Arc::new(AtomicBool::new(false)),
             phases: Default::default(),
+            delegated: Default::default(),
             gh_refs: Default::default(),
             preview: State { quiet: true, _root: Some(dir) },
             recap: Default::default(),

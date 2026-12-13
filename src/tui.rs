@@ -792,6 +792,10 @@ struct App {
     /// tern's checklist of the board, kept with the board it was made from:
     /// it reads the parts done since, which only a new board changes.
     phases: std::cell::RefCell<(String, Option<serde_json::Value>)>,
+    /// The root tasks with delegated plan approval, kept with the board they
+    /// were read with: a closed root changes the board; a grant or revoke,
+    /// only the person's (`change_plan_delegation`), clears the board kept.
+    delegated: std::cell::RefCell<(String, Vec<i64>)>,
     /// The repository's pull requests and issues for `#`, read by gh in the
     /// background when `#` is typed.
     gh_refs: std::cell::RefCell<refs::Cache>,

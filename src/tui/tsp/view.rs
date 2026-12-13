@@ -277,6 +277,7 @@ impl App {
                         .filter_map(poll_item)
                         .map(|(id, voted, question)| ui::md(format!("**poll {id}** · {voted} voted  \n{question}")).key(format!("poll{id}")).into()),
                 );
+                rows.extend(self.plan_approval(&board));
                 if rows.is_empty() {
                     rows.push(ui::text("no open tasks").key("none").into());
                 }
