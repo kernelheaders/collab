@@ -305,6 +305,7 @@ pub struct Session {
     side_refused: Statement,
     requests_between: Statement,
     requests_in: Statement,
+    turn_requests: Statement,
     last_in: Statement,
     set_done_at: Statement,
     no_commit: Statement,
@@ -605,6 +606,10 @@ impl Session {
             // rows, 374 µs at 50k
             requests_in: db.prepare(
                 "SELECT COUNT(*), SUM(input), SUM(cached), SUM(output), MAX(id) FROM openai_requests WHERE id > $2 AND session = $1",
+            )?,
+            turn_requests: db.prepare(
+                "SELECT turn, input, cached, output FROM openai_requests \
+                 WHERE id > $2 AND session = $1 AND kind IN ('turn', 'compact', 'transition') ORDER BY id",
             )?,
             last_in: db.prepare(
                 "SELECT kind, input, cached, output, reasoning, at FROM openai_requests \

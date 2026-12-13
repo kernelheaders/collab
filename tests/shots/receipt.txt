@@ -1,0 +1,21 @@
+# A turn's receipt under each reply: how long, the tokens read uncached
+# and written, the dollars; ann's turn with an edit, then two short
+# replies of bob's, each with its own line
+type "@ann fix the parser"
+key Return
+type "@bob are you up?"
+key Return
+settle 1
+# real time for the members' plays: settle's waits are app time
+split down
+run "sleep 5" done
+close
+settle 1
+type "@bob anything left?"
+key Return
+settle 1
+split down
+run "sleep 3" done
+close
+settle 1
+shot receipt

@@ -435,6 +435,9 @@ pub struct Agent {
     pub request_state: Option<(Instant, RequestState)>,
     /// When the current turn began.
     pub since: Option<Instant>,
+    /// Its spend in all and the last request counted (`tokens_to`) as the
+    /// current turn began: its receipt counts from them.
+    pub turn_from: (f64, i64),
     /// The tokens its context holds, and the model's context size (0 until a
     /// turn ends).
     pub context: u64,
@@ -645,6 +648,7 @@ impl Agent {
             api_wait: None,
             request_state: None,
             since: None,
+            turn_from: (0.0, 0),
             context: 0,
             window: 0,
             told_window: 0,
@@ -835,7 +839,7 @@ impl Agent {
                 running(&mut self.proc)?.compact()?;
                 self.works();
                 self.compacting = true;
-                self.since.get_or_insert_with(Instant::now);
+                self.begin_turn();
                 // its turn is the compaction: said so, from any program
                 (self.doing, self.doing_since) = (Some(COMPACTING.into()), Some(Instant::now()));
                 Ok(())
@@ -873,7 +877,7 @@ impl Agent {
                 running(&mut self.proc)?.ask_context()?;
                 self.works();
                 self.context_asked = true;
-                self.since.get_or_insert_with(Instant::now);
+                self.begin_turn();
                 Ok(())
             }
             Status::NotStarted | Status::Exited => Ok(()),
@@ -895,8 +899,30 @@ impl Agent {
         self.brief_due = false;
         self.works();
         (self.doing, self.doing_since) = (None, None);
-        self.since.get_or_insert_with(Instant::now);
+        self.begin_turn();
         Ok(())
+    }
+
+    /// Its turn begins, unless one is under way: when, and its spend and
+    /// last request counted then.
+    pub fn begin_turn(&mut self) {
+        if self.since.is_none() {
+            self.since = Some(Instant::now());
+            self.turn_from = (self.cost(), self.tokens_to.as_ref().map_or(0, |t| t.1));
+        }
+    }
+
+    /// What its turn that ends used: the tokens it read uncached and wrote,
+    /// then its spend, each none when not known. `requests`: the input,
+    /// cached and output tokens of its turn's requests (`turn_requests`),
+    /// for a member that records them; none takes `used`. Read after its
+    /// end's cost is in (`on_turn_end`), before `used` is kept.
+    pub fn turn_used(&self, dollars: bool, requests: Option<[u64; 3]>) -> (Option<u64>, Option<f64>) {
+        let [_, i, c, o] = self.used;
+        let [input, cached, output] = requests.unwrap_or([i, c, o]);
+        let tokens = Some(input.saturating_sub(cached) + output).filter(|&n| n > 0);
+        let spent = self.cost() - self.turn_from.0;
+        (tokens, Some(spent).filter(|&s| dollars && s >= 0.0))
     }
 
     /// Its own model from now (none: collab's `default`, else Claude
@@ -1073,6 +1099,8 @@ impl Agent {
         // its session's spend before, counted again: this one turn's is lost
         if std::mem::take(&mut self.base_unknown) {
             self.cost_before -= cost;
+            // and its receipt has no spend
+            self.turn_from.0 = f64::INFINITY;
         }
         self.cost_now = cost;
         self.context_asked = false;

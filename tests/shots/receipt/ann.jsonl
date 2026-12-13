@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"shot-ann"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"src/parser.rs","old_string":"a","new_string":"b"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"The file src/parser.rs has been updated successfully."}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Fixed the parser."}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":2,"total_cost_usd":0.42,"usage":{"input_tokens":3,"cache_read_input_tokens":120000,"cache_creation_input_tokens":2400,"output_tokens":610},"result":"Fixed the parser."}

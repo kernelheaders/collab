@@ -104,16 +104,21 @@ impl App {
         })
     }
 
-    /// What a member's turn did, once it ends: how long, how many tool
-    /// calls, the files it changed; none for a turn without a call. Its
-    /// detail holds the numbers, then the files, a line each, for tern;
-    /// `verb` how it ended: finished, stopped or failed.
+    /// What a member's turn did, once it ends: how long, the tokens and
+    /// spend it used when known, how many tool calls, the files it changed;
+    /// none for a turn with neither a call nor a reply. Its detail holds
+    /// the numbers, then the files, a line each, for tern; `verb` how it
+    /// ended: finished, stopped or failed.
     pub(super) fn turn_receipt(&mut self, i: usize, since: Instant, verb: &str) {
-        let mut calls = 0;
+        let (mut calls, mut said) = (0, false);
         let mut files: Vec<&str> = Vec::new();
-        for e in
-            self.entries.iter().rev().take_while(|e| e.since >= since).filter(|e| e.agent == Some(i) && e.under.is_empty() && matches!(e.kind, Kind::Tool(_)))
-        {
+        for e in self.entries.iter().rev().take_while(|e| e.since >= since).filter(|e| e.agent == Some(i) && e.under.is_empty()) {
+            if e.kind == Kind::Text {
+                said = true;
+            }
+            if !matches!(e.kind, Kind::Tool(_)) {
+                continue;
+            }
             calls += 1;
             let (tool, rest) = e.text.split_once(' ').unwrap_or((&e.text, ""));
             let file = rest.split("  +").next().unwrap_or_default();
@@ -121,10 +126,29 @@ impl App {
                 files.push(file);
             }
         }
-        if calls == 0 {
+        if calls == 0 && !said {
             return;
         }
-        let numbers = format!("{} · {calls} tool call{}", elapsed(since.elapsed()), if calls == 1 { "" } else { "s" });
+        let a = &self.agents[i];
+        let features = a.harness.features();
+        // a member that records its requests: its turn's own, after the
+        // last counted as it began; unknown when they cannot be read
+        let requests = features.records_requests.then(|| {
+            let after = a.turn_from.1;
+            a.session.as_deref().and_then(|session| self.hub.read(|s| s.turn_requests(session, after)).ok()).unwrap_or_default()
+        });
+        let (tokens, spent) = a.turn_used(features.plan_price.is_none() && features.billing != harness::Billing::Quota, requests);
+        use std::fmt::Write as _;
+        let mut numbers = elapsed(since.elapsed());
+        if let Some(n) = tokens {
+            let _ = write!(numbers, " · {} tok", spend::short_count(n));
+        }
+        if let Some(s) = spent {
+            let _ = write!(numbers, " · ${s:.2}");
+        }
+        if calls > 0 {
+            let _ = write!(numbers, " · {calls} tool call{}", if calls == 1 { "" } else { "s" });
+        }
         let changed = if files.is_empty() {
             String::new()
         } else {

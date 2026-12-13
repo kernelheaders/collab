@@ -336,7 +336,7 @@ impl App {
         let a = &mut self.agents[i];
         if a.status == Status::Idle && matches!(e, AgentEvent::Delta(_) | AgentEvent::Text(_) | AgentEvent::Thinking(_) | AgentEvent::ToolUse { .. }) {
             a.works();
-            a.since.get_or_insert_with(Instant::now);
+            a.begin_turn();
             forget_suggestion(&mut self.ghosts, &name);
         }
         if matches!(a.status, Status::Working | Status::Asking)
@@ -771,14 +771,15 @@ impl App {
                 if let (true, Some(ix)) = std::mem::take(&mut self.turns[i]) {
                     self.entries[ix].fold = true;
                 }
-                if let Some(since) = self.agents[i].since {
+                // its receipt comes once its spend and requests are in
+                let receipt = self.agents[i].since.map(|since| {
                     let verb = match (failed, is_error) {
                         (true, _) => "failed",
                         (_, true) => "stopped",
                         _ => "finished",
                     };
-                    self.turn_receipt(i, since, verb);
-                }
+                    (since, verb)
+                });
                 let was_context = self.agents[i].context_asked;
                 // a work boundary: its turn ended with no task of its own
                 // under way, so a big context is compacted, as after a merge,
@@ -808,6 +809,9 @@ impl App {
                 }
                 self.agents[i].on_turn_end(cost, window);
                 self.tokens(i);
+                if let Some((since, verb)) = receipt {
+                    self.turn_receipt(i, since, verb);
+                }
                 // a long cache ends with an hour idle, and the next call
                 // writes the whole context again at twice the input's price:
                 // shortly before, a big one is compacted while it is warm;

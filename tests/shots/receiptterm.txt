@@ -1,0 +1,18 @@
+# receipt.txt on the terminal screen (UI=terminal): the shot is taken
+# with the last split still open, as the terminal pane is drawn again
+# only while it waits
+type "@ann fix the parser"
+key Return
+type "@bob are you up?"
+key Return
+settle 1
+split down
+run "sleep 5" done
+close
+settle 1
+type "@bob anything left?"
+key Return
+settle 3
+split down
+run "sleep 3" done
+shot receiptterm

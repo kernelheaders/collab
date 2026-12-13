@@ -1,0 +1,7 @@
+# An OpenAI member's receipt, with MODEL=openai/gpt-6.2-sol PREPARE=1:
+# its turn's tokens from compacting.py's fake service, and no dollars,
+# as its plan pays for them
+type "@ann run the tests"
+key Return
+settle 3
+shot receiptopenai

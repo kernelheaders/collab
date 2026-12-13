@@ -1,0 +1,8 @@
+# receiptopenai.txt on the terminal screen (UI=terminal), with the split
+# open as receiptterm.txt has it
+type "@ann run the tests"
+key Return
+settle 3
+split down
+run "sleep 3" done
+shot receiptopenaiterm

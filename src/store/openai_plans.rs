@@ -86,6 +86,7 @@ fn openai_store_plans_keep_their_indexes_on_disk() {
     // a start's one read: messages has no index on kind or task
     check(&db, "held_claims", HELD_EVENTS, (), "SeqScan messages", true);
     indexed!(requests_in, ("s1", 0_i64), "Index __pk_openai_requests_id (id range)");
+    indexed!(turn_requests, ("s1", 0_i64), "Index __pk_openai_requests_id (id range)");
     indexed!(last_in, ("s1",), "Index openai_requests_session");
 
     check(&db, "web_offer insert", WEB_OFFER, ("key", "s1"), "Values: 1 row(s)", false);

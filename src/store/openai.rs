@@ -474,6 +474,24 @@ impl Session {
         rows.error().map_or(Ok(sums), Err)
     }
 
+    /// The input, cached and output tokens of the first turn of `session`
+    /// after its request `after`: its main conversation's requests only. A
+    /// suggestion, a side question and the next turn are not in it.
+    pub fn turn_requests(&self, session: &str, after: i64) -> Result<[u64; 3]> {
+        let mut rows = self.turn_requests.query((session, after))?;
+        let (mut first, mut sums) = (None, [0; 3]);
+        while rows.advance() {
+            let r = rows.current_row();
+            if *first.get_or_insert(int(r, 0)) != int(r, 0) {
+                break;
+            }
+            for (i, s) in sums.iter_mut().enumerate() {
+                *s += u64::try_from(int(r, i + 1)).unwrap_or(0);
+            }
+        }
+        rows.error().map_or(Ok(sums), Err)
+    }
+
     /// The last answered request of `session`'s main conversation (a side
     /// question's is not the conversation's): whether it was a compaction,
     /// and its input, cached, output and reasoning tokens.

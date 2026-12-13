@@ -199,7 +199,7 @@ pub(super) fn api_tokens_low(limits: &ApiLimits) -> bool {
 }
 
 /// A count of tokens, short: "950", "962k", "1M", "1.5M".
-fn short_count(n: u64) -> String {
+pub(super) fn short_count(n: u64) -> String {
     match n {
         0..1_000 => n.to_string(),
         1_000..1_000_000 => format!("{}k", n / 1000),
