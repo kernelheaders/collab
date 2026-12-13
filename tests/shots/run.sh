@@ -1,4 +1,6 @@
 #!/bin/sh
+# Read tests/shots/PITFALLS.md before you write a scene: known traps of
+# this script and Tern's observed behavior.
 set -e
 SHOTS=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$SHOTS/../.." && pwd)
