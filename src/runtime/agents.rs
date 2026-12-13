@@ -590,6 +590,9 @@ pub struct Agent {
     /// This process's system prompt and tool list, as `prompt_stale`
     /// compares them.
     prompt: String,
+    /// An advisor's designs that woke it and wait for an answer: id and
+    /// author. Kept in memory only: a restart forgets them.
+    pub designs: Vec<(i64, String)>,
     /// A /context waits for the turn running to end.
     context_due: bool,
     /// Its turn is a /context the person asked for: its reply is read into
@@ -642,6 +645,7 @@ impl Agent {
             compacting: false,
             prompt_stale: false,
             prompt: String::new(),
+            designs: Vec::new(),
             context_due: false,
             context_asked: false,
             stopped: false,

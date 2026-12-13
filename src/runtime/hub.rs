@@ -1204,6 +1204,16 @@ impl Hub {
     }
 
     /// Member `name`'s role, if it has one.
+    /// Whether one of `by` wrote after message `id` an answer to it (re) or
+    /// a post that names `author`; past the last `SAID` messages, yes.
+    pub fn answered(&self, id: i64, author: &str, by: &[&str]) -> bool {
+        let st = self.lock();
+        if st.said.len() == SAID && st.said.front().is_some_and(|m| m.id > id) {
+            return true;
+        }
+        st.said.iter().any(|m| m.id > id && by.contains(&m.by.as_str()) && (m.re == Some(id) || m.names.iter().any(|n| n == author)))
+    }
+
     pub fn role(&self, name: &str) -> Option<Role> {
         role_of(&self.lock().roles, name)
     }

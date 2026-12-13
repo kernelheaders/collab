@@ -796,6 +796,10 @@ impl App {
                 {
                     a.queue.push((0, text.into()));
                 }
+                // a turn stopped or failed keeps its designs for the next
+                if !is_error && !self.agents[i].stopped {
+                    self.unanswered_designs(i);
+                }
                 let report = self.report_turn_ended(&name, !is_error && !self.agents[i].stopped);
                 self.recap_turn_ended(report);
                 self.remove_sign_in_waiter(i);

@@ -229,6 +229,15 @@ impl App {
         {
             self.restart_asked(who);
         }
+        // its author's task ended: the author's designs wait for no answer
+        if p.author == SYSTEM
+            && matches!(p.kind.as_str(), "done" | "drop")
+            && let Some(who) = actor(&p)
+        {
+            for a in &mut self.agents {
+                a.designs.retain(|(_, by)| by != who);
+            }
+        }
         // collab's notices wake only the member they are for (a reviewer, an owner)
         if p.author == SYSTEM && p.mentions.is_empty() {
             return;
@@ -278,6 +287,17 @@ impl App {
             "you"
         };
         let plan_it = if plan { agents::PLAN_IT } else { "" };
+        // a member's design waits for an answer from each advisor it wakes;
+        // a newer one of the same author's takes its place
+        if p.kind == "design" && p.author != human && self.hub.role(&p.author) != Some(Role::Advisor) {
+            for &i in &targets {
+                if self.plans(&self.agents[i]) {
+                    let designs = &mut self.agents[i].designs;
+                    designs.retain(|(_, by)| *by != p.author);
+                    designs.push((p.id, p.author.clone()));
+                }
+            }
+        }
         for i in targets {
             // sized once: the text is built in one allocation
             use std::fmt::Write as _;
@@ -1077,6 +1097,35 @@ impl App {
         let (n, tail) = e.text.split_once("'s plan #")?.1.split_once(' ')?;
         let n: i64 = n.parse().ok().filter(|_| tail.starts_with("waits for your approval"))?;
         self.entries.iter().rposition(|p| p.post == n && p.text.starts_with("[plan] "))
+    }
+
+    /// After advisor `i`'s turn: each design that woke it and that no
+    /// advisor answered is told to it once, after the turn. One still in
+    /// its queue waits; the warning itself waits for nothing.
+    pub(super) fn unanswered_designs(&mut self, i: usize) {
+        if self.agents[i].designs.is_empty() {
+            return;
+        }
+        let advisors: Vec<&str> = self.agents.iter().filter(|a| self.plans(a)).map(|a| a.name.as_str()).collect();
+        let a = &self.agents[i];
+        let (mut kept, mut text) = (Vec::new(), String::new());
+        for (id, author) in &a.designs {
+            if a.queue.iter().any(|(about, _)| about == id) {
+                kept.push((*id, author.clone()));
+            } else if !self.hub.answered(*id, author, &advisors) {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    text,
+                    "\n@{author}'s design #{id} waits for your answer. Your turn ended with no post to it. Text at the end of a \
+                     turn wakes no one. Answer it with post and reply_to {id}."
+                );
+            }
+        }
+        let a = &mut self.agents[i];
+        a.designs = kept;
+        if !text.is_empty() {
+            a.queue.push((0, format!("[collab]{text}")));
+        }
     }
 
     pub(super) fn tell(&mut self, i: usize, about: i64, text: String) {

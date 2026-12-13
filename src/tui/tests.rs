@@ -7455,6 +7455,78 @@ fn a_member_s_design_wakes_only_the_advisor() {
 }
 
 #[test]
+fn a_design_the_advisor_leaves_unanswered_is_told_to_it_once() {
+    let mut app = App::offline(&["alice", "bob", "carol"]);
+    for a in &mut app.agents {
+        a.status = Status::Working;
+    }
+    app.hub.set_role("bob", Some(Role::Advisor));
+    let post = |app: &mut App, author: &str, kind: &str, body: &str, mentions: &[&str]| {
+        let id = app.hub.post(author, kind, body).unwrap();
+        let about = About { actor: (author == SYSTEM).then(|| "alice".into()), ..Default::default() };
+        app.posted(Posted {
+            id,
+            author: author.into(),
+            kind: kind.into(),
+            body: body.into(),
+            mentions: mentions.iter().map(|m| m.to_string()).collect(),
+            about,
+        });
+        id
+    };
+    let designs = |app: &App, i: usize| app.agents[i].designs.iter().map(|(id, by)| (*id, by.clone())).collect::<Vec<_>>();
+    // its turn ended: what collab tells it then
+    let end = |app: &mut App, i: usize| {
+        for a in &mut app.agents {
+            a.queue.clear();
+        }
+        app.unanswered_designs(i);
+        app.agents[i].queue.drain(..).map(|(_, t)| t).collect::<Vec<_>>()
+    };
+    let d1 = post(&mut app, "alice", "design", "the wire format", &[]);
+    assert_eq!(designs(&app, 1), [(d1, "alice".to_owned())]);
+    // still in its queue: not told
+    app.unanswered_designs(1);
+    assert_eq!(designs(&app, 1), [(d1, "alice".to_owned())]);
+    let told = end(&mut app, 1);
+    assert_eq!(
+        told,
+        [format!(
+            "[collab]\n@alice's design #{d1} waits for your answer. Your turn ended with no post to it. Text at the end of a turn \
+             wakes no one. Answer it with post and reply_to {d1}."
+        )]
+    );
+    // once: the warning waits for nothing, and its next turn is silent
+    assert!(designs(&app, 1).is_empty() && end(&mut app, 1).is_empty());
+    // a stopped or failed turn keeps it for the next
+    let d2 = post(&mut app, "alice", "design", "the store", &[]);
+    app.agents[1].queue.clear();
+    app.agent_event(1, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    assert_eq!(designs(&app, 1), [(d2, "alice".to_owned())]);
+    // answered by reply: no warning
+    let reply = crate::runtime::hub::reply("alice", d2, "the store", "bob", "fine");
+    post(&mut app, "bob", "answer", &reply, &["alice"]);
+    assert!(end(&mut app, 1).is_empty() && designs(&app, 1).is_empty());
+    // the author's newer design takes the old one's place
+    post(&mut app, "alice", "design", "one", &[]);
+    let d4 = post(&mut app, "alice", "design", "one, again", &[]);
+    assert_eq!(designs(&app, 1), [(d4, "alice".to_owned())]);
+    // its task ended: no wait
+    post(&mut app, SYSTEM, "drop", "@alice dropped task 3", &[]);
+    assert!(designs(&app, 1).is_empty());
+    // a design to another member, and the advisor's own: no wait
+    post(&mut app, "alice", "design", "@carol the prompt", &["carol"]);
+    post(&mut app, "bob", "design", "the store", &[]);
+    assert!(designs(&app, 1).is_empty());
+    // two advisors: one's answer is the other's too
+    app.hub.set_role("carol", Some(Role::Advisor));
+    let d5 = post(&mut app, "alice", "design", "the cache", &[]);
+    assert_eq!((designs(&app, 1), designs(&app, 2)), (vec![(d5, "alice".to_owned())], vec![(d5, "alice".to_owned())]));
+    post(&mut app, "carol", "answer", "@alice the cache is fine", &["alice"]);
+    assert!(end(&mut app, 1).is_empty() && end(&mut app, 2).is_empty());
+}
+
+#[test]
 fn the_user_s_message_to_no_one_wakes_the_advisors_first() {
     let mut app = App::offline(&["alice", "bob", "carol"]);
     // at work, so each wake waits in its queue
