@@ -1,0 +1,59 @@
+# Run by tests/remote-check.sh on a Unix host, as `bash -s` with dir,
+# fmt_limit and build_limit set before this text. Runs cargo fmt, clippy and
+# nextest in $dir/src, each with its own wall-clock limit, under a home,
+# temp and cargo home inside $dir. Writes $dir/logs/STAGE.log and one line
+# per stage to $dir/logs/stages: "STAGE EXIT SECONDS DEADLINE".
+# Keep it to bash 3.2: macOS runs this with /bin/bash.
+set -u
+echo $$ >"$dir/runner.pid"
+PATH="$HOME/.cargo/bin:$PATH"
+sysroot=$(rustc --print sysroot) || exit 2
+mkdir "$dir/home" "$dir/tmp" "$dir/cargo" "$dir/logs"
+printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "%s"\n' \
+    "$dir/vendor" >"$dir/cargo/config.toml"
+# A hung test ends as TIMEOUT after 2 minutes, before the stage limit.
+printf "[profile.default]\nslow-timeout = { period = '30s', terminate-after = 4 }\n" >"$dir/nextest.toml"
+for v in $(compgen -e); do
+    case $v in COLLAB_* | OPENAI_* | ANTHROPIC_* | CLAUDE_* | CODEX_* | CARGO_* | RUSTUP_*) unset "$v" ;; esac
+done
+export PATH="$sysroot/bin:$PATH" HOME="$dir/home" TMPDIR="$dir/tmp" CARGO_HOME="$dir/cargo" \
+    CARGO_TARGET_DIR="$dir/target" CARGO_NET_OFFLINE=true COLLAB_NO_UPDATE=1 GIT_CONFIG_NOSYSTEM=1
+cd "$dir/src" || exit 2
+uname -sm
+rustc -V
+
+alive() {
+    case $(ps -o stat= -p "$1" 2>/dev/null) in '' | Z*) return 1 ;; esac
+}
+
+# stage NAME LIMIT COMMAND...: on the limit, mark the log, then stop the
+# command's process group (TERM, then KILL after 10 s).
+stage() {
+    name=$1 limit=$2
+    shift 2
+    log="$dir/logs/$name.log" start=$SECONDS hit=0
+    echo ">>> $name"
+    set -m
+    "$@" >>"$log" 2>&1 </dev/null &
+    pid=$!
+    set +m
+    while alive "$pid" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 1; done
+    if alive "$pid"; then
+        hit=1
+        echo 'collab-check: deadline' >>"$log"
+        kill -TERM -- "-$pid" 2>/dev/null
+        n=0
+        while alive "$pid" && [ $n -lt 10 ]; do sleep 1 && n=$((n + 1)); done
+        kill -KILL -- "-$pid" 2>/dev/null
+    fi
+    wait "$pid"
+    rc=$?
+    echo "<<< $name exit $rc $((SECONDS - start))s"
+    echo "$name $rc $((SECONDS - start)) $hit" >>"$dir/logs/stages"
+}
+
+stage fmt "$fmt_limit" cargo fmt --check
+stage clippy "$build_limit" cargo clippy --locked -q --all-targets -- -D warnings
+stage test "$build_limit" cargo nextest run --config-file "$dir/nextest.toml" --locked --no-fail-fast \
+    --color never --status-level pass --final-status-level none
+rm -f "$dir/runner.pid"
