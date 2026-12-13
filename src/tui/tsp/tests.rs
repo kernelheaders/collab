@@ -4516,7 +4516,7 @@ fn reviewed_plan() -> (App, i64) {
     app.preview.quiet = true;
     let about = crate::store::About { step: Some("plan.review".into()), whom: Some("bob".into()), ..Default::default() };
     let id = app.hub.post_about("alice", "plan", "1. Test the lexer.\n2. Split the parser.", &about).unwrap();
-    assert!(crate::runtime::server::review_plan(&app.hub, "bob", id, true, "The tests cover both paths.", &[], &[], &mut String::new()).unwrap());
+    assert!(crate::runtime::server::review_plan(&app.hub, "bob", id, true, false, "The tests cover both paths.", &[], &[], None, &mut String::new()).unwrap());
     draw_plan_posts(&mut app, 2);
     (app, id)
 }

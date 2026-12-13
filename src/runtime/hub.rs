@@ -29,10 +29,12 @@ use std::time::{Duration, Instant};
 pub use crate::store::About;
 use crate::store::{Measured, OpenPoll, Session};
 
+mod plan_delegation;
 mod polls;
 mod report;
 mod review;
 
+pub(crate) use plan_delegation::{MemberPlanVerdict, named_plan_task};
 use polls::poll_voters;
 #[cfg(all(test, unix))]
 pub(crate) use report::INSTRUCTION as REPORT_INSTRUCTION;

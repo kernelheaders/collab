@@ -3332,6 +3332,53 @@ fn a_restart_between_the_plan_mode_call_and_the_plan_post_keeps_plan_mode() {
 }
 
 #[test]
+fn a_member_verdict_uses_the_common_plan_exit_live_and_after_restart() {
+    use crate::runtime::hub::MemberPlanVerdict;
+
+    for provider in [harness::Kind::Claude, harness::Kind::OpenAi, harness::Kind::Antigravity] {
+        for recover in [false, true] {
+            let mut app = App::offline(&["alice", "bob"]);
+            app.hub.set_person("robin");
+            let task = app.hub.add_task("Parser", "robin", None, &[], i64::MAX, &mut String::new()).unwrap().unwrap();
+            app.hub.write(|s| assert!(s.claim(task, "alice", &mut String::new()).unwrap().is_none()));
+            app.submit(&format!("/plan-delegate {task}"));
+            assert!(app.hub.read(|s| s.plan_scope(task, "alice")).unwrap().is_some());
+
+            let about = crate::store::About { task: Some(task), step: Some("plan.review".into()), whom: Some("bob".into()), ..Default::default() };
+            let post = app.hub.post_about("alice", "plan", &format!("Task: {task}\n\nSplit the parser."), &about).unwrap();
+            let marker = crate::platform::paths::planning_file(&app.paths.data, "alice");
+            if provider == harness::Kind::Antigravity {
+                std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+                std::fs::write(&marker, "").unwrap();
+            }
+            app.agents[0].harness = provider;
+            app.agents[0].planning = true;
+            app.paused = true;
+            let (tx, rx) = mpsc::channel();
+            app.hub.set_listener(tx);
+            assert!(matches!(app.hub.approve_member_plan(post, "bob", ": Checks pass.", || false).unwrap(), MemberPlanVerdict::Approved));
+            assert!(app.agents[0].planning);
+            let notice = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mut told = Vec::new();
+            if recover {
+                // The approval was committed before Collab could dispatch it.
+                app.agents[0].planning = kept_planning(&app.paths, &app.hub, "alice");
+                app.recover_member_plans(&mut told);
+                assert_eq!(told.len(), 1);
+            } else {
+                app.posted(notice);
+                assert!(app.held.iter().any(|(name, _, text)| name == "alice" && text.contains("Collab took you out of plan mode.")));
+            }
+            assert!(app.unread.is_empty());
+            assert!(!app.agents[0].planning && !marker.exists() && !kept_planning(&app.paths, &app.hub, "alice"), "{provider:?}");
+            let count = told.len();
+            app.recover_member_plans(&mut told);
+            assert_eq!(told.len(), count);
+        }
+    }
+}
+
+#[test]
 fn a_plan_mode_exit_is_a_plan_post_and_the_persons_approval_ends_plan_mode() {
     let mut app = App::offline(&["alice", "bob"]);
     app.hub.set_person("robin");
@@ -8289,7 +8336,7 @@ fn a_scene_draws_the_screen_without_running_anyone() {
     // the queue's row over the list: the person's post waits for the busy members
     // the / list: LIST_ROWS of it and how many more, the stream keeping its room
     let text = screen("commands", 110, 34, false).unwrap();
-    assert!(text.contains("› /task title") && !text.contains("/restart") && text.contains("of 32") && text.contains("↑↓ for the rest"), "{text}");
+    assert!(text.contains("› /task title") && !text.contains("/restart") && text.contains("of 33") && text.contains("↑↓ for the rest"), "{text}");
     // 10 rows leave the composer none under its rule: no panic
     for w in [40, 80, 120] {
         screen("commands", w, 10, false).unwrap();
@@ -8322,7 +8369,8 @@ fn a_scene_draws_the_screen_without_running_anyone() {
     narrow.draw(|f| app.draw(f)).unwrap();
     let text = buffer_text(narrow.backend().buffer(), false);
     let row = text.lines().find(|l| l.contains("/review 3 ok note")).unwrap_or_else(|| panic!("{text}"));
-    assert!(row.contains("/review 3 ok note  approve") && row.ends_with('…') && row.chars().count() <= 70, "{text}");
+    let description = row.split_once("/review 3 ok note  ").map(|(_, s)| s.trim_start());
+    assert!(description.is_some_and(|s| s.starts_with("approve")) && row.ends_with('…') && row.chars().count() <= 70, "{text}");
     app.pick = 9;
     app.handle(Ev::Click(4, top as u16));
     assert!(app.input.text().starts_with(&fourth), "{} {fourth}", app.input.text());

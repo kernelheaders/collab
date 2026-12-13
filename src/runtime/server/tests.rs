@@ -1,6 +1,69 @@
 use super::*;
 use crate::runtime::hub::Pays;
 
+#[test]
+fn plan_review_can_delegate_escalate_or_send_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = Paths::new(temp.path().to_owned(), temp.path().join("socket"));
+    paths.make_data().unwrap();
+    let db = Database::open(&paths.dsn).unwrap();
+    store::init_schema(&db).unwrap();
+    let s = Session::new(db).unwrap();
+    s.add_task(9, "Parser", "robin", None, None).unwrap();
+    s.add_task(10, "Lexer", "robin", Some(9), None).unwrap();
+    s.add_task(11, "Other work", "robin", None, None).unwrap();
+    for task in [10, 11] {
+        assert!(s.claim(task, "alice", &mut String::new()).unwrap().is_none());
+    }
+    let hub = Arc::new(Hub::new(s).unwrap());
+    hub.set_roster(vec!["alice".into(), "bob".into()]);
+    hub.set_person("robin");
+    let mut bob = Local::join(hub.clone(), &paths, "bob").unwrap();
+    let submit = |body| {
+        let id = hub.next_msg();
+        let answer = plan(&hub, "alice", body).unwrap();
+        (id, answer)
+    };
+    let mut send = |id, approve, user, findings: &[&str], expected| {
+        let args = RawValue::from_string(
+            serde_json::json!({
+                "id": id, "approve": approve, "user": user, "plan": true, "note": "Consider both paths.", "findings": findings
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (answer, err) = bob.call("review", Some(&args), &format!("p{id}"), &AtomicBool::new(false));
+        assert!(!err, "{answer}");
+        assert_eq!(hub.read(|s| s.plan(id)).unwrap().unwrap().1, expected);
+    };
+
+    let (id, answer) = submit("Task: 10\nPlan.");
+    assert_eq!(
+        answer,
+        format!(
+            "collab posted your plan as #{id}: @bob reviews it, then the user approves it. Stay in plan mode and end your turn; you are woken with each verdict. If the plan comes back, submit the revised plan."
+        )
+    );
+    send(id, true, true, &[], "plan.user");
+    assert!(hub.change_plan_delegation(9, false).unwrap());
+    assert!(!hub.change_plan_delegation(9, false).unwrap());
+    for body in ["Plan.\nTask: 10", "Task: 11\nPlan.", "Task: 98\nPlan."] {
+        let (id, answer) = submit(body);
+        assert!(answer.ends_with("The user must approve this plan."), "{answer}");
+        send(id, true, false, &[], "plan.user");
+    }
+    let (id, answer) = submit("Task: 10\nPlan.");
+    assert!(answer.contains("reviews it under task 9"), "{answer}");
+    send(id, true, true, &[], "plan.user");
+    send(submit("Task: 10\nPlan.").0, false, true, &["Add a test."], "plan.back");
+    let (id, _) = submit("Task: 10\nPlan.");
+    assert!(hub.change_plan_delegation(9, true).unwrap());
+    assert!(!hub.change_plan_delegation(9, true).unwrap());
+    send(id, true, false, &[], "plan.user");
+    assert!(hub.change_plan_delegation(9, false).unwrap());
+    send(submit("Task: 10\nPlan.").0, true, false, &[], crate::store::PLAN_MEMBER);
+}
+
 #[cfg(unix)]
 #[test]
 fn members_get_a_limit_error_without_finishing_an_oversize_frame() {

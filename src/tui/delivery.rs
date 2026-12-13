@@ -20,6 +20,8 @@ fn waiting_plan_post(body: &str) -> Option<i64> {
     body.split_once("plan #")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
+const PLAN_LEFT: &str = "Collab took you out of plan mode.";
+
 /// What delivery keeps between posts: each task's claims and spend, and
 /// what each member works on.
 pub(super) struct State {
@@ -242,6 +244,10 @@ impl App {
         if p.author == SYSTEM && p.mentions.is_empty() {
             return;
         }
+        let member_plan = p.author == SYSTEM && p.about.step.as_deref() == Some(crate::store::PLAN_MEMBER);
+        if member_plan && !p.about.whom.as_deref().zip(waiting_plan_post(&p.body)).is_some_and(|(author, plan)| self.apply_member_plan(author, plan)) {
+            return;
+        }
         // wake the members mentioned, other than the author; the user's
         // message that mentions no one is for everyone, and wakes the
         // advisors first when one runs: they plan it and add its tasks, the
@@ -304,6 +310,9 @@ impl App {
             let mut text = String::with_capacity(64 + p.author.len() + p.body.len() + plan_it.len() + agents::READ_FIRST.len());
             let _ = writeln!(text, "[collab] #{} @{} wrote to {whom}:", p.id, p.author);
             text.push_str(&p.body);
+            if member_plan {
+                let _ = write!(text, "\n\n{PLAN_LEFT}");
+            }
             text.push_str(plan_it);
             text.push_str(agents::READ_FIRST);
             // the person's own post: a turn they may want a next message
@@ -1044,7 +1053,36 @@ impl App {
         }
     }
 
-    /// The person's verdict on message `post`: when it is a plan from plan
+    /// A saved verdict can survive a stop before the screen applies it. Use
+    /// the same exit path as a user approval, but only for the latest plan.
+    fn apply_member_plan(&mut self, author: &str, post: i64) -> bool {
+        let pending = self.hub.read(|s| {
+            let member = s.plan(post)?.is_some_and(|(owner, step, _)| owner == author && step == crate::store::PLAN_MEMBER);
+            Ok::<_, stoolap::Error>(member && !s.has_later_plan(author, post)?)
+        });
+        match pending {
+            Ok(true) => self.plan_settled(post, true) == Some(true),
+            Ok(false) => false,
+            Err(e) => {
+                self.error(format!("could not read the saved verdict for plan #{post}: {e}"));
+                false
+            }
+        }
+    }
+
+    pub(super) fn recover_member_plans(&mut self, told: &mut Vec<(String, i64, String)>) {
+        let pending = match self.hub.read(|s| s.pending_member_plans()) {
+            Ok(pending) => pending,
+            Err(e) => return self.error(format!("could not read saved plan verdicts: {e}")),
+        };
+        for (post, name) in pending {
+            if agents::find(&self.agents, &name).is_some() && self.apply_member_plan(&name, post) {
+                told.push((name, 0, format!("[collab] {PLAN_LEFT} Read the verdict for plan #{post}.")));
+            }
+        }
+    }
+
+    /// The verdict on message `post`: when it is a plan from plan
     /// mode not yet approved, approved its author leaves plan mode, sent back
     /// it stays. Some(ok) then; None for any other message.
     pub(super) fn plan_settled(&mut self, post: i64, ok: bool) -> Option<bool> {

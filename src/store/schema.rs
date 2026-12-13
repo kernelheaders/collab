@@ -118,6 +118,7 @@ pub fn init_schema(db: &Database) -> Result<()> {
         "ALTER TABLE tasks ADD COLUMN parent INTEGER",
         "ALTER TABLE tasks ADD COLUMN done_at TEXT",
         "ALTER TABLE tasks ADD COLUMN report_seq INTEGER",
+        "ALTER TABLE tasks ADD COLUMN plan_delegate_through INTEGER",
         "ALTER TABLE report_state ADD COLUMN message_through INTEGER",
         "ALTER TABLE agents ADD COLUMN approved TEXT",
         // a task's acceptance criteria, one per line
@@ -169,6 +170,7 @@ pub fn init_schema(db: &Database) -> Result<()> {
             Err(e) => return Err(e),
         }
     }
+    db.execute("CREATE INDEX IF NOT EXISTS tasks_plan_delegate_through ON tasks (plan_delegate_through)", ())?;
     db.execute("CREATE INDEX IF NOT EXISTS tasks_report_seq ON tasks (report_seq)", ())?;
     // a task's parts, and the notices about a task, without a full scan
     db.execute("CREATE INDEX IF NOT EXISTS tasks_parent ON tasks (parent)", ())?;

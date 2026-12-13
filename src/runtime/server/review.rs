@@ -16,7 +16,7 @@
 //! who left held.
 
 use super::*;
-use crate::runtime::hub::{git_out_within, in_head};
+use crate::runtime::hub::{MemberPlanVerdict, git_out_within, in_head, named_plan_task};
 use crate::store::Part;
 
 /// Reopens the tasks `gone` held, wakes one member to take them, and
@@ -540,14 +540,44 @@ const PART_BYTES: usize = 1024;
 const PARTS_BYTES: usize = 6 * 1024;
 
 /// A plan from plan mode. A member reviews it first, with preference for
-/// an advisor. The author stays in plan mode until the user approves it.
+/// an advisor. Without the user's delegation the user makes the decision.
 pub fn plan(hub: &Hub, author: &str, plan: &str) -> stoolap::Result<String> {
     let crew = Crew::of(hub);
-    let reviewer = hub.write(|s| pick_reviewer(s, &crew, Role::Advisor, author, ""))?;
+    let named = named_plan_task(plan);
+    let (reviewer, scope, delegated) = hub.read(|s| -> stoolap::Result<_> {
+        let reviewer = pick_reviewer(s, &crew, Role::Advisor, author, "")?;
+        let scope = match (named, &reviewer) {
+            (Some(task), Some(_)) => s.plan_scope(task, author)?,
+            _ => None,
+        };
+        let delegated = scope.is_some() || !s.plan_delegations()?.is_empty();
+        Ok((reviewer, scope, delegated))
+    })?;
     let step = if reviewer.is_some() { "plan.review" } else { "plan.user" };
-    let about = About { step: Some(step.into()), whom: reviewer.clone(), ..About::default() };
+    let about = About { task: scope.as_ref().map(|s| s.root), step: Some(step.into()), whom: reviewer.clone(), ..About::default() };
     let id = hub.post_about(author, "plan", plan, &about)?;
-    Ok(match reviewer {
+    if let (Some(task), Some(scope), Some(r)) = (named, scope, reviewer.as_deref()) {
+        let root = scope.root;
+        let title: String = scope.title.lines().next().unwrap_or_default().chars().take(100).collect();
+        let mut body = if task == root {
+            format!("@{author}'s plan #{id} names task {root} ({title:?}).")
+        } else {
+            format!("@{author}'s plan #{id} names task {task} under task {root} ({title:?}).")
+        };
+        let _ = write!(body, " The user delegated plan approval for task {root}: your approval takes @{author} out of plan mode.");
+        if let Some(by) = scope.added_late_by {
+            let _ = write!(body, " @{by} added task {task} after the delegation.");
+        }
+        let _ = write!(
+            body,
+            " Set user true if the plan goes beyond task {root}, sends anything outside this machine or cannot be undone. Use review with id {id} and plan true."
+        );
+        hub.notice_to("review", &body, Some(r), About { whom: Some(r.to_owned()), ..About::of(author, Some(root), None) })?;
+        return Ok(format!(
+            "Collab posted plan #{id}. @{r} reviews it under task {root}. Stay in plan mode until the verdict. Submit a new plan if it comes back."
+        ));
+    }
+    let mut answer = match reviewer {
         Some(r) => {
             let body = format!(
                 "@{author}'s plan #{id}: @{r} reviews it; read it, then call review with id {id} and plan true to approve it for the user or send it back"
@@ -563,7 +593,16 @@ pub fn plan(hub: &Hub, author: &str, plan: &str) -> stoolap::Result<String> {
             hub.notice_to("review", &body, None, About { step: Some(PLAN_WAITS.into()), ..About::of(author, None, None) })?;
             format!("collab posted your plan as #{id}: the user approves it. Stay in plan mode and end your turn; you are woken with the verdict.")
         }
-    })
+    };
+    if delegated {
+        answer.push('\n');
+        answer.push_str(if named.is_some() || plan.starts_with("Task:") {
+            "Collab could not verify the task named on the first line. The user must approve this plan."
+        } else {
+            "Add Task: N on the first line to name the task you hold. The user must approve this plan."
+        });
+    }
+    Ok(answer)
 }
 
 /// The step of collab's notice that plan #N (the first "plan #N" in it) now
@@ -571,10 +610,41 @@ pub fn plan(hub: &Hub, author: &str, plan: &str) -> stoolap::Result<String> {
 /// messages, so no member posts them a second message for it.
 pub const PLAN_WAITS: &str = "plan.user";
 
-/// `reviewer`'s review of plan `id`: approved, it waits for the user's
-/// approval; sent back, its author changes it. False when refused.
+/// `reviewer`'s review of plan `id`. Without delegation or with `user`, an
+/// approval goes to the user. A send-back always returns it to the author.
 #[allow(clippy::too_many_arguments)]
-pub fn review_plan(hub: &Hub, reviewer: &str, id: i64, approve: bool, note: &str, findings: &[&str], nits: &[&str], out: &mut String) -> stoolap::Result<bool> {
+pub fn review_plan(
+    hub: &Hub,
+    reviewer: &str,
+    id: i64,
+    approve: bool,
+    user: bool,
+    note: &str,
+    findings: &[&str],
+    nits: &[&str],
+    stop: Option<&AtomicBool>,
+    out: &mut String,
+) -> stoolap::Result<bool> {
+    let mut detail = format!(": {note}");
+    for f in findings {
+        let _ = write!(detail, "\n- {f}");
+    }
+    for n in nits {
+        let _ = write!(detail, "\n- nit: {n}");
+    }
+    if approve && !user {
+        match hub.approve_member_plan(id, reviewer, &detail, || stop.is_some_and(|s| s.load(Ordering::Acquire)))? {
+            MemberPlanVerdict::Approved => {
+                let _ = write!(out, "approved plan #{id} under the user's delegation");
+                return Ok(true);
+            }
+            MemberPlanVerdict::Stopped => {
+                out.push_str("The plan review stopped before Collab saved it.");
+                return Ok(false);
+            }
+            MemberPlanVerdict::UserDecides => {}
+        }
+    }
     let found = hub.write(|s| -> stoolap::Result<_> {
         let Some((author, step, _)) = s.plan(id)? else { return Ok(Err(format!("#{id} is not a plan from plan mode"))) };
         if step != "plan.review" {
@@ -594,13 +664,7 @@ pub fn review_plan(hub: &Hub, reviewer: &str, id: i64, approve: bool, note: &str
         }
     };
     let verb = if approve { "approved" } else { "sent back" };
-    let mut text = format!("@{reviewer} {verb} plan #{id} by @{author}: {note}");
-    for f in findings {
-        let _ = write!(text, "\n- {f}");
-    }
-    for n in nits {
-        let _ = write!(text, "\n- nit: {n}");
-    }
+    let mut text = format!("@{reviewer} {verb} plan #{id} by @{author}{detail}");
     text.push_str(if approve {
         "\nIt waits for the user's approval (the plan is in their My messages); its author stays in plan mode until then."
     } else {

@@ -227,6 +227,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     let mut told: Vec<(String, i64, String)> =
         std::fs::read_to_string(&wakes).map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default();
     app.unread_wakes(&mut told);
+    app.recover_member_plans(&mut told);
     let _ = std::fs::remove_file(&wakes);
     let restarted = app.paths.data.join(RESTARTED_FILE);
     let asked = std::fs::read_to_string(&restarted).ok();

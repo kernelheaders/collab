@@ -875,7 +875,7 @@ impl Conn {
                     return Err("findings must change before a merge: send it back with them, or give them as nits if it can merge as it is".into());
                 }
                 if a.plan {
-                    return review_plan(&self.hub, &self.name, a.id, a.approve, note, &findings, &nits, &mut b.text).map_err(db).map(Some);
+                    return review_plan(&self.hub, &self.name, a.id, a.approve, a.user, note, &findings, &nits, stop, &mut b.text).map_err(db).map(Some);
                 }
                 review(&self.hub, &self.root, &self.data, &self.name, a.id, a.approve, note, &findings, &checked, &nits, stop, &mut b.text)
                     .map_err(db)
@@ -1338,6 +1338,8 @@ struct ReviewArgs<'a> {
     checked: Vec<Cow<'a, str>>,
     #[serde(default)]
     plan: bool,
+    #[serde(default)]
+    user: bool,
 }
 
 #[derive(Deserialize)]

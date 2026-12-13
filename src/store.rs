@@ -37,11 +37,13 @@ pub(crate) mod openai_migration;
 #[cfg(test)]
 mod openai_plans;
 pub mod openai_retention;
+mod plan_delegation;
 mod query;
 mod report;
 mod schema;
 mod tasks;
 pub(crate) use openai_migration::backup::BACKUP;
+pub(crate) use plan_delegation::PLAN_MEMBER;
 pub use report::{ReportBatch, ReportTask};
 #[cfg(test)]
 use schema::SCHEMA;
@@ -551,6 +553,7 @@ impl Session {
             // half
             done: db.prepare(
                 "UPDATE tasks SET status = $4, note = $1, reviewer = $5, no_commit = $6, done_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, done_at) END, \
+                 plan_delegate_through = CASE WHEN $4 = 'done' THEN NULL ELSE plan_delegate_through END, \
                  report_seq = CASE WHEN $4 = 'done' AND status <> 'done' THEN (SELECT COALESCE(MAX(report_seq), 0) + 1 FROM tasks) ELSE report_seq END \
                  WHERE id = $2 AND owner = $3 AND (status = 'claimed' OR status = 'done' OR status = 'review')",
             )?,
@@ -585,6 +588,7 @@ impl Session {
             // approved: done; returned: back to its owner
             review: db.prepare(
                 "UPDATE tasks SET status = $1, note = $2, \
+                 plan_delegate_through = CASE WHEN $1 = 'done' THEN NULL ELSE plan_delegate_through END, \
                  report_seq = CASE WHEN $1 = 'done' THEN (SELECT COALESCE(MAX(report_seq), 0) + 1 FROM tasks) ELSE report_seq END \
                  WHERE id = $3 AND status = 'review'",
             )?,
@@ -593,12 +597,12 @@ impl Session {
             // its owner drops a claimed task, its author an open one; a
             // scheduled one, its author or the member it is held for
             drop_task: db.prepare(
-                "UPDATE tasks SET status = 'dropped', note = $1, report_seq = (SELECT COALESCE(MAX(report_seq), 0) + 1 FROM tasks) WHERE id = $2 \
+                "UPDATE tasks SET status = 'dropped', note = $1, plan_delegate_through = NULL, report_seq = (SELECT COALESCE(MAX(report_seq), 0) + 1 FROM tasks) WHERE id = $2 \
                  AND ((status = 'claimed' AND owner = $3) OR (status = 'open' AND author = $3) \
                  OR (status = 'scheduled' AND (author = $3 OR owner = $3)))",
             )?,
             drop_unfinished: db.prepare(
-                "UPDATE tasks SET status = 'dropped', note = $1, report_seq = (SELECT COALESCE(MAX(report_seq), 0) + 1 FROM tasks) \
+                "UPDATE tasks SET status = 'dropped', note = $1, plan_delegate_through = NULL, report_seq = (SELECT COALESCE(MAX(report_seq), 0) + 1 FROM tasks) \
                  WHERE status = 'open' OR status = 'claimed' OR status = 'scheduled' RETURNING id",
             )?,
             hand_off: db.prepare(

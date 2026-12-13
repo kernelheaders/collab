@@ -173,6 +173,13 @@ impl App {
                     Err(e) => self.error(format!("database error: {e}")),
                 }
             }
+            "/plan-delegate" => {
+                let mut words = rest.split_whitespace();
+                match (words.next().and_then(|n| n.trim_start_matches('#').parse::<i64>().ok()).filter(|&n| n > 0), words.next(), words.next()) {
+                    (Some(task), action @ (None | Some("revoke")), None) => self.change_plan_delegation(task, action.is_some()),
+                    _ => self.info("Use /plan-delegate N to delegate plan approval. Use /plan-delegate N revoke to take it back.".into()),
+                }
+            }
             "/review" => {
                 let mut it = rest.splitn(3, ' ');
                 let (Some(Ok(id)), Some(verdict @ ("ok" | "back")), Some(note)) =
@@ -321,6 +328,19 @@ impl App {
                     self.error(format!("database error: {e}"));
                 }
             }
+        }
+    }
+
+    pub(super) fn change_plan_delegation(&mut self, task: i64, revoke: bool) {
+        if !revoke && self.agents.iter().filter(|a| !a.removed).take(2).count() < 2 {
+            return self.info("No other member can review a plan. Delegation does not replace user approval in a one-member group.".into());
+        }
+        match self.hub.change_plan_delegation(task, revoke) {
+            Ok(true) => {}
+            Ok(false) if revoke => self.info(format!("Task {task} has no delegation to revoke.")),
+            Ok(false) if self.hub.read(|s| s.plan_delegation(task)).unwrap_or(false) => self.info(format!("Task {task} already has delegated plan approval.")),
+            Ok(false) => self.info(format!("Task {task} is not an active root task.")),
+            Err(e) => self.error(format!("Could not change plan approval for task {task}: {e}")),
         }
     }
 
