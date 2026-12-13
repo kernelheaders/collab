@@ -242,7 +242,7 @@ pub fn aside(
     // a failed sign-in before the first try sent no request: none is kept
     if tried.tries > 0 {
         let row = store::Request { name, session, turn: now_ms(), seq: 0, kind, model, effort };
-        keep(store, &row, &mut got, &tried, start);
+        keep(store, &row, &mut got, &tried);
     }
     if let (Some((ledger, attempt)), Some(limits), Some(at)) = (scope, tried.api_limits, tried.api_observed) {
         ledger.report_at(attempt, name, model, limits, at);
@@ -451,7 +451,7 @@ impl Member<'_> {
         // next one neither
         let (store, session, turn) = (self.store, self.session.as_ref(), self.turn);
         let held = || store.side_refused(session, super::USAGE_LIMIT, turn).unwrap_or(false);
-        let (start, mut tried) = (Instant::now(), Tried::default());
+        let mut tried = Tried::default();
         let scope = store.api_ledger().and_then(|ledger| ledger.capture(self.login.api_epoch(), self.name).map(|attempt| (ledger, attempt)));
         let api =
             (self.login.route() == Route::Api).then(|| ApiRetry { name: self.name, deadline: None, ledger: store.api_ledger(), epoch: self.login.api_epoch() });
@@ -467,9 +467,9 @@ impl Member<'_> {
         let changed = kind == "turn" && got.is_ok() && self.history_route != tried.route;
         // a row not kept: the request is not sent again, and the turn goes
         // on; its end says Spend and task cost miss it
-        let id = keep_on(self.store, &row, &mut got, &tried, start, changed)
+        let id = keep_on(self.store, &row, &mut got, &tried, changed)
             .inspect_err(|e| {
-                self.unrecorded.0 += 1;
+                self.unrecorded.0 = self.unrecorded.0.saturating_add(tried.tries);
                 self.unrecorded.1 = e.to_string();
             })
             .ok();

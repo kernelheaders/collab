@@ -340,7 +340,9 @@ fn paid_totals_from_the_request_rows_match_incremental_totals_after_reopen() {
         // Force the prompt UPDATE in the transaction to fail. Its
         // attempted API request must not appear in the running total.
         db.execute("DROP TABLE openai_prompts", ()).unwrap();
-        assert!(s.request_add_with_route(&row, &ended, Route::Api).is_err());
+        let failed = Ended { error: Some("failed"), ..ended };
+        assert!(s.request_add_attempts(&row, [(failed, Route::Api), (ended, Route::Api)].into_iter(), Some(Route::Api)).is_err());
+        assert_eq!(s.requests_in("previous", 0).unwrap().1[0], 1);
     }
     // Restore the prompt table so Session can prepare its usual queries.
     let db = Database::open(&dsn).unwrap();

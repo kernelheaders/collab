@@ -814,24 +814,30 @@ fn a_compact_stopped_before_or_while_it_runs_ends_with_no_request_after() {
 #[test]
 fn a_request_not_recorded_is_told_once_and_the_turn_goes_on() {
     use super::super::turn::tests::{answer, server};
-    let db = stoolap::Database::open_in_memory().unwrap();
-    crate::store::init_schema(&db).unwrap();
-    let (url, got) = server(vec![Some(answer("ok")), Some(answer("again"))]);
-    let (mut n, events, _dir, go) = member_at(&url, Some("openai/gpt-test"), db.clone());
-    drop(go);
-    db.execute("DROP TABLE openai_requests", ()).unwrap();
-    n.send("hi", &NO_MODEL).unwrap();
-    let mut told = Vec::new();
-    let end = loop {
-        match events.recv_timeout(Duration::from_secs(5)).unwrap().1 {
-            AgentEvent::Unrecorded(count, why) => told.push((count, why)),
-            AgentEvent::TurnEnd { is_error, error, .. } => break (is_error, error),
-            _ => {}
+    for attempts in [1, 2] {
+        let db = stoolap::Database::open_in_memory().unwrap();
+        crate::store::init_schema(&db).unwrap();
+        let mut replies = vec![Some(answer("ok")), Some(answer("again"))];
+        if attempts == 2 {
+            replies.insert(0, Some("HTTP/1.1 503 Busy\r\ncontent-length: 0\r\n\r\n".into()));
         }
-    };
-    assert_eq!(end, (false, String::new()));
-    assert_eq!(got.lock().unwrap().len(), 1, "sent once");
-    assert!(matches!(&told[..], [(1, why)] if why.contains("openai_requests")), "{told:?}");
+        let (url, got) = server(replies);
+        let (mut n, events, _dir, go) = member_at(&url, Some("openai/gpt-test"), db.clone());
+        drop(go);
+        db.execute("DROP TABLE openai_requests", ()).unwrap();
+        n.send("hi", &NO_MODEL).unwrap();
+        let mut told = Vec::new();
+        let end = loop {
+            match events.recv_timeout(Duration::from_secs(5)).unwrap().1 {
+                AgentEvent::Unrecorded(count, why) => told.push((count, why)),
+                AgentEvent::TurnEnd { is_error, error, .. } => break (is_error, error),
+                _ => {}
+            }
+        };
+        assert_eq!(end, (false, String::new()));
+        assert_eq!(got.lock().unwrap().len(), attempts as usize, "no resend after record failure");
+        assert!(matches!(&told[..], [(n, why)] if *n == attempts && why.contains("openai_requests")), "{told:?}");
+    }
 }
 
 #[test]

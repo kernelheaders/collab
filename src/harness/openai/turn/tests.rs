@@ -232,7 +232,8 @@ fn a_credential_transition_keeps_the_old_session_and_rotates_after_the_summary()
         let row = store::Request { name: "ann", session: "s1", turn: 0, seq: 0, kind: "turn", model: "gpt-test", effort: None };
         let usage = responses::Usage::default();
         store.prompt_set("s1", "Work.", Some("[]")).unwrap();
-        store.request_add_with_route(&row, &store::Ended { usage: &usage, status: Some(200), tries: 1, error: None, ms: 1 }, prior).unwrap();
+        let ended = store::Ended { usage: &usage, status: Some(200), tries: 1, error: None, ms: 1 };
+        store.request_add_attempts(&row, std::iter::once((ended, prior)), Some(prior)).unwrap();
         let mut login: Box<dyn Login> = if prior == Route::Plan {
             super::super::api_key::ApiKey::parse("sk-test".into()).unwrap().with_epoch(ledger.select_api(true).unwrap())
         } else {
@@ -400,12 +401,13 @@ fn keep_plan_request_cost() {
     let store = db().with_api_spend((std::env::var("LEDGER").as_deref() != Ok("0")).then_some(&ledger));
     let mut row = store::Request { name: "ann", session: "s1", turn: 1, seq: 0, kind: "turn", model: "gpt-test", effort: Some("low") };
     let mut got = Ok(responses::Usage { input: 100, cached: 80, output: 10, reasoning: 4 });
-    let tried = Tried { tries: 1, status: Some(200), ..Tried::default() };
-    keep(&store, &row, &mut got, &tried, Instant::now()).unwrap();
+    let mut tried = Tried::default();
+    (tried.tries, tried.status) = (1, Some(200));
+    keep(&store, &row, &mut got, &tried).unwrap();
     let (allocs, bytes, start) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), Instant::now());
     for seq in 1..=n {
         row.seq = seq as i64;
-        std::hint::black_box(keep(&store, &row, &mut got, &tried, Instant::now()).unwrap());
+        std::hint::black_box(keep(&store, &row, &mut got, &tried).unwrap());
     }
     let elapsed = start.elapsed();
     if let Some(n) = std::num::NonZeroU32::new(n) {
@@ -1996,7 +1998,7 @@ fn a_stopped_request_and_a_compaction_are_kept() {
 }
 
 #[test]
-fn a_refusal_tried_again_is_one_row_with_its_tries() {
+fn a_refusal_and_its_retry_are_kept_in_order() {
     let store = db();
     let busy = "HTTP/1.1 503 Busy\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned();
     let (url, _got) = server(vec![Some(busy), Some(answer("ok"))]);
@@ -2029,7 +2031,13 @@ fn a_refusal_tried_again_is_one_row_with_its_tries() {
     };
     let set = Settings { model: "gpt-test", effort: None, mode: "auto", window: None };
     assert!(m.request("turn", &set, b"{}", |_| {}).0.is_ok());
-    assert_eq!(requests(&store), ["ann | s1 | 0 | turn | gpt-test | NULL | 100 | 0 | 5 | 0 | 200 | NULL | 2"]);
+    assert_eq!(
+        requests(&store),
+        [
+            "ann | s1 | 0 | turn | gpt-test | NULL | 0 | 0 | 0 | 0 | 503 | status | 1",
+            "ann | s1 | 0 | turn | gpt-test | NULL | 100 | 0 | 5 | 0 | 200 | NULL | 1",
+        ]
+    );
 }
 
 /// The Resending events of a turn, in order.
@@ -2080,8 +2088,8 @@ fn screen_progress_before_any_output_does_not_prevent_a_resend() {
     assert_eq!(got.len(), 2);
     assert_eq!(got[0], got[1]);
     let rows = requests(&store);
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].ends_with("| 200 | NULL | 2"), "{rows:?}");
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].ends_with("| 200 | idle | 1") && rows[1].ends_with("| 200 | NULL | 1"), "{rows:?}");
 }
 
 #[test]
@@ -2126,7 +2134,7 @@ fn a_second_silence_ends_the_turn() {
     assert_eq!(resends(&r.events), [true, false]);
     assert_eq!(got.lock().unwrap().len(), 2);
     let rows = requests(&store);
-    assert!(rows.len() == 1 && rows[0].ends_with("| 200 | idle | 2"), "{rows:?}");
+    assert!(rows.len() == 2 && rows.iter().all(|r| r.ends_with("| 200 | idle | 1")), "{rows:?}");
 }
 
 #[test]
@@ -2152,7 +2160,11 @@ fn stop_ends_the_silent_wait_and_the_resend() {
         assert_eq!(got.lock().unwrap().len(), sent);
         assert_eq!(resends(&r.events), if sent == 2 { vec![true, false] } else { Vec::new() });
         let rows = requests(&store);
-        assert!(rows.len() == 1 && rows[0].ends_with(&format!("| stopped | {sent}")), "{rows:?}");
+        assert_eq!(rows.len(), sent);
+        assert!(rows[sent - 1].ends_with("| stopped | 1"), "{rows:?}");
+        if sent == 2 {
+            assert!(rows[0].ends_with("| idle | 1"), "{rows:?}");
+        }
     }
 }
 
@@ -2196,6 +2208,56 @@ fn api_retry_replays_raw_bytes_and_keeps_only_the_successful_attempt() {
 }
 
 #[test]
+fn api_retry_prices_each_attempt_at_its_own_context_size() {
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let failed = sse(&[serde_json::json!({"type":"response.failed","response":{
+        "error":{"code":"rate_limit_exceeded"},"usage":{"input_tokens":150_000,"output_tokens":3}
+    }})]);
+    let first = format!("HTTP/1.1 200 OK\r\nretry-after: 0\r\ncontent-length: {}\r\n\r\n{failed}", failed.len());
+    let (url, seen) = server(vec![Some(first), Some(format!("{STREAM}{}", sse(&[done(150_000)])))]);
+    let mut tried = Tried::default();
+    let mut login = super::super::api_key::ApiKey::parse("sk-test".into()).unwrap();
+    let api = request::ApiRetry { name: "", deadline: None, ledger: None, epoch: None };
+    let mut got = send_on(&url, &mut login, "s1", b"{}", &AtomicBool::new(false), &|| false, true, &mut tried, Some(api), |_| {});
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    let store = db();
+    let row = store::Request { name: "ann", session: "s1", turn: 1, seq: 0, kind: "turn", model: "gpt-5.4", effort: None };
+    keep(&store, &row, &mut got, &tried).unwrap();
+    let cost = store.api_spend().unwrap()["ann"].api;
+    assert!(!cost.long_context, "two 150k requests must not be priced as a single 300k request: {cost:?}");
+    assert_eq!(cost.requests, 2);
+    assert_eq!(store.turn_requests("s1", 0).unwrap()[0], 300_000);
+    let rows = requests(&store);
+    assert!(rows[0].ends_with("| 150000 | 0 | 3 | 0 | 200 | rate_limit_exceeded | 1"), "{rows:?}");
+    assert!(rows[1].ends_with("| 150000 | 0 | 5 | 0 | 200 | NULL | 1"), "{rows:?}");
+    assert_eq!(store.context_in("s1").unwrap(), 150_005);
+    let refused = store::Ended { usage: &responses::Usage::default(), status: Some(503), error: Some("status"), tries: 1, ms: 1 };
+    store.request_add_on(&row, &refused, Route::Api).unwrap();
+    assert_eq!(store.context_in("s1").unwrap(), 150_005);
+}
+
+#[test]
+#[ignore]
+fn keep_single_attempt_cost() {
+    let n: u32 = std::env::var("N").unwrap().parse().unwrap();
+    let store = db();
+    let mut got = Ok(responses::Usage { input: 150_000, output: 5, ..Default::default() });
+    let mut tried = Tried::default();
+    (tried.tries, tried.route, tried.status) = (1, Route::Api, Some(200));
+    let mut row = store::Request { name: "ann", session: "s1", turn: 1, seq: 0, kind: "turn", model: "gpt-5.4", effort: None };
+    let (a, b, start) = (crate::ALLOCS.load(Ordering::Relaxed), crate::ALLOC_BYTES.load(Ordering::Relaxed), Instant::now());
+    for seq in 0..n {
+        row.seq = seq.into();
+        std::hint::black_box(keep(&store, &row, &mut got, &tried).unwrap());
+    }
+    let elapsed = start.elapsed().as_nanos();
+    let (a, b) = (crate::ALLOCS.load(Ordering::Relaxed) - a, crate::ALLOC_BYTES.load(Ordering::Relaxed) - b);
+    println!("keep {n}: {elapsed} ns, {a} allocations, {b} bytes");
+}
+
+#[test]
 fn plan_stream_retry_discards_partial_items_and_counts_reported_usage() {
     let home = tempfile::tempdir().unwrap();
     super::super::models::HOME.set(Some(home.path().to_owned()));
@@ -2220,7 +2282,11 @@ fn plan_stream_retry_discards_partial_items_and_counts_reported_usage() {
     assert!(!saved.iter().any(|item| item.get().contains("discarded")));
     assert!(r.events.iter().any(|e| matches!(e, AgentEvent::RequestRetry(s) if s.contains("attempt 1") && s.contains("server_is_overloaded"))));
     assert!(r.events.iter().any(|e| matches!(e, AgentEvent::ApiAttempt(ApiAttempt::Discard(None)))));
-    assert!(requests(&store)[0].ends_with("| 67 | 0 | 8 | 0 | 200 | NULL | 2"), "{:?}", requests(&store));
+    let rows = requests(&store);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].ends_with("| 17 | 0 | 3 | 0 | 200 | server_is_overloaded | 1"), "{rows:?}");
+    assert!(rows[1].ends_with("| 50 | 0 | 5 | 0 | 200 | NULL | 1"), "{rows:?}");
+    assert_eq!(store.turn_requests("s1", 0).unwrap(), [167, 0, 13]);
     let log = std::fs::read_to_string(super::super::failures::path().unwrap()).unwrap();
     assert!(log.contains("server_is_overloaded") && log.contains("\"retried\":true") && !log.contains("private account text"));
 }
@@ -2576,7 +2642,7 @@ fn a_failed_api_response_is_logged_without_the_key_or_the_prompt() {
         let mut login = super::super::api_key::ApiKey::parse(key.into()).unwrap();
         let mut tried = Tried::default();
         let mut got = send(&url, &mut login, "s1", body.as_bytes(), &AtomicBool::new(false), &|| false, retry, &mut tried, |e| told.push(format!("{e:?}")));
-        keep(&store, &row, &mut got, &tried, Instant::now());
+        keep(&store, &row, &mut got, &tried);
         said.push(got.as_ref().map_or_else(ToString::to_string, |_| "ok".into()));
     }
     let shown = format!(" Details: {}", log.display());

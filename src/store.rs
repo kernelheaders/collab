@@ -413,6 +413,7 @@ pub struct LastRequest {
 }
 
 /// How an OpenAI member's request ended.
+#[derive(Clone, Copy)]
 pub struct Ended<'a> {
     pub usage: &'a crate::harness::openai::responses::Usage,
     /// The last try's HTTP status; none when no answer came.

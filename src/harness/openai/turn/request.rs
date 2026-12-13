@@ -123,6 +123,7 @@ pub(super) fn send_on(
     let mut retry_stream = false;
     // sent again after a silent stream; and whether the screen says so now
     let (mut idled, mut resending) = (false, false);
+    let mut last_failure = None;
     loop {
         if stop.load(Ordering::Relaxed) {
             return Err(Error::Stopped);
@@ -148,6 +149,9 @@ pub(super) fn send_on(
         {
             f.retried = true;
         }
+        if let Some(previous) = last_failure.take() {
+            tried.previous.push(previous);
+        }
         tried.tries += 1;
         tried.route = route;
         (tried.status, tried.code) = (None, None);
@@ -165,6 +169,7 @@ pub(super) fn send_on(
         let mut staged = false;
         let mut remote_tool = false;
         on(Event::RequestState(RequestState::Response));
+        let sent = Instant::now();
         let got = responses::stream(route, url, headers, body, stop, idle(), |e| match e {
             Event::Status(s) => {
                 tried.status = Some(s);
@@ -205,6 +210,16 @@ pub(super) fn send_on(
             }
             e => on(e),
         });
+        tried.ms = elapsed_ms(sent);
+        if let Err(e) = &got {
+            last_failure = Some(FailedAttempt {
+                route,
+                status: tried.status,
+                error: attempt_error(e, tried.attempt_code()).into(),
+                usage: tried.last_failed_usage(),
+                ms: tried.ms,
+            });
+        }
         on(Event::RequestState(RequestState::Progress));
         if resending {
             resending = false;
@@ -335,6 +350,14 @@ fn login_error(failure: super::super::auth::Failure) -> Error {
     Error::Failed(failure.into())
 }
 
+struct FailedAttempt {
+    route: Route,
+    status: Option<u16>,
+    error: String,
+    usage: responses::Usage,
+    ms: u64,
+}
+
 /// What a request's tries came to, besides its answer.
 #[derive(Default)]
 pub struct Tried {
@@ -352,12 +375,28 @@ pub struct Tried {
     /// What the service said of each API try that failed, for the local
     /// log; none when every try completed.
     pub api_failures: Vec<responses::ApiFailure>,
+    previous: Vec<FailedAttempt>,
+    ms: u64,
+}
+
+impl Tried {
+    fn last_failure(&self) -> Option<&responses::ApiFailure> {
+        self.api_failures.last().filter(|f| f.try_no == self.tries)
+    }
+
+    fn attempt_code(&self) -> Option<&str> {
+        self.code.as_deref().or_else(|| self.last_failure()?.code.as_deref())
+    }
+
+    fn last_failed_usage(&self) -> responses::Usage {
+        self.last_failure().and_then(|f| f.usage).unwrap_or_default()
+    }
 }
 
 /// Keeps the request that `got` as a row of openai_requests: its id; a row
 /// that cannot be kept is lost, and the turn goes on.
-pub fn keep(store: &Session, row: &store::Request, got: &mut Result<responses::Usage, Error>, tried: &Tried, start: Instant) -> Option<i64> {
-    keep_on(store, row, got, tried, start, false).ok()
+pub fn keep(store: &Session, row: &store::Request, got: &mut Result<responses::Usage, Error>, tried: &Tried) -> Option<i64> {
+    keep_on(store, row, got, tried, false).ok()
 }
 
 /// Keeps the request as `keep`, and logs its failed API tries: the error
@@ -369,10 +408,9 @@ pub(super) fn keep_on(
     row: &store::Request,
     got: &mut Result<responses::Usage, Error>,
     tried: &Tried,
-    start: Instant,
     change_route: bool,
 ) -> stoolap::Result<i64> {
-    let id = keep_row(store, row, got, tried, start, change_route);
+    let id = keep_row(store, row, got, tried, change_route);
     if !tried.api_failures.is_empty() {
         let log = match super::super::failures::write(row, &tried.api_failures) {
             Some(path) => format!(" Details: {}", path.display()),
@@ -415,45 +453,44 @@ pub(super) fn keep_on(
     id
 }
 
-fn keep_row(
-    store: &Session,
-    row: &store::Request,
-    got: &Result<responses::Usage, Error>,
-    tried: &Tried,
-    start: Instant,
-    change_route: bool,
-) -> stoolap::Result<i64> {
-    let mut usage = got.as_ref().copied().unwrap_or_default();
-    for failed in tried.api_failures.iter().filter_map(|f| f.usage) {
-        usage.input = usage.input.saturating_add(failed.input);
-        usage.cached = usage.cached.saturating_add(failed.cached);
-        usage.output = usage.output.saturating_add(failed.output);
-        usage.reasoning = usage.reasoning.saturating_add(failed.reasoning);
-    }
+fn keep_row(store: &Session, row: &store::Request, got: &Result<responses::Usage, Error>, tried: &Tried, change_route: bool) -> stoolap::Result<i64> {
+    let usage = got.as_ref().copied().unwrap_or_else(|_| tried.last_failed_usage());
     // a /stop in the wait after a refusal is why it ended, not the
     // refusal's code; the refusal's status stays
     // a compaction's answer is unkept until its summary is the
     // conversation (items_set): a restart before that keeps the context
-    let error = match (got, tried.code.as_deref()) {
-        (Ok(_), _) if matches!(row.kind, "compact" | "transition") => Some("unkept"),
-        (Ok(_), _) => None,
-        (Err(Error::Stopped), _) => Some("stopped"),
-        (Err(_), Some(code)) => Some(code),
-        (Err(e), None) => Some(match e {
-            Error::Stopped => "stopped",
-            Error::Idle => "idle",
-            Error::Late => "late",
-            Error::Io(_) => "io",
-            Error::Status(..) => "status",
-            Error::Bad(_) => "bad",
-            Error::Failed(_) | Error::RetryExhausted(_) => "failed",
-            Error::Full => "full",
-            Error::EncryptedReasoning => "invalid_encrypted_content",
-        }),
+    let error = match got {
+        Ok(_) if matches!(row.kind, "compact" | "transition") => Some("unkept"),
+        Ok(_) => None,
+        Err(e) => Some(attempt_error(e, tried.code.as_deref())),
     };
-    let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let end = store::Ended { usage: &usage, status: tried.status, error, tries: tried.tries, ms };
-    if change_route { store.request_add_with_route(row, &end, tried.route) } else { store.request_add_on(row, &end, tried.route) }
+    let end = store::Ended { usage: &usage, status: tried.status, error, tries: 1, ms: tried.ms };
+    if tried.previous.is_empty() && !change_route {
+        return store.request_add_on(row, &end, tried.route);
+    }
+    let previous = tried.previous.iter().map(|p| (store::Ended { usage: &p.usage, status: p.status, error: Some(&p.error), tries: 1, ms: p.ms }, p.route));
+    store.request_add_attempts(row, previous.chain(std::iter::once((end, tried.route))), change_route.then_some(tried.route))
+}
+
+fn elapsed_ms(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn attempt_error<'a>(error: &Error, code: Option<&'a str>) -> &'a str {
+    if matches!(error, Error::Stopped) {
+        return "stopped";
+    }
+    code.unwrap_or(match error {
+        Error::Stopped => "stopped",
+        Error::Idle => "idle",
+        Error::Late => "late",
+        Error::Io(_) => "io",
+        Error::Status(..) => "status",
+        Error::Bad(_) => "bad",
+        Error::Failed(_) | Error::RetryExhausted(_) => "failed",
+        Error::Full => "full",
+        Error::EncryptedReasoning => "invalid_encrypted_content",
+    })
 }
 
 /// Waits until `end` or /stop.

@@ -381,21 +381,22 @@ fn openai_spend_survives_every_detail_cut() {
         // Each paid request priced alone: the price of the summed tokens
         // must equal it, as the price has no per-request term.
         let mut per_row = Estimate::default();
-        for (model, api, input, cached) in [
-            ("gpt-5.4", Value::Boolean(true), 272_000_i64, 272_001_i64),
-            ("gpt-5.4", Value::Boolean(true), 272_001, 1),
-            ("gpt-5.4", Value::Boolean(true), 6, 3),
-            ("not-priced", Value::Boolean(true), 5, 1),
-            ("gpt-5.4", Value::Boolean(false), 8, 3),
-            ("gpt-5.4", Value::Null(stoolap::DataType::Boolean), 10, 4),
+        for (model, api, input, cached, tries) in [
+            ("gpt-5.4", Value::Boolean(true), 272_000_i64, 272_001_i64, 1),
+            // A legacy combined row stays one row in its original bucket.
+            ("gpt-5.4", Value::Boolean(true), 272_001, 1, 2),
+            ("gpt-5.4", Value::Boolean(true), 6, 3, 1),
+            ("not-priced", Value::Boolean(true), 5, 1, 1),
+            ("gpt-5.4", Value::Boolean(false), 8, 3, 1),
+            ("gpt-5.4", Value::Null(stoolap::DataType::Boolean), 10, 4, 1),
         ] {
             if api == Value::Boolean(true) {
                 per_row.add(Estimate::count(model, 1, [input as u64, cached as u64, 8], input as u64));
             }
             db.execute(
                 "INSERT INTO openai_requests (name, session, turn, seq, kind, model, api, input, cached, output, reasoning, tries, ms) \
-                VALUES ('ann', 's1', 1, 1, 'turn', $1, $2, $3, $4, 8, 2, 1, 3)",
-                vec![model.into(), api, input.into(), cached.into()],
+                VALUES ('ann', 's1', 1, 1, 'turn', $1, $2, $3, $4, 8, 2, $5, 3)",
+                vec![model.into(), api, input.into(), cached.into(), tries.into()],
             )
             .unwrap();
         }

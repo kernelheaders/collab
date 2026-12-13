@@ -332,18 +332,31 @@ impl Session {
         Err(rows.error().unwrap_or_else(|| stoolap::Error::internal("the request's row has no id")))
     }
 
-    pub(crate) fn request_add_with_route(&self, r: &Request, e: &Ended, route: crate::harness::openai::auth::Route) -> Result<i64> {
+    pub(crate) fn request_add_attempts<'a>(
+        &self,
+        r: &Request,
+        attempts: impl Iterator<Item = (Ended<'a>, crate::harness::openai::auth::Route)> + Clone,
+        change_route: Option<crate::harness::openai::auth::Route>,
+    ) -> Result<i64> {
         self.db.execute("BEGIN", ())?;
         let write = (|| {
-            let id = self.insert_request(r, e, route)?;
-            self.set_prompt_route(r.session, route)?;
+            let mut id = None;
+            for (end, route) in attempts.clone() {
+                id = Some(self.insert_request(r, &end, route)?);
+            }
+            let id = id.ok_or_else(|| stoolap::Error::internal("no request attempts to keep"))?;
+            if let Some(route) = change_route {
+                self.set_prompt_route(r.session, route)?;
+            }
             self.db.execute("COMMIT", ())?;
             Ok(id)
         })();
         if write.is_err() {
             let _ = self.db.execute("ROLLBACK", ());
         } else {
-            self.record_openai_usage(r, e, route);
+            for (end, route) in attempts {
+                self.record_openai_usage(r, &end, route);
+            }
         }
         write
     }

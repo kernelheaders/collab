@@ -302,6 +302,11 @@ Members work with the group through collab's tools:
 `turns`, `openai_requests`, `openai_spend_summary`,
 `openai_session_summary` and `renames`.
 
+New `openai_requests` rows record one HTTP attempt each. Retries share the
+same `session`, `turn` and `seq`. Their `tries` value is `1`. Older rows
+can contain the combined usage and attempt count for one request.
+`openai_spend_summary.requests` counts folded rows, not the sum of `tries`.
+
 A Claude Code member also has Bash, Read, Edit, Write, plan mode, web
 search and fetch, and skills. `COLLAB_TOOLS=default` gives Claude Code's
 full set. `ENABLE_CLAUDEAI_MCP_SERVERS=true` adds your claude.ai connectors.

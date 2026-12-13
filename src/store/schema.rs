@@ -71,13 +71,13 @@ pub(super) const SCHEMA: &[&str] = &[
     // A new sign-in has a new key, so only it tries again
     "CREATE TABLE IF NOT EXISTS openai_web (id INTEGER PRIMARY KEY AUTO_INCREMENT, sign_in TEXT NOT NULL, state TEXT NOT NULL, session TEXT, why TEXT)",
     "CREATE UNIQUE INDEX IF NOT EXISTS openai_web_sign_in ON openai_web (sign_in)",
-    // an OpenAI member's request to the model's service, as it ended: its
-    // turn (the turn's start, unix ms) and its place in it,
-    // kind turn, compact or btw, the tokens, the last try's HTTP status
+    // each HTTP attempt of an OpenAI request, as it ended: its turn (the
+    // turn's start, unix ms) and the request's place in it,
+    // kind turn, compact or btw, the tokens, the attempt's HTTP status
     // (none: no answer), the error's code (none: it went well; unkept: a
     // compaction's answer whose summary did not become the conversation,
-    // its status still 200), the tries and how long they took; no body,
-    // text or credential
+    // its status still 200), the tries (1 for new rows) and duration;
+    // no body, text or credential
     "CREATE TABLE IF NOT EXISTS openai_requests (id INTEGER PRIMARY KEY AUTO_INCREMENT, at TIMESTAMP DEFAULT NOW(), name TEXT NOT NULL, \
      session TEXT NOT NULL, turn INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL, effort TEXT, \
      input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, reasoning INTEGER NOT NULL, status INTEGER, error TEXT, \
