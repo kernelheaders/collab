@@ -1411,7 +1411,7 @@ fn a_ready_notice_after_a_restart_merges_the_approved_commit_or_tells_its_owner(
         let (t, _) = b.call("read", json!({"before": 1000}));
         let told = t
             .lines()
-            .filter(|l| l.contains(&format!("@alice collab/alice was not merged: {} is not its approved commit now. Call ready again.", &unreviewed[..7])))
+            .filter(|l| l.contains(&format!("@alice collab/alice was not merged: {} is not its approved commit. Call ready again.", &unreviewed[..7])))
             .count();
         if t.contains("merged collab/alice into main") && told == 1 {
             assert_eq!(t.matches("[merge]").count(), 2, "{t}");

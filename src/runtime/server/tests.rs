@@ -1337,8 +1337,8 @@ mod check_queue {
         assert_eq!(
             post.body,
             format!(
-                "@bob collab moved collab/bob to its rebase {short} and stopped before your worktree's files moved. \
-                 A commit from that worktree can take out changes from the rebase. \
+                "@bob collab rebased collab/bob to {short} and stopped before it updated your worktree's files. \
+                 A commit from that worktree can remove changes from main. \
                  Run `git diff {short} collab/bob`. Restore each line that you did not change."
             )
         );

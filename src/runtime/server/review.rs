@@ -200,7 +200,7 @@ pub fn review(
     // send-back holds it
     let result = if approve {
         let Some(guard) = hub.lock_check_result(|| false) else {
-            out.push_str("collab is stopping: call review again after it starts");
+            out.push_str("Collab is stopping. Call review again after it starts.");
             return Ok(false);
         };
         Some(guard)

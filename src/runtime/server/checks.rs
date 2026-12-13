@@ -467,8 +467,8 @@ pub fn finish_rebases(hub: &Hub, root: &Path, data: &Path) {
         if !done {
             let short = &rebased[..rebased.len().min(7)];
             let text = format!(
-                "@{owner} collab moved {branch} to its rebase {short} and stopped before your worktree's files moved. \
-                 A commit from that worktree can take out changes from the rebase. \
+                "@{owner} collab rebased {branch} to {short} and stopped before it updated your worktree's files. \
+                 A commit from that worktree can remove changes from main. \
                  Run `git diff {short} {branch}`. Restore each line that you did not change."
             );
             if let Err(e) = hub.notice_to("merge", &text, Some(owner), About { sha: Some(rebased.to_owned()), ..About::of(owner, None, Some("rebase.left")) }) {

@@ -60,7 +60,7 @@ pub fn merge(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>) -> Merge
         Some(sha) if mark.is_none() && hub.approved_at(who).as_deref() != Some(sha) => {
             let _ = hub.notice_to(
                 "merge",
-                &format!("@{who} {branch} was not merged: {} is not its approved commit now. Call ready again.", &sha[..sha.len().min(7)]),
+                &format!("@{who} {branch} was not merged: {} is not its approved commit. Call ready again.", &sha[..sha.len().min(7)]),
                 Some(who),
                 About { sha: Some(sha.to_owned()), ..About::of(who, None, Some("merge.fail")) },
             );
