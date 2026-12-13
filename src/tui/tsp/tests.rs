@@ -1192,10 +1192,9 @@ fn context_panel_cost() {
     }
 }
 
-/// What one draw of tern's Spend panel costs: its nodes and their wire
-/// JSON, three members, three tiles and a merge line. FRAMES=0 for the
-/// setup alone, for `perf stat -e instructions:u`. Run alone:
-/// cargo test spend_panel_cost -- --ignored --nocapture
+/// What one draw of Tern's Spend panel costs: its nodes and their wire
+/// JSON, three Claude API members, three tiles and a merge line.
+/// Set BENCH_WITH_RECAP=1 to include a recorded API recap.
 #[test]
 #[ignore]
 fn spend_panel_cost() {
@@ -1206,22 +1205,34 @@ fn spend_panel_cost() {
         app.agents.push(Agent::new(name, std::env::temp_dir(), None, None));
     }
     for (n, a) in app.agents.iter_mut().enumerate() {
+        a.init = Some(crate::runtime::agents::Init { key_source: "ANTHROPIC_API_KEY".into(), ..Default::default() });
         a.on_turn_end(1.5 + n as f64, 0);
         (a.context, a.window) = (120_000 + n as u64 * 10_000, 400_000);
     }
     for (task, name, v) in [(7, "group cost", 4.0), (8, "group cost", 2.0), (8, "cost", 1.0), (9, "cost", 0.5)] {
         app.hub.add_metric(task, "collab", name, v, Some("$"), None, None).unwrap();
     }
-    let n: u64 = std::env::var("FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(2000);
+    if std::env::var_os("BENCH_WITH_RECAP").is_some() {
+        // Seed the same archived row on commits before and after recap support.
+        app.hub.read(|s| {
+            s.add_turn("(recap)", 0.0, 0.0, 0, [0; 4], None, Some("claude"), false).unwrap();
+            s.add_turn("(recap)", 0.25, 0.0, 0, [1, 100, 0, 10], Some(true), Some("claude"), false).unwrap();
+        });
+    }
+    app.open_spend();
+    let shows_recap = app.spend().iter().any(|node| node.to_json().to_string().contains("Recaps"));
+    println!("Spend recap shown: {shows_recap}");
+    let n: u64 = std::env::var("COLLAB_BENCH_LOOPS").expect("set loop count").parse().unwrap();
     let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
     let start = Instant::now();
     let mut sent = 0;
     for _ in 0..n {
         sent += app.spend().iter().map(|node| node.to_json().to_string().len()).sum::<usize>();
     }
-    let took = start.elapsed() / n.max(1) as u32;
-    let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / n.max(1), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / n.max(1));
-    println!("Spend panel: {allocs} allocations, {bytes} bytes, {took:?}, {} JSON bytes per draw", sent / n.max(1) as usize);
+    let took = start.elapsed().as_nanos();
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed) - allocs, crate::ALLOC_BYTES.load(Relaxed) - bytes);
+    std::hint::black_box(sent);
+    println!("COLLAB_BENCH {allocs} {bytes} {took}");
 }
 
 /// What the model pickers cost each frame with 20 OpenAI models kept:
