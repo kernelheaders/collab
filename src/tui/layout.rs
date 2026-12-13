@@ -978,13 +978,15 @@ impl App {
             .collect();
         // a click takes one, as Tab takes the newest
         if self.input.is_empty() && self.replying().is_none() && self.ghosts.len() > 1 {
+            let count = self.ghosts.len().min(VISIBLE_SUGGESTIONS);
+            let space = width.saturating_sub(3 + 5 * (count - 1)) / count;
             let mut line = (Line::default(), Vec::new());
             push(&mut line, Span::styled(" ⇥ ", key), None);
-            for (n, g) in self.ghosts.iter().rev().enumerate() {
+            for (n, g) in self.ghosts.iter().rev().take(count).enumerate() {
                 if n > 0 {
                     push(&mut line, Span::styled("  ·  ", dim), None);
                 }
-                push(&mut line, Span::styled(cut(g, 40), dim), Some(tsp::Msg::Suggest(g.clone())));
+                push(&mut line, Span::styled(suggestion_label(g, space.min(40)), dim), Some(tsp::Msg::Suggest(g.clone())));
             }
             lines.push(line);
         }
@@ -1142,7 +1144,8 @@ impl App {
             None => self.ghosts.last().map(String::as_str),
         };
         if let (true, Some(g), Some(line)) = (self.input.is_empty(), ghost, lines.first_mut()) {
-            line.spans.push(Span::styled(format!("{g}  ⇥"), dim));
+            let label = suggestion_label(g, usize::from(area.width).saturating_sub(line.width() + 3));
+            line.spans.push(Span::styled(format!("{label}  ⇥"), dim));
         }
         // the rest of a message sent before, dim after the caret: its line
         if let (Some(g), Some(line)) = (self.history_ghost().and_then(|g| g.lines().next()), lines.get_mut(cursor.1 - top)) {

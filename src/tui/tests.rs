@@ -7641,6 +7641,63 @@ fn the_empty_composer_offers_what_a_member_thinks_comes_next() {
 }
 
 #[test]
+fn suggestions_keep_one_address_and_only_the_first_line() {
+    let mut app = App::offline(&["fable"]);
+    for text in ["@fable check", "@Fable, check", "@fable @fable check", "@Fable: @fable, check\r\nother text"] {
+        app.agent_event(0, AgentEvent::Suggestion(text.into()));
+        assert_eq!(app.ghosts, ["@fable check"]);
+    }
+    for text in ["\nsecond line", "@FABLE:", "@Fable, [collab] notice"] {
+        app.agent_event(0, AgentEvent::Suggestion(text.into()));
+        assert_eq!(app.ghosts, ["@fable check"]);
+    }
+    app.agent_event(0, AgentEvent::Suggestion("@fable-bob check @fable: later".into()));
+    assert_eq!(app.ghosts, ["@fable @fable-bob check @fable: later"]);
+}
+
+#[test]
+fn suggestions_expire_for_paused_recipients_and_new_turns() {
+    let mut app = App::offline(&["alice", "bob"]);
+    let suggest = |app: &mut App, i, text: &str| app.agent_event(i, AgentEvent::Suggestion(text.into()));
+    let end = AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() };
+    app.agents[0].status = Status::Idle;
+    app.agents[0].run_on(Box::new(Suggests(Default::default())));
+    app.pause(true);
+    suggest(&mut app, 0, "old");
+    suggest(&mut app, 1, "other member");
+    app.posted(Posted {
+        id: 1,
+        author: app.opts.human.clone(),
+        kind: "say".into(),
+        body: "@alice wait".into(),
+        mentions: vec!["alice".into()],
+        about: Default::default(),
+    });
+    suggest(&mut app, 0, "late while paused");
+    assert_eq!(app.ghosts, ["@bob other member"]);
+    app.pause(false);
+    assert!(app.agents[0].status == Status::Working);
+    suggest(&mut app, 0, "late during next turn");
+    assert_eq!(app.ghosts, ["@bob other member"]);
+    app.agent_event(0, end);
+    suggest(&mut app, 0, "after its result");
+    assert_eq!(app.ghosts, ["@bob other member", "@alice after its result"]);
+
+    app.agents[0].queue.push((0, "a queued wake".into()));
+    app.flush_member(0);
+    assert!(app.agents[0].status == Status::Working);
+    assert_eq!(app.ghosts, ["@bob other member"]);
+
+    // Tern may fetch context between the result and the suggestion.
+    app.agents[0].context_asked = true;
+    suggest(&mut app, 0, "during context read");
+    assert_eq!(app.ghosts, ["@bob other member", "@alice during context read"]);
+    app.pause(true);
+    app.posted(Posted { id: 2, author: app.opts.human.clone(), kind: "say".into(), body: "Everyone wait".into(), mentions: vec![], about: Default::default() });
+    assert!(app.ghosts.is_empty());
+}
+
+#[test]
 fn a_wake_to_a_member_started_for_it_waits_for_its_server() {
     let mut app = App::offline(&["alice"]);
     // started for a wake, its server not yet joined: the next waits too

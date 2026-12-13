@@ -16,7 +16,7 @@
 //! and the composer.
 
 use super::*;
-use crate::tui::{AGY_COMMAND_ANSWERS, AGY_COMMAND_WARNING, MCP_ANSWERS, RULE_ANSWERS};
+use crate::tui::{AGY_COMMAND_ANSWERS, AGY_COMMAND_WARNING, MCP_ANSWERS, RULE_ANSWERS, VISIBLE_SUGGESTIONS, suggestion_label};
 
 impl App {
     /// A task that waits for the person's review: its done notice can be
@@ -42,6 +42,9 @@ impl App {
     /// The transcript in `main`; the permission ask, the composer and the
     /// members' state in `dock`.
     pub(super) fn view(&self) -> View<Msg> {
+        // Leave room for the icon and Tab hint. The composer stops growing
+        // before a wide pane does.
+        let suggestion_width = if self.surface.cols == 0 { 64 } else { self.surface.cols.saturating_sub(12).min(72) as usize };
         if self.close_screen.confirming {
             return self.close_prompt();
         }
@@ -317,7 +320,7 @@ impl App {
                 if let Some(g) = self.ghosts.iter().find(|g| g.starts_with(&theirs))
                     && text.is_empty()
                 {
-                    let chip = ui::Suggestion::new(&g[theirs.len()..]).id(g.clone()).icon("sparkles");
+                    let chip = ui::Suggestion::new(suggestion_label(&g[theirs.len()..], suggestion_width)).id(g.clone()).icon("sparkles");
                     parts.push(ui::suggestions().key("next").items(vec![chip]).on_activate(|g| Msg::Suggest(g.to_owned())).into());
                 }
                 parts.push(reply.into());
@@ -549,7 +552,13 @@ impl App {
         // what each member thinks the person writes next, newest first: a
         // click puts it in the empty composer, to edit before it goes
         if self.input.is_empty() && self.replying().is_none() && !why_shown && !self.ghosts.is_empty() {
-            let items: Vec<_> = self.ghosts.iter().rev().map(|g| ui::Suggestion::new(g.clone()).icon("sparkles")).collect();
+            let items: Vec<_> = self
+                .ghosts
+                .iter()
+                .rev()
+                .take(VISIBLE_SUGGESTIONS)
+                .map(|g| ui::Suggestion::new(suggestion_label(g, suggestion_width)).id(g.clone()).icon("sparkles"))
+                .collect();
             dock.push(ui::suggestions().key("next").role("collab.next").items(items).on_activate(|g| Msg::Suggest(g.to_owned())).into());
         }
         if !fresh && !self.surface.no_tray {
@@ -567,7 +576,7 @@ impl App {
             // (not while a reply or a vote's why is written elsewhere)
             .placeholder(match self.ghosts.last() {
                 _ if self.searching.is_some() => "Search what you sent (Esc: your draft back)".to_owned(),
-                Some(g) if self.replying().is_none() && !why_shown => format!("{g}  ⇥ Tab"),
+                Some(g) if self.replying().is_none() && !why_shown => format!("{}  ⇥ Tab", suggestion_label(g, suggestion_width)),
                 _ => "Message the group (@name for one member; / for commands)".to_owned(),
             })
             .sendable(true)

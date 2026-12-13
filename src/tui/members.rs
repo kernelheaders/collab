@@ -97,7 +97,11 @@ impl App {
         a.queue.extend(words.iter().map(|w| (0, w.clone())));
         let seen = self.hub.seen(&name);
         let hub = &self.hub;
+        let idle = a.status == Status::Idle;
         let sent = self.agents[i].flush(seen, || server::read_for(hub, &name, by_command));
+        if idle && self.agents[i].status == Status::Working && !self.agents[i].context_asked {
+            forget_suggestion(&mut self.ghosts, &name);
+        }
         // not sent now: the word goes with a later message
         let queue = &mut self.agents[i].queue;
         let waits = queue.len();

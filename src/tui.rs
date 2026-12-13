@@ -765,6 +765,23 @@ struct App {
 }
 
 const MAX_ENTRIES: usize = 20_000;
+const VISIBLE_SUGGESTIONS: usize = 3;
+
+fn forget_suggestion(suggestions: &mut Vec<String>, name: &str) {
+    suggestions.retain(|text| !text.strip_prefix('@').and_then(|text| text.strip_prefix(name)).is_some_and(|tail| tail.starts_with(' ')));
+}
+
+fn suggestion_label(text: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    if text.width() <= width {
+        text.to_owned()
+    } else if width == 0 {
+        String::new()
+    } else {
+        cut(text, width - 1)
+    }
+}
+
 /// A held task past this many times the median cost of a finished one is
 /// over its budget, once BUDGET_KNOWN tasks have a cost.
 const BUDGET: f64 = 3.0;

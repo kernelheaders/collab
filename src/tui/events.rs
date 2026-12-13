@@ -24,6 +24,19 @@ pub(super) struct State {
     pub(super) retries: HashMap<String, u32>,
 }
 
+fn suggestion_body<'a>(name: &str, text: &'a str) -> Option<&'a str> {
+    let delimiter = |c: char| c.is_whitespace() || matches!(c, ',' | ':');
+    let mut line = text.lines().next()?.trim();
+    while let Some(address) = line.strip_prefix('@')
+        && let Some((prefix, tail)) = address.split_at_checked(name.len())
+        && prefix.eq_ignore_ascii_case(name)
+        && tail.chars().next().is_none_or(delimiter)
+    {
+        line = tail.trim_start_matches(delimiter);
+    }
+    (!line.is_empty() && !line.starts_with("[collab]")).then_some(line)
+}
+
 impl App {
     pub(super) fn handle(&mut self, ev: Ev) {
         if self.close_screen.confirming {
@@ -317,6 +330,7 @@ impl App {
         if a.status == Status::Idle && matches!(e, AgentEvent::Delta(_) | AgentEvent::Text(_) | AgentEvent::Thinking(_) | AgentEvent::ToolUse { .. }) {
             a.works();
             a.since.get_or_insert_with(Instant::now);
+            forget_suggestion(&mut self.ghosts, &name);
         }
         if a.status == Status::Working && !self.surface.member_failures.is_empty() {
             self.surface.member_failures.remove(&i);
@@ -1104,14 +1118,19 @@ impl App {
             // of it: the empty composer offers it, Tab takes it;
             // not one that guesses collab's own word to it
             AgentEvent::Suggestion(text) => {
-                if !self.agents[i].harness.features().suggestions {
+                let a = &self.agents[i];
+                // Tern's automatic context read can already be running when
+                // the reply's suggestion arrives. It is not a new message.
+                if a.removed
+                    || matches!(a.status, Status::Working | Status::Asking) && !a.context_asked
+                    || !a.asked.is_empty()
+                    || !a.harness.features().suggestions
+                {
                     return;
                 }
-                let text = text.trim();
-                if !text.is_empty() && !text.starts_with("[collab]") {
-                    let mine = format!("@{name} ");
-                    self.ghosts.retain(|g| !g.starts_with(&mine));
-                    self.ghosts.push(format!("{mine}{text}"));
+                if let Some(text) = suggestion_body(&name, &text) {
+                    forget_suggestion(&mut self.ghosts, &name);
+                    self.ghosts.push(format!("@{name} {text}"));
                 }
             }
             // its session is gone only when Claude Code says so: an exit for

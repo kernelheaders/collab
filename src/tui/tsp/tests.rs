@@ -8,6 +8,37 @@ fn tray_card(a: &Agent, role: Option<crate::runtime::hub::Role>, board: &str) ->
     super::cards::tray_card(a, role, board, None)
 }
 
+#[test]
+fn suggestions_show_the_newest_three_with_full_activation_text() {
+    let mut app = App::offline(&["ann", "bob", "carol", "dave", "erin", "fern", "gail"]);
+    app.surface.cols = 52;
+    let text = "再🙂".repeat(30) + " ending";
+    for i in 0..5 {
+        app.agent_event(i, AgentEvent::Suggestion(text.clone() + "\nsecond line"));
+    }
+    let view = app.view();
+    let dock = view.regions()[1].unwrap().to_json();
+    let chips = dock["c"].as_array().unwrap().iter().find(|c| c["k"] == "suggestions").unwrap();
+    let items = chips["p"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for (item, name) in items.iter().zip(["erin", "dave", "carol"]) {
+        assert_eq!(item["id"], format!("@{name} {text}"));
+        let label = item["text"].as_str().unwrap();
+        assert!(label.starts_with(&format!("@{name} ")) && label.ends_with('…'));
+        assert!(unicode_width::UnicodeWidthStr::width(label) <= 40);
+    }
+    app.on_msg(Msg::Suggest(items[1]["id"].as_str().unwrap().into()));
+    assert_eq!(app.input.text(), format!("@dave {text}"));
+    app.input.clear();
+    let rows = app.queue_lines(48);
+    let line = &rows[0].0;
+    assert!(line.width() <= 48);
+    let line = line.to_string();
+    assert!(line.starts_with(" ⇥ @erin") && line.contains("@carol") && line.contains("@bob") && !line.contains("@ann"));
+    app.key(KeyEvent::from(KeyCode::Tab));
+    assert_eq!(app.input.text(), format!("@erin {text}"));
+}
+
 /// Deterministic transcript for Tern's hover and clipboard scenario.
 #[test]
 #[ignore = "run in a Tern pane"]

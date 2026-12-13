@@ -247,6 +247,7 @@ impl App {
             // the person's own post: a turn they may want a next message
             // after; collab's wakes cost a guess for no one
             if p.author == human {
+                forget_suggestion(&mut self.ghosts, &self.agents[i].name);
                 self.agents[i].asked.push((p.id, human.clone()));
             }
             self.tell(i, p.id, text);
@@ -1076,7 +1077,7 @@ impl App {
             self.hub.rewind(&a.name, REREAD);
         }
         // its new turn makes what it thought comes next past
-        self.ghosts.retain(|g| !g.strip_prefix('@').and_then(|g| g.strip_prefix(a.name.as_str())).is_some_and(|g| g.starts_with(' ')));
+        forget_suggestion(&mut self.ghosts, &a.name);
         // a point to rewind to: its conversation and its read just before
         // this, once it has a reply to fork at; one told mid-turn waits for
         // that turn's end, its last reply then (no uuid till its TurnEnd)
