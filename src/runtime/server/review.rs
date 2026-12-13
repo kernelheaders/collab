@@ -16,6 +16,7 @@
 //! who left held.
 
 use super::*;
+use crate::runtime::hub::git_out_within;
 
 /// Reopens the tasks `gone` held, wakes one member to take them, and
 /// gives its reviews to others: it left the group. `left` starts the
@@ -372,8 +373,12 @@ pub(super) fn parts_finished(hub: &Hub, root: &Path, part: i64) -> stoolap::Resu
     let _ = write!(text, "task {task} ({title}) has all its parts finished:");
     for (id, status, title) in &parts {
         // approved, its merge still to come: what the person reads is not in main yet
-        let unmerged =
-            status == "done" && hub.done_at(*id).is_some_and(|c| git(root, &["cherry", "HEAD", &c]).is_some_and(|out| out.lines().any(|l| l.starts_with('+'))));
+        // by patch: a part rebased by hand with its conflicts resolved can
+        // show as not merged; a git that fails or is stopped says nothing
+        let unmerged = status == "done"
+            && hub.done_at(*id).is_some_and(|c| {
+                git_out_within(root, &["cherry", "HEAD", &c], HINT_GIT_TIME, &|| hub.is_stopping()).is_some_and(|out| out.lines().any(|l| l.starts_with('+')))
+            });
         let _ = write!(text, "\n- {id} {status}{}: {title}", if unmerged { ", not merged yet" } else { "" });
     }
     // the push is the person's: collab knows when one waits
@@ -486,9 +491,10 @@ pub(super) fn main_at(root: &Path) -> String {
 
 /// What `git range-diff base..before base..after` names but does not show,
 /// the commits new in `after`, as the hint's end that shows them; empty
-/// when there are none.
-pub(super) fn new_commits(root: &Path, base: &str, before: &str, after: &str) -> String {
-    let out = git(root, &["range-diff", "--no-color", &format!("{base}..{before}"), &format!("{base}..{after}")]).unwrap_or_default();
+/// when there are none. It names at most `NEW_SHOWN`, then how many more.
+pub(super) fn new_commits(root: &Path, base: &str, before: &str, after: &str, stop: &dyn Fn() -> bool) -> String {
+    let out = git_out_within(root, &["range-diff", "--no-color", "--no-patch", &format!("{base}..{before}"), &format!("{base}..{after}")], HINT_GIT_TIME, stop)
+        .unwrap_or_default();
     // "-:  ------- > 2:  29c439b subject": a commit only after has
     let new: Vec<&str> = out
         .lines()
@@ -497,8 +503,21 @@ pub(super) fn new_commits(root: &Path, base: &str, before: &str, after: &str) ->
             (w.len() == 5 && w[0] == "-:" && w[2] == ">").then_some(w[4])
         })
         .collect();
-    if new.is_empty() { String::new() } else { format!("; new commits: git show {}", new.join(" ")) }
+    let mut hint = String::new();
+    if !new.is_empty() {
+        let _ = write!(hint, "; new commits: git show {}", new[..new.len().min(NEW_SHOWN)].join(" "));
+    }
+    if new.len() > NEW_SHOWN {
+        let _ = write!(hint, " (and {} more)", new.len() - NEW_SHOWN);
+    }
+    hint
 }
+
+/// The most new commits the range-diff hint names.
+const NEW_SHOWN: usize = 5;
+
+/// The most a git read for a hint (merged parts, new commits) takes.
+const HINT_GIT_TIME: Duration = Duration::from_secs(5);
 
 /// What a reviewer reads of a change, `git args`' output: a file at a time,
 /// the code before the tests, a file cut past `CHANGE_LINES` or the bytes

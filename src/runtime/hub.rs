@@ -36,7 +36,7 @@ mod review;
 use polls::poll_voters;
 #[cfg(all(test, unix))]
 pub(crate) use report::INSTRUCTION as REPORT_INSTRUCTION;
-pub(crate) use report::{ReportWake, busy, report_notice};
+pub(crate) use report::{ReportWake, busy, git_out_within, report_notice};
 pub(crate) use review::Check;
 
 pub struct Hub {
@@ -209,8 +209,9 @@ fn refs(text: &str) -> (Option<i64>, Vec<i64>) {
 
 /// Whether `author`, who has read up to `seen`, must read first what others
 /// wrote since: one naming it, answering the message `re`, or naming one of
-/// `tasks`. Past what `said` keeps, anything.
-fn behind(st: &State, author: &str, seen: i64, re: Option<i64>, tasks: &[i64]) -> bool {
+/// `tasks`. Past what `said` keeps, anything. With `asker`, only its own
+/// answers to `re` count: the others answer a question to @all each.
+fn behind(st: &State, author: &str, seen: i64, re: Option<i64>, asker: Option<&str>, tasks: &[i64]) -> bool {
     if st.last_said <= seen || st.last_said_by == author {
         return false;
     }
@@ -218,7 +219,10 @@ fn behind(st: &State, author: &str, seen: i64, re: Option<i64>, tasks: &[i64]) -
         return true;
     }
     st.said.iter().rev().take_while(|m| m.id > seen).any(|m| {
-        m.by != author && (m.names.iter().any(|n| n == author || n == "all") || re.is_some() && m.re == re || m.tasks.iter().any(|t| tasks.contains(t)))
+        m.by != author
+            && (m.names.iter().any(|n| n == author || n == "all")
+                || re.is_some() && m.re == re && asker.is_none_or(|a| m.by == a)
+                || m.tasks.iter().any(|t| tasks.contains(t)))
     })
 }
 
@@ -431,7 +435,7 @@ impl Hub {
         // the same work: what it comes from, or a part of the same task
         let (re, mut tasks) = refs(title);
         tasks.extend(parent);
-        if behind(&st, author, seen, re, &tasks) {
+        if behind(&st, author, seen, re, None, &tasks) {
             return Ok(None);
         }
         st.board_ok = false;
@@ -748,12 +752,16 @@ impl Hub {
             return Err(stoolap::Error::internal("the advisor report was stopped"));
         }
         // a message to @all asks each member: others' answers to it hold
-        // back no one's (a task from it still is held back: the same work)
+        // back no one's, its asker's still do (a task from it is held back
+        // too: the same work)
         if st.last_said > seen {
             // `said` is in id order
-            let to_all = |r: i64| st.said.binary_search_by_key(&r, |m| m.id).is_ok_and(|i| st.said[i].names.iter().any(|n| n == "all"));
-            let re = re.filter(|&r| !to_all(r));
-            if behind(&st, author, seen, re, &tasks) {
+            let asker = re
+                .and_then(|r| st.said.binary_search_by_key(&r, |m| m.id).ok())
+                .map(|i| &st.said[i])
+                .filter(|m| m.names.iter().any(|n| n == "all"))
+                .map(|m| m.by.as_str());
+            if behind(&st, author, seen, re, asker, &tasks) {
                 return Ok(None);
             }
         }

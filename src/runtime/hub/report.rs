@@ -253,29 +253,7 @@ impl ReportJob {
     }
 
     fn git_within(&self, hub: &Hub, root: &Path, args: &[&str], limit: Duration) -> Option<String> {
-        let stopped = || hub.is_stopping() || self.cancel.load(Ordering::Acquire);
-        if stopped() {
-            return None;
-        }
-        let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(root).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = crate::platform::proc::spawn_tied(&mut cmd).ok()?;
-        let pid = child.id();
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if !stopped() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                _ => {
-                    let _ = crate::platform::proc::kill_group(pid).or_else(|_| child.kill());
-                    break;
-                }
-            }
-        }
-        let output = child.wait_with_output();
-        crate::platform::proc::ended(pid);
-        let output = output.ok()?;
-        (output.status.success() && !stopped()).then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        git_out_within(root, args, limit, &|| hub.is_stopping() || self.cancel.load(Ordering::Acquire))
     }
 
     pub(crate) fn render(&self, hub: &Hub, root: &Path, running: &str) -> ReportWake {
@@ -324,6 +302,34 @@ impl ReportJob {
 
 fn one_line(s: &str, limit: usize) -> String {
     s[..s.floor_char_boundary(limit)].chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// Runs git in `root` with `args`, its trimmed output when it succeeds;
+/// None once `limit` passes or `stop` says so, its process group ended.
+/// For short output only: one past the pipe's buffer waits until `limit`.
+pub(crate) fn git_out_within(root: &Path, args: &[&str], limit: Duration, stopped: &dyn Fn() -> bool) -> Option<String> {
+    if stopped() {
+        return None;
+    }
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = crate::platform::proc::spawn_tied(&mut cmd).ok()?;
+    let pid = child.id();
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if !stopped() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = crate::platform::proc::kill_group(pid).or_else(|_| child.kill());
+                break;
+            }
+        }
+    }
+    let output = child.wait_with_output();
+    crate::platform::proc::ended(pid);
+    let output = output.ok()?;
+    (output.status.success() && !stopped()).then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 #[cfg(test)]

@@ -643,9 +643,16 @@ fn a_range_diff_hint_shows_the_commits_new_since() {
     git(&["checkout", "-q", "-b", "new"]);
     git(&["cherry-pick", &old]);
     let rebased = git(&["rev-parse", "HEAD"]);
-    assert_eq!(new_commits(root, &base, &old, &rebased), "");
+    let go = || false;
+    assert_eq!(new_commits(root, &base, &old, &rebased, &go), "");
     let fix = commit("fix");
-    assert_eq!(new_commits(root, &base, &old, &fix), format!("; new commits: git show {}", &fix[..7]));
+    assert_eq!(new_commits(root, &base, &old, &fix, &go), format!("; new commits: git show {}", &fix[..7]));
+    // stopped: no git runs, and the hint is as before
+    assert_eq!(new_commits(root, &base, &old, &fix, &|| true), "");
+    // past five, how many more
+    let more: Vec<String> = (1..=6).map(|i| commit(&format!("more{i}"))).collect();
+    let shown: Vec<&str> = [&fix][..].iter().map(|s| s.as_str()).chain(more[..4].iter().map(String::as_str)).map(|s| &s[..7]).collect();
+    assert_eq!(new_commits(root, &base, &old, &more[5], &go), format!("; new commits: git show {} (and 2 more)", shown.join(" ")));
 }
 
 /// The main tree moves after a merge, and its post-checkout hook can hang

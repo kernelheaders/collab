@@ -521,7 +521,7 @@ impl Conn {
                             &approved[..approved.len().min(7)],
                             &approved[..approved.len().min(7)],
                             &commit[..commit.len().min(7)],
-                            new_commits(&self.root, &base, &approved, &commit)
+                            new_commits(&self.root, &base, &approved, &commit, &|| self.hub.is_stopping())
                         ));
                         changed = Some(match ahead {
                             true => vec!["diff".into(), format!("{approved}..{commit}")],
@@ -601,7 +601,7 @@ impl Conn {
                                 }
                                 None => {
                                     let base = main_at(&self.root);
-                                    let new = new_commits(&self.root, &base, prev, &commit);
+                                    let new = new_commits(&self.root, &base, prev, &commit, &|| self.hub.is_stopping());
                                     since = Some(format!("sent back at {p}{by}; what changed since: git range-diff {base}..{p} {base}..{c}{new}"));
                                     vec!["range-diff".into(), format!("{base}..{prev}"), format!("{base}..{commit}")]
                                 }

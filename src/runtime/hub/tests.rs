@@ -612,3 +612,29 @@ fn durations() {
     assert_eq!(elapsed(Duration::from_secs(185)), "3m");
     assert_eq!(elapsed(Duration::from_secs(3900)), "1h5m");
 }
+
+/// Each member answers a question to @all: another's answer holds back no
+/// one's, but the asker's own word on it does, and so does another's
+/// answer to a question to one member, or to @all past what `said` keeps.
+#[test]
+fn answers_to_a_question_to_all_hold_back_only_the_asker_s() {
+    let db = stoolap::Database::open_in_memory().unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let hub = Hub::new(Session::new(db).unwrap()).unwrap();
+    let post = |by: &str, body: &str, seen: i64| hub.post_unless_behind(by, "answer", body, seen).unwrap();
+    let q = hub.post("cem", "question", "@all what slows you down?").unwrap();
+    assert!(post("bob", &format!("re #{q} the shots"), q).is_some());
+    assert!(post("ann", &format!("re #{q} the builds"), q).is_some(), "another's answer to @all");
+    let seen = hub.post("dan", "finding", "unrelated").unwrap();
+    hub.post("cem", "answer", &format!("re #{q} only the slowest one, please")).unwrap();
+    assert!(post("ann", &format!("re #{q} the builds again"), seen).is_none(), "the asker's word on it");
+    let one = hub.post("cem", "question", "@bob what slows you down?").unwrap();
+    hub.post("dan", "answer", &format!("re #{one} the shots")).unwrap();
+    assert!(post("ann", &format!("re #{one} the shots too"), one).is_none(), "an answer to a question to one member");
+    // past `said`: as before, anything since holds it back
+    let old = hub.post("cem", "question", "@all and now?").unwrap();
+    for i in 0..SAID {
+        hub.post("dan", "finding", &format!("filler {i}")).unwrap();
+    }
+    assert!(post("ann", &format!("re #{old} fine"), old).is_none(), "a question past said");
+}
