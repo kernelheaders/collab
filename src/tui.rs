@@ -133,6 +133,7 @@ enum Panel {
 
 enum Ev {
     Key(KeyEvent),
+    KeyReadFailed(io::Error),
     Paste(String),
     /// A left click in the terminal, at its column and row.
     Click(u16, u16),
@@ -154,6 +155,7 @@ enum Ev {
     /// What gh read of a pull request: its url, and its title and state
     /// unless gh failed.
     Pr(String, Option<(String, String)>),
+    BranchPreview(String, Result<Vec<DiffFile>, String>),
     /// The repository's pull requests and issues gh listed, for `#`.
     Refs(Vec<refs::GhRef>),
     /// What gh read of the CI run a background shell waits on: the shell's
@@ -1198,9 +1200,8 @@ pub fn try_screen(scene: &str) -> io::Result<()> {
     }
     let mut term = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), crossterm::event::EnableBracketedPaste, crossterm::event::EnableMouseCapture);
-    read_keys(tx)?;
-    let mut result = Ok(());
-    while !app.quit {
+    let mut result = read_keys(tx);
+    while result.is_ok() && !app.quit {
         if let Err(e) = term.draw(|f| app.draw(f)) {
             result = Err(e);
             break;
@@ -1213,7 +1214,7 @@ pub fn try_screen(scene: &str) -> io::Result<()> {
     }
     let _ = crossterm::execute!(io::stdout(), crossterm::event::DisableMouseCapture, crossterm::event::DisableBracketedPaste);
     ratatui::restore();
-    result
+    result.and(app.events.key_error.take().map_or(Ok(()), Err))
 }
 
 /// How many days the Spend sheet shows what the group spent on.

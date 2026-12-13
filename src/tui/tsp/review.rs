@@ -33,6 +33,7 @@ pub(in crate::tui) struct State {
     pub(in crate::tui) pr_reading: HashSet<String>,
     /// The Branch picker lists every commit, not the first few.
     pub(in crate::tui) branch_all: bool,
+    pub(super) preview: super::branch_preview::State,
     /// The 15 s git read runs on its thread: the next waits for it.
     pub(in crate::tui) reading_git: bool,
     /// Whether a newer build is ready to run. Refreshed by the git read.
@@ -411,6 +412,7 @@ impl App {
     pub(in crate::tui) fn open_branch(&mut self) {
         if self.panel.is_some_and(|(p, _)| p == Panel::Branch) {
             self.panel = None;
+            self.stop_branch_preview(false);
             return;
         }
         let out = crate::runtime::server::git(&self.paths.root, &["log", "-20", "--format=%H%x1f%h%x1f%an%x1f%ct%x1f%s"]).unwrap_or_default();
@@ -514,44 +516,9 @@ impl App {
         self.panel = Some((Panel::Branch, 0));
         // the first member's change in the preview, as the picker opens on it
         self.review.branch_all = false;
+        self.diff = None;
         let first = self.agents.iter().find(|a| !a.removed).map(|a| format!("m:{}", a.name)).unwrap_or_default();
         self.pick_branch_row(&first);
-    }
-
-    /// A row picked in the Branch picker: a member's or a commit's change
-    /// read once into the preview; a pull request's summary needs none;
-    /// "c:more" lists every commit.
-    pub(in crate::tui) fn pick_branch_row(&mut self, id: &str) {
-        if id == "c:more" {
-            self.review.branch_all = true;
-            return;
-        }
-        self.branch_pick = id.to_owned();
-        let out = if let Some(name) = id.strip_prefix("m:") {
-            let Some(a) = self.agents.iter().find(|a| a.name == name && !a.removed) else { return };
-            let main = crate::runtime::server::git(&self.paths.root, &["rev-parse", "HEAD"]).unwrap_or_default();
-            let base = crate::runtime::server::git(&a.dir, &["merge-base", &main, "HEAD"]).unwrap_or(main);
-            let mut out = crate::runtime::server::git(&a.dir, &["diff", &base]).unwrap_or_default();
-            // its new files not added yet too, as its row counts them;
-            // --no-index exits 1 on a difference, so git() would drop it;
-            // -z: a name as it is, not quoted
-            for path in crate::runtime::server::git(&a.dir, &["ls-files", "-z", "--others", "--exclude-standard"])
-                .unwrap_or_default()
-                .split('\0')
-                .filter(|p| !p.is_empty())
-            {
-                if let Ok(o) = std::process::Command::new("git").arg("-C").arg(&a.dir).args(["diff", "--no-index", "--", "/dev/null", path]).output() {
-                    out.push('\n');
-                    out.push_str(&String::from_utf8_lossy(&o.stdout));
-                }
-            }
-            out
-        } else if let Some(hash) = id.strip_prefix("c:") {
-            crate::runtime::server::git(&self.paths.root, &["show", "--format=", hash]).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        self.diff = Some((None, id.to_owned(), split_diff(&out), 0));
     }
 
     /// The Branch panel, as tern's picker: the
@@ -726,6 +693,9 @@ impl App {
                 .child(ui::text(if state.is_empty() { format!("@{who}") } else { format!("@{who} · {state}") }).key("who"))
                 .child(ui::text(ui::span(url.clone()).href(url.clone())).key("url"))
                 .into();
+        }
+        if let Some(note) = self.branch_preview_note() {
+            return ui::empty(note).key("note").into();
         }
         let files = self.diff.as_ref().map_or(&[][..], |d| d.2.as_slice());
         if files.is_empty() {

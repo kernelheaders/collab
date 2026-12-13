@@ -4954,6 +4954,59 @@ fn the_tab_shows_the_persons_name_else_the_members_else_collab() {
 }
 
 #[test]
+fn a_branch_preview_does_not_read_git_on_the_input_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=test", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "base"]);
+    std::fs::write(dir.path().join("notes.md"), "untracked preview\n").unwrap();
+    let mut app = App::offline(&["alice"]);
+    app.paths.root = dir.path().into();
+    app.agents[0].dir = dir.path().into();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.tx = Some(tx);
+    app.panel = Some((Panel::Branch, 0));
+    app.pick_branch_row("m:alice");
+    assert!(app.diff.is_none(), "Git results must not be read on the input thread");
+    assert_eq!(app.branch_preview_note(), Some("Reading changes…"));
+    app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    let view = app.branch_picker().to_json().to_string();
+    assert!(view.contains("+untracked preview"), "{view}");
+
+    // Nothing drains the response channel during these key repeats. At
+    // most the first selection and the final one get a worker.
+    for n in 0..19 {
+        app.pick_branch_row(&format!("c:missing-{n}"));
+    }
+    app.pick_branch_row("c:HEAD");
+    app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert!(app.diff.is_none(), "a stale worker filled the new selection");
+    assert_eq!(app.branch_preview_note(), Some("Reading changes…"));
+    app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert!(app.diff.as_ref().is_some_and(|d| d.1 == "c:HEAD"));
+    assert!(rx.try_recv().is_err());
+
+    // A stop cancels both the active Git job and the queued selection.
+    app.pick_branch_row("m:alice");
+    app.pick_branch_row("c:HEAD");
+    app.stop_named(&["all".into()]);
+    app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(app.branch_preview_note(), Some("Preview stopped."));
+    assert!(app.diff.is_none() && rx.try_recv().is_err());
+
+    app.pick_branch_row("c:missing-preview");
+    app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    let error = app.branch_preview_note().unwrap();
+    assert!(error.starts_with("Could not read changes: ") && error.contains("missing-preview") && !error.contains('\n'), "{error}");
+
+    app.pick_branch_row("m:alice");
+    app.pick_branch_row("c:HEAD");
+    app.open_branch(); // Close the panel during the read.
+    app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert!(app.panel.is_none() && app.diff.is_none() && rx.try_recv().is_err());
+}
+
+#[test]
 fn the_branch_seg_opens_the_commits_and_the_members_branches() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).output().unwrap().status.success(), "{args:?}");

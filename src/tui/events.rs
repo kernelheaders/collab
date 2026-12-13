@@ -18,6 +18,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) key_error: Option<io::Error>,
     /// Members whose context was requested automatically. Ask only once.
     pub(super) context_auto: HashSet<String>,
     /// Consecutive turn failures that triggered a retry, by member.
@@ -63,6 +64,10 @@ impl App {
             }
         }
         match ev {
+            Ev::KeyReadFailed(error) => {
+                self.events.key_error = Some(io::Error::new(error.kind(), format!("could not read terminal input: {error}")));
+                self.quit = true;
+            }
             Ev::SignedOut(provider, got) => self.signed_out_ended(provider, got),
             Ev::ExternalModels(job, result) => self.external_models_ready(job, result),
             Ev::SignChanged => {
@@ -189,6 +194,7 @@ impl App {
             }
             Ev::Redraw => {}
             Ev::Pr(url, read) => self.pr_read(url, read),
+            Ev::BranchPreview(id, got) => self.branch_preview_ready(id, got),
             Ev::Refs(read) => {
                 let mut c = self.gh_refs.borrow_mut();
                 (c.refs, c.read_at, c.reading) = (read, Some(std::time::Instant::now()), false);

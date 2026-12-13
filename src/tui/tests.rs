@@ -466,6 +466,22 @@ fn terminal_takes_stop_at_once_before_and_amid_quiet_progress_ticks() {
     }
 }
 
+#[test]
+fn a_terminal_input_failure_wakes_the_screen() {
+    let (tx, rx) = mpsc::channel();
+    let _other_sender = tx.clone();
+    read_keys_using(tx, || Err(io::Error::other("test input ended"))).unwrap();
+    let event = rx.recv_timeout(Duration::from_secs(1)).expect("input failure did not reach the screen");
+    let mut app = app();
+    let (tx, rx) = mpsc::channel();
+    tx.send(event).unwrap();
+    let viewport = ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 100, 40));
+    let mut term = ratatui::Terminal::with_options(ratatui::backend::CrosstermBackend::new(Vec::new()), ratatui::TerminalOptions { viewport }).unwrap();
+    let err = app.run(&mut term, &rx).unwrap_err();
+    assert!(app.quit);
+    assert!(err.to_string().contains("test input ended"), "{err}");
+}
+
 /// How long a /stop queued behind an OpenAI member's turn end waits on
 /// the UI thread: the end with its receipt's read of the turn's requests,
 /// after ROWS kept ones of four sessions, then /stop taken. N times:

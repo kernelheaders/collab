@@ -178,6 +178,7 @@ impl App {
     pub(super) fn begin_close_with(&mut self, mut server: server::Server, at_database: impl FnOnce() + Send + 'static) -> io::Result<Closing> {
         // what members hold stays theirs, to go on with when collab starts again
         self.sign_in = None;
+        self.stop_branch_preview(false);
         self.hub.stop();
         self.logout_stop.store(true, Ordering::Relaxed);
         self.picker.stop_external_models();
@@ -348,8 +349,19 @@ impl App {
 
 /// The terminal's keys, pastes, clicks and wheel as events, on a thread.
 pub(super) fn read_keys(tx: Sender<Ev>) -> io::Result<()> {
+    read_keys_using(tx, event::read)
+}
+
+pub(super) fn read_keys_using(tx: Sender<Ev>, mut read: impl FnMut() -> io::Result<TermEvent> + Send + 'static) -> io::Result<()> {
     thread::Builder::new().name("keys".into()).spawn(move || {
-        while let Ok(e) = event::read() {
+        loop {
+            let e = match read() {
+                Ok(e) => e,
+                Err(e) => {
+                    let _ = tx.send(Ev::KeyReadFailed(e));
+                    return;
+                }
+            };
             let ev = match e {
                 TermEvent::Key(k) if k.kind != KeyEventKind::Release => Ev::Key(k),
                 TermEvent::Paste(s) => Ev::Paste(s),
@@ -450,6 +462,9 @@ impl App {
         let (mut drawn_at, mut skip) = (std::time::Instant::now(), false);
         self.prepare_report(tern);
         while !self.quit {
+            if !matches!(self.panel, Some((Panel::Branch, _))) {
+                self.stop_branch_preview(false);
+            }
             self.poll_sign_in();
             self.tick_api_waits();
             self.publish();
@@ -532,11 +547,10 @@ impl App {
             };
             let mut drawn = self.handle_drawn(ev);
             // take everything already waiting before drawing again
-            while let Ok(ev) = rx.try_recv() {
+            while !self.quit
+                && let Ok(ev) = rx.try_recv()
+            {
                 drawn |= self.handle_drawn(ev);
-                if self.quit {
-                    break;
-                }
             }
             self.restart_if_idle();
             self.prepare_report(tern);
@@ -546,7 +560,7 @@ impl App {
         if tern {
             let _ = io::stdout().write_all(b"\x1b]7501;state=idle:app=collab\x1b\\");
         }
-        Ok(())
+        self.events.key_error.take().map_or(Ok(()), Err)
     }
 
     /// The terminal draws the success banner from a root OSC 7501 done record.

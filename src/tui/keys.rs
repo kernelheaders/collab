@@ -345,6 +345,7 @@ impl App {
                     let id = ids[to(if k.code == KeyCode::Up { -1 } else { 1 })].clone();
                     // "N more" opens on Enter, not as it is passed
                     if id == "c:more" {
+                        self.stop_branch_preview(false);
                         self.branch_pick = id;
                     } else {
                         self.pick_branch_row(&id);

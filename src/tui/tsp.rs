@@ -29,6 +29,7 @@ use super::{App, AskState, Ev, Filter, Kind, Mark, Panel, ToolState, activity, b
 use crate::runtime::agents::{Agent, Job, Status};
 
 mod board;
+mod branch_preview;
 mod cards;
 mod close;
 mod inbox;

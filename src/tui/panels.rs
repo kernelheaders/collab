@@ -608,6 +608,10 @@ impl App {
                 lines.push(Line::raw(if state.is_empty() { format!("@{who}") } else { format!("@{who} · {state}") }));
                 lines.push(Line::styled(url.clone(), Style::default().fg(Color::Cyan)));
             }
+        } else if self.branch_pick != "c:more"
+            && let Some(note) = self.branch_preview_note()
+        {
+            lines.extend(wrap(note, (right.width as usize).saturating_sub(2).max(1)).into_iter().map(|line| Line::styled(line, dim)));
         } else {
             let files = self.diff.as_ref().filter(|d| d.0.is_none() && d.1 == self.branch_pick).map_or(&[][..], |d| d.2.as_slice());
             if files.is_empty() && self.branch_pick != "c:more" {

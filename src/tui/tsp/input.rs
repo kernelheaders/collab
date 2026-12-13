@@ -522,6 +522,7 @@ impl App {
             }
             if !matches!(self.panel, Some((Panel::Branch, _))) {
                 self.log = None;
+                self.stop_branch_preview(false);
             }
             // the pane's width in columns, kept up by tern's resize events:
             // its cell size is in device pixels (twice as many on a Retina

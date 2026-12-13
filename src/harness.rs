@@ -403,6 +403,15 @@ impl SideRun {
 /// and how it ended; None once `cancelled`, the group killed. The caller
 /// decides where stderr goes.
 pub(crate) fn run_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> io::Result<Option<(Vec<u8>, std::process::ExitStatus)>> {
+    run_command_polling(cmd, cancelled, std::time::Duration::from_millis(50))
+}
+
+/// A caller that runs many short commands can check for exit sooner.
+pub(crate) fn run_command_polling(
+    cmd: &mut Command,
+    cancelled: &dyn Fn() -> bool,
+    interval: std::time::Duration,
+) -> io::Result<Option<(Vec<u8>, std::process::ExitStatus)>> {
     use crate::platform::{capture::Capture, proc};
 
     if cancelled() {
@@ -428,7 +437,7 @@ pub(crate) fn run_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> io
             if status.is_some() && capture.is_finished() {
                 break Ok(status);
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(interval);
         }
     } else {
         Ok(None)
