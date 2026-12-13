@@ -1186,6 +1186,9 @@ fn help_opens_the_keys_panel() {
     let count = |g: &serde_json::Value| g["c"][0]["c"].as_array().unwrap().len();
     assert_eq!(count(&groups[4]) + count(&groups[5]), crate::tui::COMMANDS.len());
     assert!(count(&groups[4]) - count(&groups[5]) <= 1);
+    // each group's keys start under its head by their own role, not tern's inner section body
+    assert!(groups.iter().all(|g| g["c"][0]["p"]["role"] == "collab.keys"));
+    assert!(SHEET.contains("[data-role='collab.keys'] { margin-top: 8px; }") && !SHEET.contains(".sf-section-body"));
     // what a rule is, in plain words, and where the rules and the always allowed are, for the person to edit
     // as JSON strings, so Windows' backslashes are escaped as in r
     let rules = serde_json::Value::from(app.paths.data.join(crate::rules::FILE).display().to_string()).to_string();
@@ -1795,7 +1798,7 @@ fn a_message_for_the_person_stands_out() {
     let bar = app.composer_bar().to_json();
     let seg = &bar["c"][0]["c"][0];
     assert_eq!((&bar["c"][0]["p"]["key"], &seg["p"]["key"]), (&serde_json::json!("extras"), &serde_json::json!("unread")), "{bar}");
-    assert_eq!(seg["p"]["text"], format!("{ENVELOPE}messages · 1 new"));
+    assert_eq!(seg["p"]["spans"], serde_json::json!([{ "t": format!("{ENVELOPE}messages · 1 new"), "s": "warning" }]));
     // its key is in its hover tip, not on the bar
     assert_eq!(seg["p"]["title"], "My Messages  Ctrl+P");
     // a click on it opens the person's inbox: the posts to it, newest first

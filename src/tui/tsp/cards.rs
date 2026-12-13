@@ -79,7 +79,7 @@ pub(super) fn keys_panel(rules: String, allowed: String) -> Node<Msg> {
         .iter()
         .map(|(head, keys)| {
             let keys = keys.iter().map(|(ks, what)| (ks.iter().map(|k| Span::new(*k).style(ui::Token::Key)).collect(), *what)).collect();
-            ui::section().key(head.to_lowercase()).head(*head).role("omp.hotkeys.group").child(rows(keys)).into()
+            ui::section().key(head.to_lowercase()).head(*head).role("omp.hotkeys.group").child(rows(keys).role("collab.keys")).into()
         })
         .collect();
     // what a rule is, one to show its form, and where the two files are, for the person to edit; plain words, not
@@ -88,6 +88,7 @@ pub(super) fn keys_panel(rules: String, allowed: String) -> Node<Msg> {
     let files = rows(vec![(vec![Span::new("rules file")], &rules), (vec![Span::new("always allowed")], &allowed)]);
     let rule = ui::col()
         .key("t")
+        .role("collab.keys")
         .gap(ui::Gap::Sm)
         .child(ui::text("A rule refuses a member's tool call before it runs, and tells the member why. Each line is a rule: the tool | text its call holds | what to tell it. For example:").key("what"))
         .child(ui::text(example).key("eg"))
@@ -97,8 +98,8 @@ pub(super) fn keys_panel(rules: String, allowed: String) -> Node<Msg> {
     // the commands in two halves side by side, so the long list takes the sheet's width, not one column
     let commands = |c: &[(&str, &'static str)]| c.iter().map(|(c, what)| (vec![Span::new(*c).style(ui::Token::Code)], *what)).collect();
     let (first, second) = COMMANDS.split_at(COMMANDS.len().div_ceil(2));
-    groups.push(ui::section().key("commands").head("Commands").role("omp.hotkeys.group").child(rows(commands(first))).into());
-    groups.push(ui::section().key("commands2").head("").role("omp.hotkeys.group").child(rows(commands(second))).into());
+    groups.push(ui::section().key("commands").head("Commands").role("omp.hotkeys.group").child(rows(commands(first)).role("collab.keys")).into());
+    groups.push(ui::section().key("commands2").head("").role("omp.hotkeys.group").child(rows(commands(second)).role("collab.keys")).into());
     ui::overlay()
         .key("keys")
         .role("omp.overlay.hotkeys")

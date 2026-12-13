@@ -1,15 +1,14 @@
 .sf-status { height: auto; border: none; box-shadow: none; font-size: 14px; }
-.sf-st-row { border: none; box-shadow: none; }
-.sf-st-l .sf-seg[data-tone='warning'] .sf-seg-t { color: var(--warn); }
-/* under the prompt tern sets a toned seg's text to inherit, over the rule above */
-.sf-status[data-role='omp.composer.extras'] .sf-st-l .sf-seg[data-tone='warning'] .sf-seg-t { color: var(--warn); }
 .sf-status[data-id='dock.bar'] { padding: 4px 10px; }
 .sf-status[data-id='dock.bar'] .sf-seg { height: 28px; padding: 0 10px; gap: 7px; border-radius: 7px; }
 .sf-status[data-role='collab.beside'] { position: absolute; left: 0; right: 0; bottom: 2px; pointer-events: none; }
+/* The beside rules use tern's inner .sf-st-* and .sf-seg-t classes, which may change: status and seg props set no group width, wrap or text shrink. */
+/* each side keeps to the room beside the composer and goes up a line, not under it */
 .sf-status[data-role='collab.beside'] .sf-st-l, .sf-status[data-role='collab.beside'] .sf-st-r { max-width: calc(50% - 380px); flex-wrap: wrap-reverse; pointer-events: auto; }
 .sf-status[data-role='collab.beside'] .sf-st-r { justify-content: flex-end; }
 .sf-status[data-role='collab.beside'] .sf-st-row { align-items: flex-end; }
 .sf-status[data-role='collab.beside'] .sf-seg { max-width: 100%; min-width: 0; }
+/* a long seg ends in "…" inside its side; tern's own ellipsis needs a seg that can shrink */
 .sf-status[data-role='collab.beside'] .sf-seg-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The tray rules below use tern's inner .sf-tray-* classes, which may change: the tray's documented roles and props set no card size, edge or place. */
 /* a member's closer look scrolls its steps inside the peek; tern sets no height for omp.tray.tail */
@@ -99,7 +98,7 @@
 /* one question: no "1 of 1" bar and no foot; the why field and Vote stand under it */
 .sf-questions[data-role='collab.poll'] :is(.q-top, .q-foot) { display: none; }
 /* Help's keys start a little under their group's head, not against it */
-[data-role='omp.hotkeys.group'] > .sf-section-body { padding-top: 10px; }
+[data-role='collab.keys'] { margin-top: 8px; }
 /* the members' next-message chips stand over the composer's column */
 [data-role='collab.next'] { width: 100%; max-width: 736px; margin: 0 auto 6px; padding: 0 8px; box-sizing: border-box; }
 /* the checks collab runs end at the composer's right edge, not the screen's */
@@ -121,9 +120,12 @@ box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%)
 [data-role='collab.ballot.why'] { margin-top: 12px; font-family: inherit; font-size: 14px; }
 [data-role='collab.ballot'] > .sf-row { justify-content: flex-end; margin: 14px -18px 0; padding: 12px 18px; border-top: 1px solid rgb(from var(--t1) r g b / 7%); }
 [data-role='collab.ballot'] > .sf-row > .sf-button { border-radius: 999px; padding: 0 18px; }
+/* The message rules use tern's inner .sf-msg-* classes, which may change: message's props set its parts' content, not their edge or place. */
+/* a post to the person stands out by an accent bar at its body's left; message has no prop that marks one */
 .sf-message[data-role='collab.for-me'] .sf-msg-body { border-left: 2px solid var(--sf-c-accent); padding: 2px 12px; }
 [data-role='collab.shot'] { align-self: start; max-width: 100%; border-radius: 6px; }
 .sf-message[data-side='end'] { --msg-bubble: light-dark(rgb(from var(--t1) r g b / 7%), rgb(from var(--t1) r g b / 10%)); }
+/* a flat post's Copy stands at its head's right, over no row of its own */
 .sf-message[data-side='start']:not([data-variant='bubble']):not(.reveal) { position: relative; }
 .sf-message[data-side='start']:not([data-variant='bubble']):not(.reveal) > .sf-msg-foot { position: absolute; top: 8px; right: 0; }
 /* a member's bubble has Copy and its status beside its foot, in no row of their own */
@@ -183,10 +185,10 @@ box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%)
 [data-role='collab.close.hint'] { margin-top: 6px; }
 [data-role='collab.close'] :is([data-role='collab.word'], [data-role='collab.version'], [data-role='collab.logo'], [data-role='collab.logo'] *) { animation: none; }
 [data-role='collab.logo'] { margin: 0 0 8px; color: var(--sf-c-accent); }
-[data-role='collab.logo'] .sf-img-frame { box-shadow: none; background: none; }
+/* The logo and spinner rules use tern's inner .sf-img-svg class, which may change: image's w and h set no size for a short window, nor an animation. */
 /* Keep logo.svg's 72:68 ratio. A short window keeps space for the controls. */
-[data-role='collab.logo'] :is(.sf-img-frame, .sf-img-svg) { width: 126px !important; height: 119px !important; }
-@media (max-height: 560px) { [data-role='collab.logo'] :is(.sf-img-frame, .sf-img-svg) { width: 72px !important; height: 68px !important; } }
+[data-role='collab.logo'] .sf-img-svg { width: 126px !important; height: 119px !important; }
+@media (max-height: 560px) { [data-role='collab.logo'] .sf-img-svg { width: 72px !important; height: 68px !important; } }
 /* the working spinner is the bloom in pixels, round: its pixels light one by one from
    the centre out, in spiral order, then go out in the same order; steps, not a fade, so it stays crisp and draws few
    frames. Each is lit 0.88s of 1.6s, longer than the 0.75s the lighting takes to reach the edge, so the centre comes
@@ -194,8 +196,6 @@ box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%)
    pixel is in its phase from the first frame */
 @keyframes collab-pix { 0% { opacity: 1; } 55%, 100% { opacity: 0; } }
 [data-role='collab.spin'] { color: var(--sf-c-accent); flex: none; }
-[data-role='collab.spin'] .sf-img-frame { box-shadow: none; background: none; }
-[data-role='collab.spin'] .sf-img-svg { width: 18px !important; height: 18px !important; }
 [data-role='collab.spin'] rect { animation: collab-pix 1.6s steps(1, end) infinite; animation-delay: -1.6s; }
 [data-role='collab.spin'] rect:nth-child(2) { animation-delay: -1.55s; }
 [data-role='collab.spin'] rect:nth-child(3) { animation-delay: -1.5s; }
@@ -224,7 +224,6 @@ box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%)
 [data-role='collab.logo'] g { transform-box: view-box; transform-origin: 36px 34px; animation: collab-gather 1.5s ease-out both; }
 @keyframes collab-turn { to { transform: rotate(360deg); } }
 [data-role='collab.logo'] .sf-img-svg { overflow: visible; animation: collab-turn 60s steps(600) 1.5s infinite; }
-[data-role='collab.logo'] .sf-img-frame { overflow: visible; }
 [data-role='collab.logo'] circle:nth-child(2) { animation-delay: 35ms; }
 [data-role='collab.logo'] circle:nth-child(3) { animation-delay: 70ms; }
 [data-role='collab.logo'] circle:nth-child(4) { animation-delay: 105ms; }
@@ -287,6 +286,7 @@ box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%)
 /* the X: a quiet chip on hover, its glyph in place of the hidden keycap */
 .pk-esc:hover { background: rgb(from var(--t1) r g b / 7%); color: inherit; }
 .pk-esc::before { content: '×'; font-size: 20px; line-height: 1; }
+/* The chart rules use tern's inner .hm, .rls, .rl, .mls and .lg classes, which may change: chart's props set no row label width and always draw a legend for named series. */
 /* the activity map's rows are members' names, wider than a weekday's */
 [data-role='collab.activity'] .hm .rls { width: 52px; min-width: 52px; }
 [data-role='collab.activity'] .hm .rl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -320,6 +320,7 @@ box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%)
 }
 [data-role='collab.context-legend'] > .sf-button[aria-pressed='true'] { box-shadow: inset 0 0 0 1px var(--member-color); }
 [data-role='collab.context-legend']:has(> [aria-pressed='true']) > [aria-pressed='false']:not(:hover, :focus-visible) { opacity: 0.55; }
+/* The inbox rules use tern's inner .sf-ov-* and .sf-ed-text classes, which may change: overlay's size has no 1120 × 760 card, and editor caps its lines but sets no least. */
 /* My messages stands where the Branch picker does, at its size (tern's .pk-sheet) */
 .sf-overlay[data-role='collab.inbox'] { justify-content: flex-start; padding: 28px 24px; }
 .sf-overlay[data-role='collab.inbox'] > .sf-ov-card { width: 100%; max-width: 1120px; height: 100%; max-height: 760px; }

@@ -718,10 +718,14 @@ impl App {
         // on the icon); a click opens the posts to the person. An envelope:
         // tern's icon set has none, so its Nerd Font glyph, which tern draws
         // as an icon in the text; with no icon slot the tone shows on the
-        // text, through collab's sheet. Its key in its hover tip and in
+        // text, as its span's color. Its key in its hover tip and in
         // /help, not on the bar.
         let n = self.unread.len();
-        let inbox = if n == 0 { ui::seg(format!("{ENVELOPE}messages")) } else { ui::seg(format!("{ENVELOPE}messages · {n} new")).tone(Tone::Warning) };
+        let inbox = if n == 0 {
+            ui::seg(format!("{ENVELOPE}messages"))
+        } else {
+            ui::seg(ui::span(format!("{ENVELOPE}messages · {n} new")).style(ui::Token::Warning)).tone(Tone::Warning)
+        };
         // on the welcome there is nothing in it, and the keys are in its tip's /help
         if !self.first_screen() || n > 0 {
             place = place.child(inbox.key("unread").prop("title", "My Messages  Ctrl+P").on_click(Msg::Inbox));
