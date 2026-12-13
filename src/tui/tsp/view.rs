@@ -90,7 +90,7 @@ impl App {
         let mut prev: Option<usize> = None;
         let mut main: Vec<Node<Msg>> = Vec::new();
         let mut notices: Vec<usize> = Vec::new();
-        let mut mixed = None;
+        let mut run = None;
         let name_mixed = self.agents.len() > 1 && self.filter == Filter::All;
         shown.reverse();
         for (pos, &i) in shown.iter().enumerate() {
@@ -120,17 +120,23 @@ impl App {
             let mut named = false;
             if name_mixed {
                 if matches!(e.kind, Kind::Thinking | Kind::Tool(_)) {
-                    // Tern folds adjacent steps across owners. Name the
-                    // steps only if this run has more than one owner.
-                    named = *mixed.get_or_insert_with(|| {
-                        shown[pos + 1..]
-                            .iter()
-                            .map(|&j| &self.entries[j])
-                            .take_while(|next| self.joins_work(next))
-                            .any(|next| matches!(next.kind, Kind::Thinking | Kind::Tool(_)) && next.who != e.who)
+                    // Tern folds adjacent steps across owners. A run of more
+                    // than one owner names each step; a run of one owner
+                    // names its last step, which a closed fold shows too.
+                    let (many, last) = *run.get_or_insert_with(|| {
+                        let (mut many, mut last) = (false, i);
+                        for &j in shown[pos + 1..].iter().take_while(|&&j| self.joins_work(&self.entries[j])) {
+                            let next = &self.entries[j];
+                            if matches!(next.kind, Kind::Thinking | Kind::Tool(_)) {
+                                many |= next.who != e.who;
+                                last = j;
+                            }
+                        }
+                        (many, last)
                     });
+                    named = many || i == last;
                 } else if !self.joins_work(e) {
-                    mixed = None;
+                    run = None;
                 }
             }
             main.push(self.transcript_node(i, continued, Some(i) == latest, named));

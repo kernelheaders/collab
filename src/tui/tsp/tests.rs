@@ -119,6 +119,41 @@ fn plan_delegation_fixture() {
     app.run_tsp(session, rx, &mut None, &mut false, None).unwrap();
 }
 
+/// Tern's work runs for the shot of 1596: ann's run of seven steps, then
+/// a run of ann's and bob's steps mixed.
+#[test]
+#[ignore = "run in a Tern pane"]
+fn work_owner_fixture() {
+    use crate::runtime::agents::AgentEvent;
+    let mut app = App::offline(&["ann", "bob"]);
+    let call = |id: &str, name: &str, input: serde_json::Value| AgentEvent::ToolUse { id: id.into(), name: name.into(), input };
+    let done = |id: &str| AgentEvent::ToolResult { id: id.into(), is_error: false, text: "ok".into() };
+    let bash = |id: &str, cmd: &str| call(id, "Bash", serde_json::json!({ "command": cmd }));
+    app.entry("robin", None, Kind::Mine, "@ann go".into(), String::new());
+    app.agent_event(0, AgentEvent::Thinking("**Reading the lexer**".into()));
+    app.agent_event(0, call("1", "Read", serde_json::json!({ "file_path": "src/lexer.rs" })));
+    app.agent_event(0, done("1"));
+    app.agent_event(0, call("2", "Grep", serde_json::json!({ "pattern": "Eof", "path": "src" })));
+    app.agent_event(0, done("2"));
+    app.agent_event(0, AgentEvent::Thinking("**Checking the tests**".into()));
+    for (id, cmd) in [("3", "cargo nextest run lexer"), ("4", "git status --short"), ("5", "cargo clippy -q")] {
+        app.agent_event(0, bash(id, cmd));
+        app.agent_event(0, done(id));
+    }
+    app.agent_event(0, AgentEvent::Text("The lexer reads EOF once.".into()));
+    app.entry("robin", None, Kind::Mine, "@all go".into(), String::new());
+    app.agent_event(0, AgentEvent::Thinking("**Reading the parser**".into()));
+    app.agent_event(1, AgentEvent::Thinking("**Checking the board**".into()));
+    app.agent_event(0, bash("6", "cargo nextest run parser"));
+    app.agent_event(1, bash("7", "git log -3 --oneline"));
+    app.agent_event(0, done("6"));
+    app.agent_event(1, done("7"));
+    app.agent_event(1, AgentEvent::Text("The board is clear.".into()));
+    let session = connect().expect("run in a Tern pane");
+    let (_tx, rx) = std::sync::mpsc::channel();
+    app.run_tsp(session, rx, &mut None, &mut false, None).unwrap();
+}
+
 fn waiting_member_app() -> App {
     let mut app = App::offline(&["alice", "bob"]);
     app.agents[0].harness = crate::harness::Kind::OpenAi;
@@ -2638,8 +2673,9 @@ fn mixed_work_names_its_thoughts_and_tools_without_breaking_order() {
     assert_eq!(nodes[4]["p"]["title"], "@bob · Bash");
     assert_eq!(nodes[5]["p"]["target"], "git status");
     assert_eq!(nodes[5]["p"]["title"], "@alice · Bash");
-    // A warning ends the run; the following work has only one owner.
-    assert_eq!(nodes[7]["p"]["title"], "Bash");
+    // A warning ends the run; the following work has only one owner, named
+    // on its last step.
+    assert_eq!(nodes[7]["p"]["title"], "@bob · Bash");
 
     // The member filter still has both calls and the last call's run badge.
     app.filter = Filter::Agent(0);
@@ -2649,6 +2685,52 @@ fn mixed_work_names_its_thoughts_and_tools_without_breaking_order() {
     assert_eq!(tools.len(), 2);
     assert_eq!(tools[1]["p"]["badges"][0]["text"], "+1");
     assert_eq!(nodes[0]["c"][0]["c"][0]["p"]["text"], thought);
+}
+
+#[test]
+fn a_run_of_one_owner_names_only_its_last_step() {
+    use crate::runtime::agents::AgentEvent;
+    let call = |id: &str, cmd: &str| AgentEvent::ToolUse { id: id.into(), name: "Bash".into(), input: serde_json::json!({ "command": cmd }) };
+    let done = |id: &str| AgentEvent::ToolResult { id: id.into(), is_error: false, text: "ok".into() };
+    // each step's name: a thought's head, a tool's title
+    let heads = |app: &App| -> Vec<String> {
+        let main = app.view().regions()[0].unwrap().to_json();
+        main["c"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| match n["k"].as_str() {
+                Some("tool") => n["p"]["title"].as_str().map(str::to_owned),
+                Some("col") => n["c"][0]["p"]["head"].as_str().map(str::to_owned),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut app = App::offline(&["alice", "bob"]);
+    // a thought alone
+    app.agent_event(0, AgentEvent::Thinking("Reading the lexer".into()));
+    assert_eq!(heads(&app), ["@alice · Reading the lexer"]);
+    // a thought, a finished call and a running one: only the last is named
+    app.agent_event(0, call("1", "ls"));
+    app.agent_event(0, done("1"));
+    app.agent_event(0, call("2", "cargo test"));
+    assert_eq!(heads(&app), ["Reading the lexer", "Bash", "@alice · Bash"]);
+    // it ends: still named
+    app.agent_event(0, done("2"));
+    assert_eq!(heads(&app), ["Reading the lexer", "Bash", "@alice · Bash"]);
+    // a reply ends the run; bob's run after it is named on its own
+    app.agent_event(0, AgentEvent::Text("Done.".into()));
+    app.agent_event(1, AgentEvent::Thinking("Checking the board".into()));
+    app.agent_event(1, call("3", "git status"));
+    assert_eq!(heads(&app), ["Reading the lexer", "Bash", "@alice · Bash", "Checking the board", "@bob · Bash"]);
+    // a member's filter names none
+    app.filter = Filter::Agent(1);
+    assert_eq!(heads(&app), ["Checking the board", "Bash"]);
+    // nor a session of one member
+    let mut app = App::offline(&["alice"]);
+    app.agent_event(0, AgentEvent::Thinking("Reading the lexer".into()));
+    app.agent_event(0, call("1", "ls"));
+    assert_eq!(heads(&app), ["Reading the lexer", "Bash"]);
 }
 
 #[test]
