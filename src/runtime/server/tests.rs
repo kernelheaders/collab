@@ -650,6 +650,35 @@ fn a_merge_whose_hook_hangs_is_done_once_and_a_stop_before_it_runs_no_git() {
     assert!(merged[0].ends_with("; its post-merge hook did not end in 1 s, so collab stopped it half way"), "{}", merged[0]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_merge_finishing_after_a_new_ready_mark_keeps_the_new_mark() {
+    let (_tmp, hub, paths) = merge_repo();
+    let at = |r: &str| git(&paths.root, &["rev-parse", r]).unwrap();
+    let (first, next) = (at("collab/ann"), at("collab/bob"));
+    git(&paths.root, &["branch", "-f", "collab/ann", &next]).unwrap();
+    let hook = paths.root.join(".git/hooks/post-merge");
+    std::fs::write(&hook, "#!/bin/sh\n: > .git/hook-started\nexec sleep 60\n").unwrap();
+    hub.set_ready("ann", &first);
+    let posted = std::cell::Cell::new(false);
+    let stop = || {
+        if !paths.root.join(".git/hook-started").exists() {
+            return false;
+        }
+        if !posted.replace(true) {
+            hub.set_ready("ann", &next);
+        }
+        true
+    };
+    assert!(matches!(merge_within(&hub, &paths, "ann", Some(&first), Duration::from_secs(5), &stop), Merged::Done { .. }));
+    assert_eq!(at("HEAD"), first);
+    assert_eq!(hub.ready_at("ann").as_deref(), Some(next.as_str()));
+    std::fs::remove_file(hook).unwrap();
+    assert!(matches!(merge_within(&hub, &paths, "ann", Some(&next), Duration::from_secs(5), &|| false), Merged::Done { .. }));
+    assert_eq!(at("HEAD"), next);
+    assert_eq!(hub.ready_at("ann"), None);
+}
+
 /// What a stopped git can leave: a lock, or changed files; none, nothing.
 #[test]
 fn a_stopped_merge_names_what_it_left_in_the_main_checkout() {

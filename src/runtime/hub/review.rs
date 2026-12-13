@@ -27,9 +27,11 @@ impl Hub {
         self.lock().ready.iter().find(|(n, _)| n == name).map(|(_, c)| c.clone())
     }
 
-    /// Drops member `name`'s mark (its branch was merged).
-    pub fn clear_ready(&self, name: &str) {
-        self.lock().ready.retain(|(n, _)| n != name);
+    /// Drops a merge's ready mark without dropping a later mark.
+    pub fn clear_ready(&self, name: &str, commit: Option<&str>) {
+        if let Some(commit) = commit {
+            self.lock().ready.retain(|(n, c)| n != name || c != commit);
+        }
     }
 
     /// Records that member `name`'s branch was approved at `commit`.

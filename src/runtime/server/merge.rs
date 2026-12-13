@@ -93,7 +93,7 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
     };
     // an amend or rebase after the mark leaves the marked commit off the branch
     if marked.is_some() && head(git(&["merge-base", "--is-ancestor", &target, &branch])).is_none() {
-        hub.clear_ready(who);
+        hub.clear_ready(who, marked.as_deref());
         let _ = hub.notice_to(
             "merge",
             &format!("@{who} {branch} changed since you marked it ready; call ready again for what should be merged"),
@@ -103,7 +103,7 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
         return Merged::Not(String::new());
     }
     if head(git(&["merge-base", "--is-ancestor", "HEAD", &target])).is_none() {
-        hub.clear_ready(who);
+        hub.clear_ready(who, marked.as_deref());
         let _ = hub.notice_to(
             "merge",
             &format!("@{who} {branch} does not fast-forward {base}: rebase it on {base}, resolve the conflicts, ask for review again, then call ready again"),
@@ -118,7 +118,7 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
     // its member, told collab merges now, hears it did not
     let fail = |why: String| {
         if marked.is_some() {
-            hub.clear_ready(who);
+            hub.clear_ready(who, marked.as_deref());
             let _ = hub.notice_to(
                 "merge",
                 &format!("@{who} {branch} was not merged; call ready again once it is fixed:\n{why}"),
@@ -147,7 +147,7 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
             }
         }
     };
-    hub.clear_ready(who);
+    hub.clear_ready(who, marked.as_deref());
     let after = head(git(&["rev-parse", "--short", "HEAD"])).unwrap_or_default();
     if before == after {
         return Merged::Not(format!("{branch} has nothing new for {base}"));
