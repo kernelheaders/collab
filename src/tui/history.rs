@@ -26,7 +26,7 @@ impl App {
         }
         // drop the oldest half
         if self.entries.len() >= MAX_ENTRIES {
-            self.drop_oldest(MAX_ENTRIES / 2);
+            self.trim_stream();
         }
         self.entries.push(e);
         self.entries.len() - 1
@@ -38,33 +38,55 @@ impl App {
         let cut = self.asks.iter().copied().fold(n, usize::min);
         if cut > 0 {
             self.entries.drain(..cut);
-            self.tools.retain(|_, i| {
-                *i = i.wrapping_sub(cut);
-                *i < MAX_ENTRIES
-            });
-            self.unread.retain_mut(|i| {
-                *i = i.wrapping_sub(cut);
-                *i < MAX_ENTRIES
-            });
-            self.opened.retain_mut(|i| {
-                *i = i.wrapping_sub(cut);
-                *i < MAX_ENTRIES
-            });
-            self.asks.retain_mut(|i| {
-                *i = i.wrapping_sub(cut);
-                *i < MAX_ENTRIES
-            });
-            for t in &mut self.turns {
-                t.1 = t.1.and_then(|i| i.checked_sub(cut));
-            }
-            for r in self.runs.iter_mut().chain(&mut self.live) {
-                *r = r.and_then(|i| i.checked_sub(cut));
-            }
-            self.sel = self.sel.and_then(|s| s.checked_sub(cut));
-            self.reading = self.reading.and_then(|r| r.checked_sub(cut));
-            self.detail = self.detail.and_then(|(d, s)| d.checked_sub(cut).map(|d| (d, s)));
-            self.plan = self.plan.take().and_then(|(i, notes)| Some((i.checked_sub(cut)?, notes)));
+            self.move_entry_indexes(|i| i.checked_sub(cut));
         }
+    }
+
+    /// Keep pending asks in order, even when the entries after them are old.
+    fn trim_stream(&mut self) {
+        let drop = MAX_ENTRIES / 2;
+        if self.asks.front().is_none_or(|&i| i >= drop) {
+            self.drop_oldest(drop);
+            return;
+        }
+        let mut cut = drop;
+        let mut kept = Vec::new();
+        for &i in &self.asks {
+            if i >= cut {
+                break;
+            }
+            kept.push(i);
+            cut += 1;
+        }
+        // Move kept asks to the prefix in order, then drain the rest of it.
+        for (to, &from) in kept.iter().enumerate() {
+            self.entries.swap(to, from);
+        }
+        self.entries.drain(kept.len()..cut.min(self.entries.len()));
+        self.move_entry_indexes(|i| if i >= cut { Some(i - drop) } else { kept.binary_search(&i).ok() });
+    }
+
+    fn move_entry_indexes(&mut self, moved: impl Fn(usize) -> Option<usize>) {
+        let keep = |i: &mut usize| {
+            moved(*i).is_some_and(|to| {
+                *i = to;
+                true
+            })
+        };
+        self.tools.retain(|_, i| keep(i));
+        self.unread.retain_mut(keep);
+        self.opened.retain_mut(keep);
+        self.asks.retain_mut(keep);
+        for t in &mut self.turns {
+            t.1 = t.1.and_then(&moved);
+        }
+        for r in self.runs.iter_mut().chain(&mut self.live) {
+            *r = r.and_then(&moved);
+        }
+        self.sel = self.sel.and_then(&moved);
+        self.reading = self.reading.and_then(&moved);
+        self.detail = self.detail.and_then(|(i, scroll)| Some((moved(i)?, scroll)));
+        self.plan = self.plan.take().and_then(|(i, notes)| Some((moved(i)?, notes)));
     }
 
     pub(super) fn entry(&mut self, who: &str, agent: Option<usize>, kind: Kind, text: String, detail: String) -> usize {

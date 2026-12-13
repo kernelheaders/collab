@@ -3559,6 +3559,46 @@ fn a_pending_ask_outlives_the_streams_cut() {
 }
 
 #[test]
+fn a_full_stream_keeps_pending_asks_and_moves_open_messages() {
+    let mut app = app();
+    for request_id in ["first", "second"] {
+        app.agent_event(
+            0,
+            AgentEvent::Ask {
+                request_id: request_id.into(),
+                tool: "Bash".into(),
+                input: serde_json::json!({"command": "ls"}),
+                suggestions: serde_json::Value::Null,
+            },
+        );
+        app.info("after ask".into());
+    }
+    let expired = app.entry("bob", None, Kind::Post { to_me: true }, "expired".into(), String::new());
+    app.unread.push(expired);
+    for _ in 0..2 {
+        while app.entries.len() < MAX_ENTRIES - 1 {
+            app.info("ordinary entry".into());
+        }
+        let open = app.entry("bob", None, Kind::Post { to_me: true }, "open message".into(), String::new());
+        app.unread.push(open);
+        app.reading = Some(open);
+        app.info("newest".into());
+
+        assert_eq!(app.entries.len(), MAX_ENTRIES / 2 + 1);
+        assert_eq!(app.asks.iter().copied().collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(app.unread, [MAX_ENTRIES / 2 - 1]);
+        assert_eq!(app.reading, app.unread.first().copied());
+        assert_eq!(app.entries[app.unread[0]].text, "open message");
+    }
+    for request_id in ["first", "second"] {
+        let i = app.asks.pop_front().unwrap();
+        assert_eq!(app.entries[i].ask.as_ref().unwrap().request_id, request_id);
+        app.settle(i, AskState::Denied);
+        assert!(matches!(app.entries[i].kind, Kind::Ask(AskState::Denied)));
+    }
+}
+
+#[test]
 fn a_collab_permission_and_status_name_the_action_without_json() {
     let mut app = app();
     let input = serde_json::json!({"id": 952, "reopen": true, "note": "A different writer takes it"});
