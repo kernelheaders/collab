@@ -82,6 +82,42 @@ fn program_resume_token_does_not_reach_a_child_or_change_non_tern_output() {
     assert_eq!(run(false), run(true));
 }
 
+/// doctor's last line and exit code, with fake commands only on PATH: no
+/// provider stops it; no commit and no gh only count as warnings.
+#[cfg(unix)]
+#[test]
+fn doctor_names_the_startup_blocker_apart_from_warnings() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        let path = bin.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    // a git with no commit, which reaches no release either
+    script("git", "[ \"$1\" = --version ] && { echo 'git version 2.53.0'; exit 0; }; exit 1");
+    let doctor = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_collab"))
+            .env_clear()
+            .env("PATH", bin.path())
+            .env("HOME", home.path())
+            .env("COLLAB_NO_UPDATE", "1")
+            .args(["doctor", repo.path().to_str().unwrap()])
+            .output()
+            .unwrap();
+        let last = |b: Vec<u8>| String::from_utf8(b).unwrap().lines().last().unwrap_or_default().to_owned();
+        (out.status.code().unwrap(), last(out.stdout), last(out.stderr))
+    };
+    let (code, _, err) = doctor();
+    assert_eq!((code, err.as_str()), (1, "collab: no provider is ready, so no member can start. Fix one provider above."));
+    script("claude", "[ \"$1\" = --version ] && { echo '2.1.0 (Claude Code)'; exit 0; }; echo '{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}'");
+    // ChatGPT, the OpenAI key, agy, the commit, gh and the release check
+    assert_eq!(doctor(), (0, "No startup blocker found. 6 warnings above.".to_owned(), String::new()));
+}
+
 #[cfg(unix)]
 #[test]
 fn ctrl_c_in_an_update_cleans_the_partial_download() {

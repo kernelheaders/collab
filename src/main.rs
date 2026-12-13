@@ -469,8 +469,11 @@ fn doctor(dir: &str) -> std::io::Result<()> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("collab: {dir} is not a directory")));
     }
     match collab::cli::doctor::run(Path::new(dir))? {
-        true => Ok(()),
-        false => Err(bad("something above stops collab; its fix is beside it".into())),
+        Ok(summary) => {
+            println!("{summary}");
+            Ok(())
+        }
+        Err(blocker) => Err(bad(blocker)),
     }
 }
 

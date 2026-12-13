@@ -47,9 +47,9 @@ fn line(mark: Mark, what: impl Into<String>, fix: impl Into<String>) -> Line {
     Line { mark, what: what.into(), fix: fix.into() }
 }
 
-/// Checks the project in `dir` and prints a line a check; false when one
-/// stops collab.
-pub fn run(dir: &Path) -> std::io::Result<bool> {
+/// Checks the project in `dir` and prints a line a check; then the summary
+/// line: Ok when nothing stops a member's start, Err naming what does.
+pub fn run(dir: &Path) -> std::io::Result<Result<String, String>> {
     let paths = Paths::near(dir)?;
     let root = paths.root.as_path();
     let key = std::env::var_os("ANTHROPIC_API_KEY").is_some_and(|k| !k.is_empty());
@@ -79,11 +79,21 @@ pub fn run(dir: &Path) -> std::io::Result<bool> {
     for l in &lines {
         println!("{}", shown(l));
     }
-    Ok(passed(&lines))
+    Ok(summary(&lines))
 }
 
-fn passed(lines: &[Line]) -> bool {
-    lines.iter().all(|l| l.mark != Mark::Bad)
+/// The line under the checks. Only the provider checks give ✗: no provider
+/// can start a member. A warning (!) stops nothing, so it stays on its line
+/// and the summary only counts it.
+fn summary(lines: &[Line]) -> Result<String, String> {
+    if lines.iter().any(|l| l.mark == Mark::Bad) {
+        return Err("no provider is ready, so no member can start. Fix one provider above.".into());
+    }
+    Ok(match lines.iter().filter(|l| l.mark == Mark::Warn).count() {
+        0 => "No startup blocker found.".into(),
+        1 => "No startup blocker found. 1 warning above.".into(),
+        n => format!("No startup blocker found. {n} warnings above."),
+    })
 }
 
 /// Claude Code's session env files in each of `configs`: a session's files
@@ -579,7 +589,7 @@ mod tests {
         mcp_config::save(&dir, "redirect", &redirect, Some(token), &[echo()]).unwrap();
 
         let lines = mcp_checks(Ok(&dir), &AtomicBool::new(false), Duration::from_secs(5));
-        assert!(passed(&lines));
+        assert!(summary(&lines).is_ok());
         assert_eq!(
             lines.iter().map(shown).collect::<Vec<_>>(),
             [
@@ -695,7 +705,7 @@ mod tests {
         assert!(agy_on_path(missing.path().as_os_str()).is_none());
         let without_agy = agy_checks(None, Duration::ZERO);
         assert_eq!(without_agy, (vec![line(Mark::Warn, "agy: not found on PATH", antigravity::INSTALL_URL)], false));
-        assert!(passed(&provider_checks(claude(None, None, false), [chatgpt(Ok(true)), openai_key(Ok(false))], without_agy)));
+        assert!(summary(&provider_checks(claude(None, None, false), [chatgpt(Ok(true)), openai_key(Ok(false))], without_agy)).is_ok());
         let without_others = |agy| provider_checks(claude(None, None, false), [chatgpt(Ok(false)), openai_key(Ok(false))], agy);
 
         let dir = tempfile::tempdir().unwrap();
@@ -716,7 +726,7 @@ mod tests {
             assert!(!format!("{checks:?}").contains("PRIVATE_ACCOUNT"));
             let unix = without_others((checks, ready));
             assert_eq!(unix[0].mark, if status == 0 { Mark::Warn } else { Mark::Bad });
-            assert_eq!(passed(&unix), status == 0);
+            assert_eq!(summary(&unix).is_ok(), status == 0);
         }
         let exe = fake_cli(dir.path(), "agy", "[ \"$*\" = '--version' ] && { printf '1.2.3\\n'; exit; }; exec /bin/sleep 30");
         let (checks, ready) = agy_checks(Some(&exe), Duration::from_millis(250));
@@ -778,6 +788,31 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(1));
             assert_gone();
         });
+    }
+
+    #[test]
+    fn the_summary_names_the_blocker_and_counts_only_warnings() {
+        let ok = |s: &str| Some((true, s.to_owned()));
+        let signed = || ok(r#"{"loggedIn": true, "authMethod": "claude.ai"}"#);
+        let openai = || [chatgpt(Ok(false)), openai_key(Ok(false))];
+        let agy = || (vec![line(Mark::Warn, "agy: not found on PATH", "")], false);
+        let dir = Path::new("/repo");
+        // the lines a run gives: providers, then git and gh
+        let run = |claude: Vec<Line>, committed: bool, gh_signed: Option<bool>| {
+            let mut lines = provider_checks(claude, openai(), agy());
+            lines.extend(git(ok("git version 2.53.0"), committed, dir));
+            lines.extend(gh(gh_signed.map(|_| (true, "gh version 2.80.0".to_owned())), gh_signed == Some(true)));
+            summary(&lines)
+        };
+        let blocked = Err("no provider is ready, so no member can start. Fix one provider above.".to_owned());
+        // no provider: the blocker, with or without a commit and gh
+        assert_eq!(run(claude(None, None, false), false, None), blocked);
+        assert_eq!(run(claude(ok("2.1.0"), Some((false, r#"{"loggedIn": false}"#.into())), false), true, Some(true)), blocked);
+        // a provider: no commit and no gh only count, as do ChatGPT, the key and agy
+        assert_eq!(run(claude(ok("2.1.0"), signed(), false), false, None), Ok("No startup blocker found. 5 warnings above.".into()));
+        assert_eq!(run(claude(ok("2.1.0"), signed(), false), true, Some(false)), Ok("No startup blocker found. 4 warnings above.".into()));
+        assert_eq!(summary(&[line(Mark::Ok, "git", ""), line(Mark::Warn, "gh: not found", "")]), Ok("No startup blocker found. 1 warning above.".into()));
+        assert_eq!(summary(&[line(Mark::Ok, "git", "")]), Ok("No startup blocker found.".into()));
     }
 
     #[test]
