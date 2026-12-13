@@ -2808,7 +2808,7 @@ fn a_task_whose_last_part_leaves_the_board_reports_to_the_person() {
     assert_eq!(
         reports(&mut a),
         "body\n@robin task 1 (windows) has all its parts finished:⏎- 2 done: ci⏎- 3 dropped: release⏎\
-         @alice: tell the user what is left with reply_to on this message, then done 1 or add its next part."
+         @alice: Use post with reply_to to tell the user what is left. Call done 1 or add a part. Put new findings in separate tasks."
     );
     // a task of no larger one reports nothing
     b.call("claim", json!({"id": 4}));
@@ -2818,7 +2818,7 @@ fn a_task_whose_last_part_leaves_the_board_reports_to_the_person() {
 }
 
 #[test]
-fn a_finished_task_s_report_names_the_parts_not_merged_yet() {
+fn a_finished_task_s_report_distinguishes_merge_states_from_the_upstream_gap() {
     let g = group();
     let root = g.paths.root.clone();
     let git = |args: &[&str]| {
@@ -2829,6 +2829,10 @@ fn a_finished_task_s_report_names_the_parts_not_merged_yet() {
     let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
     git(&["init", "-q", "-b", "main"]);
     git(&[&id[..], &["commit", "-q", "--allow-empty", "-m", "base"]].concat());
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+    git(&["config", "remote.origin.url", "."]);
+    git(&["branch", "--set-upstream-to=origin/main", "main"]);
     std::fs::write(root.join("ci"), "ci").unwrap();
     git(&["add", "ci"]);
     git(&[&id[..], &["commit", "-q", "-m", "ci"]].concat());
@@ -2838,6 +2842,7 @@ fn a_finished_task_s_report_names_the_parts_not_merged_yet() {
     a.call("task", json!({"title": "windows"}));
     a.call("task", json!({"title": "ci", "parent": 1}));
     a.call("task", json!({"title": "release", "parent": 1}));
+    a.call("task", json!({"title": "docs", "parent": 1}));
     a.call("claim", json!({"id": 2}));
     a.call("claim", json!({"id": 3}));
     a.call("done", json!({"id": 2, "note": "x"}));
@@ -2848,8 +2853,21 @@ fn a_finished_task_s_report_names_the_parts_not_merged_yet() {
     git(&[&id[..], &["commit", "-q", "-m", "release"]].concat());
     git(&["checkout", "-q", "main"]);
     a.call("done", json!({"id": 3, "note": "x"}));
+    // a different commit has a ready notice, but is not in main yet
+    git(&["checkout", "-q", "collab/alice"]);
+    git(&[&id[..], &["commit", "-q", "--allow-empty", "-m", "docs"]].concat());
+    let ready = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "main"]);
+    g.hub.set_ready("alice", &ready);
+    a.call("claim", json!({"id": 4}));
+    a.call("done", json!({"id": 4, "note": "x"}));
     let (t, _) = a.call("query", json!({"sql": "SELECT body FROM messages WHERE body LIKE '%parts finished%'"}));
-    assert!(t.contains("finished:⏎- 2 done: ci⏎- 3 done, not merged yet: release⏎"), "{t}");
+    assert_eq!(
+        t,
+        "body\ntask 1 (windows) has all its parts finished:⏎- 2 done, merged into the main checkout: ci⏎- 3 done, not merged yet: release⏎\
+         - 4 done, merge pending: docs⏎main is 1 commit ahead of origin/main.⏎\
+         @alice: Use post with reply_to to tell the user what is left. Call done 1 or add a part. Put new findings in separate tasks."
+    );
 }
 
 /// The review of a task with parts says, part by part, what their reviews

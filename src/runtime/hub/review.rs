@@ -27,6 +27,10 @@ impl Hub {
         self.lock().ready.iter().find(|(n, _)| n == name).map(|(_, c)| c.clone())
     }
 
+    pub(crate) fn commit_is_ready(&self, commit: &str) -> bool {
+        self.lock().ready.iter().any(|(_, c)| c == commit)
+    }
+
     /// Drops a merge's ready mark without dropping a later mark.
     pub fn clear_ready(&self, name: &str, commit: Option<&str>) {
         if let Some(commit) = commit {

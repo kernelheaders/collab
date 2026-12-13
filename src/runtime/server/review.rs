@@ -241,13 +241,12 @@ pub fn review(
                 s.add_accept(id, f)?;
             }
         }
-        let accept = if approve {
-            s.accept(id).map_err(|e| stoolap::Error::internal(format!("Could not read acceptance criteria for task {id}: {e}")))?
-        } else {
-            String::new()
-        };
+        // Do not approve work whose criteria cannot be read.
+        if approve {
+            s.accept(id).map_err(|e| stoolap::Error::internal(format!("Could not read acceptance criteria for task {id}: {e}")))?;
+        }
         s.review(id, approve, note)?;
-        Ok(Ok((owner, title, s.pr(id)?, s.no_commit(id)?, accept)))
+        Ok(Ok((owner, title, s.pr(id)?, s.no_commit(id)?)))
     })?;
     // what was done is what may be merged: read under check_result, which a
     // later done takes before it moves done_at. A commit added after done
@@ -256,7 +255,7 @@ pub fn review(
     drop(result);
     #[cfg(test)]
     AFTER_WRITE.with(|f| f.borrow().as_ref().map(|f| f()));
-    let (owner, title, pr, none, accept) = match task {
+    let (owner, title, pr, none) = match task {
         Ok(t) => t,
         Err(why) => {
             out.push_str(&why);
@@ -301,7 +300,11 @@ pub fn review(
     // reviewed: a change its reviewer was not woken for is not read now
     hub.forget_change(id);
     let verb = if approve { "approved" } else { "sent back" };
-    let mut text = format!("@{reviewer} {verb} task {id} by @{owner} ({title}): {note}");
+    let mut text = format!("@{reviewer} {verb} task {id} by @{owner} ({title})");
+    if let Some(c) = done.as_deref().filter(|_| approve) {
+        let _ = write!(text, " at {}", &c[..c.len().min(7)]);
+    }
+    let _ = write!(text, ": {note}");
     for f in findings {
         let _ = write!(text, "\n- {f}");
         if !approve && reviewer != SYSTEM && f.starts_with("$ ") {
@@ -313,12 +316,6 @@ pub fn review(
     }
     for n in nits {
         let _ = write!(text, "\n- nit: {n}");
-    }
-    if !accept.is_empty() {
-        text.push_str("\nAcceptance criteria:");
-        for line in accept.lines() {
-            let _ = write!(text, "\n- {line}");
-        }
     }
     if let Some(c) = &rebased {
         let _ = write!(text, "\ncollab rebased collab/{owner} on the main branch at {}, with no conflict and its own lines as approved.", &c[..c.len().min(7)]);
@@ -374,31 +371,40 @@ pub(super) fn parts_finished(hub: &Hub, root: &Path, part: i64) -> stoolap::Resu
     }
     let _ = write!(text, "task {task} ({title}) has all its parts finished:");
     for p in &parts {
-        let _ = write!(text, "\n- {} {}: {}", p.id, part_status(hub, root, p), p.title);
+        let _ = write!(text, "\n- {} {}: {}", p.id, part_status(hub, root, p, true), p.title);
     }
-    // the push is the person's: collab knows when one waits
+    // This compares local refs. It says nothing about permission to push.
     if let Some((up, n)) =
         git(root, &["rev-parse", "--abbrev-ref", "@{upstream}"]).zip(git(root, &["rev-list", "--count", "@{upstream}..HEAD"])).filter(|(_, n)| n != "0")
     {
         let base = git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-        let _ = write!(text, "\n{base} is {n} commit{} ahead of {up}: the push waits for your OK.", if n == "1" { "" } else { "s" });
+        let _ = write!(text, "\n{base} is {n} commit{} ahead of {up}.", if n == "1" { "" } else { "s" });
     }
     // the person's own task: they read this; a member's: it answers here
     let wake = Some(holder.as_str()).filter(|h| !h.is_empty() && person.as_deref() != Some(h));
     if let Some(h) = wake {
-        let _ = write!(text, "\n@{h}: tell the user what is left with reply_to on this message, then done {task} or add its next part.");
+        let _ =
+            write!(text, "\n@{h}: Use post with reply_to to tell the user what is left. Call done {task} or add a part. Put new findings in separate tasks.");
     }
     hub.notice_to("task", &text, wake, About { whom: wake.map(str::to_owned), ..About::of(SYSTEM, Some(task), Some("parts.done")) })?;
     Ok(())
 }
 
-/// A part's status in one term each: `done, no commit`; `done, not merged
-/// yet` when approved and its commit is not in main; `in review`.
-fn part_status<'a>(hub: &Hub, root: &Path, p: &'a Part) -> &'a str {
+/// A part's status. A completion notice also says which merges are known to
+/// be pending or already in main.
+fn part_status<'a>(hub: &Hub, root: &Path, p: &'a Part, completion: bool) -> &'a str {
     match p.status.as_str() {
         "done" if p.no_commit => "done, no commit",
-        // a git that fails or is stopped says nothing
-        "done" if hub.done_at(p.id).is_some_and(|c| in_head(root, &c, HINT_GIT_TIME, &|| hub.is_stopping()) == Some(false)) => "done, not merged yet",
+        "done" => {
+            let Some(c) = hub.done_at(p.id) else { return "done" };
+            let pending = completion && (hub.commit_is_ready(&c) || hub.checking(p.id));
+            match in_head(root, &c, HINT_GIT_TIME, &|| hub.is_stopping()) {
+                Some(true) if completion => "done, merged into the main checkout",
+                Some(false) if pending => "done, merge pending",
+                Some(false) => "done, not merged yet",
+                _ => "done",
+            }
+        }
         "review" => "in review",
         s => s,
     }
@@ -466,7 +472,7 @@ pub(super) fn parts_review(hub: &Hub, root: &Path, task: i64, out: &mut String) 
         };
         let rest = format!("\n  … the rest: query {more}");
         // a title past its share is cut, leaving room for one line and the rest
-        let head = format!("\n- task {} {}: ", p.id, part_status(hub, root, p));
+        let head = format!("\n- task {} {}: ", p.id, part_status(hub, root, p, false));
         let title = &p.title[..p.title.floor_char_boundary(HEAD_BYTES.saturating_sub(head.len()))];
         block.push_str(&head);
         block.push_str(title);

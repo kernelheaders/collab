@@ -1543,7 +1543,7 @@ fn task_accept_edits_only_the_authors_open_claimed_or_scheduled_task() {
 }
 
 #[test]
-fn task_approval_notices_record_the_current_criteria_only_when_present() {
+fn task_approval_notices_keep_the_verdict_and_commit_without_repeating_criteria() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::new(tmp.path().to_owned(), tmp.path().join("sock"));
     let (hub, _server) = start(&paths).unwrap();
@@ -1555,7 +1555,12 @@ fn task_approval_notices_record_the_current_criteria_only_when_present() {
             assert!(s.claim(id, "ann", &mut String::new()).unwrap().is_none());
             assert!(s.done_as(id, "ann", None, Some("bob"), true, None, &mut String::new()).unwrap().is_none());
         }
+        s.add_task(3, "parse", "eve", None, Some("tests pass")).unwrap();
+        assert!(s.claim(3, "ann", &mut String::new()).unwrap().is_none());
+        assert!(s.done(3, "ann", Some("ready"), Some("bob"), &mut String::new()).unwrap().is_none());
     });
+    let sha = "1234abc0000000000000000000000000000000000";
+    hub.set_done_at(3, sha).unwrap();
     let verdict = |id, approve, findings| {
         assert!(review(&hub, tmp.path(), &paths.data, "bob", id, approve, "verdict", findings, &[], &[], None, &mut String::new()).unwrap());
     };
@@ -1563,13 +1568,18 @@ fn task_approval_notices_record_the_current_criteria_only_when_present() {
     hub.write(|s| assert!(s.done_as(1, "ann", None, Some("bob"), true, None, &mut String::new()).unwrap().is_none()));
     verdict(1, true, &[]);
     verdict(2, true, &[]);
-    let notices: Vec<_> = posts.try_iter().filter(|p| p.about.step.as_deref() == Some("review.approve")).collect();
-    assert_eq!(notices.len(), 2);
+    verdict(3, true, &[]);
+    let notices: Vec<_> = posts.try_iter().collect();
+    assert_eq!(notices.len(), 4);
     assert_eq!(
         notices[0].body,
-        format!("@bob approved task 1 by @ann (parse): verdict\nAcceptance criteria:\n- author criterion\n- $ echo repro{NO_COMMIT_END}")
+        format!("@bob sent back task 1 by @ann (parse): verdict\n- $ echo repro (its repro: collab's check runs it on your next done){SENT_BACK_END}")
     );
-    assert_eq!(notices[1].body, format!("@bob approved task 2 by @ann (parse): verdict{NO_COMMIT_END}"));
+    assert_eq!(notices[1].body, format!("@bob approved task 1 by @ann (parse): verdict{NO_COMMIT_END}"));
+    assert_eq!(notices[2].body, format!("@bob approved task 2 by @ann (parse): verdict{NO_COMMIT_END}"));
+    assert_eq!(notices[3].body, format!("@bob approved task 3 by @ann (parse) at 1234abc: verdict{APPROVED_END}"));
+    assert_eq!(notices[3].about.sha.as_deref(), Some(sha));
+    assert_eq!(hub.read(|s| s.accept(1)).unwrap(), "author criterion\n$ echo repro");
 }
 
 #[test]
