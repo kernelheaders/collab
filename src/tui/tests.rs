@@ -283,7 +283,7 @@ fn force_exit_kills_children_and_recovers_commits() {
         let (claude_pids, mut claude) = child_with_grandchild("claude");
         let mut claude = claude.spawn().unwrap();
         let stdin = claude.stdin.take().unwrap();
-        app.agents[0].run_on(Box::new(harness::claude::Claude::new(claude, stdin, "alice")));
+        app.agents[0].run_on(Box::new(harness::claude::Claude::new(claude, stdin, "alice").unwrap()));
         let start = Instant::now();
         while ![&group_pids, &claude_pids].into_iter().all(|file| std::fs::read_to_string(file).is_ok_and(|s| s.split_whitespace().count() == 2)) {
             assert!(start.elapsed() < Duration::from_secs(5));
@@ -3428,7 +3428,7 @@ fn a_cut_mcp_call_is_told_once_written() {
     let file = out.path().join("stdin");
     let mut child = Command::new("sh").args(["-c", "cat > \"$1\"", "sh"]).arg(&file).stdin(Stdio::piped()).spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
-    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "alice")));
+    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "alice").unwrap()));
     app.agents[0].status = Status::Idle;
     app.flush_member(0);
     let told = crate::runtime::forward::unknown(FULL);
@@ -3468,7 +3468,7 @@ fn a_claude_member_s_move_lines_call_is_allowed_once_as_its_mode_says() {
     }
     let mut child = reader.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
-    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "mover")));
+    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "mover").unwrap()));
     let input = serde_json::json!({"source": "a.rs", "target": "b.rs"});
     // Claude Code 2.1.340's request, as a probe got it
     // the hook's mode comes in decision_reason (rules::MOVE_ASK)
@@ -3558,7 +3558,7 @@ fn a_claude_member_s_move_lines_call_is_allowed_once_as_its_mode_says() {
         Err(e) => panic!("writing to the exited process: {e}"),
     });
     assert!(closed, "the exited process's pipe still had a reader after 100 ms");
-    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(gone, stdin, "mover")));
+    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(gone, stdin, "mover").unwrap()));
     ask(&mut app, "q10", "toolu_tui_10", "auto");
     assert!(!allowed("toolu_tui_10", &input));
 }
@@ -4058,7 +4058,7 @@ fn a_rule_s_ask_shows_the_change_and_allows_only_that_call() {
     let said = dir.path().join("said.jsonl");
     let mut child = Command::new("sh").arg("-c").arg("cat > \"$0\"").arg(&said).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
-    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "alice")));
+    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "alice").unwrap()));
     let check = dir.path().join("check");
     std::fs::write(&check, "cargo test -q\n").unwrap();
     let rule = format!("collab's rule: {} is collab's, not yours to change: post what should change in it, or ask the person", check.display());

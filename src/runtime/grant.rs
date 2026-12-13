@@ -138,6 +138,11 @@ impl<A, G> Grants<A, G> {
         Some(given)
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_allowed(&self, name: &str, call: &str) -> bool {
+        self.allowed.iter().any(|(n, id, _)| n == name && id == call)
+    }
+
     pub(crate) fn is_running(&self, name: &str, call: &str) -> bool {
         self.running.iter().any(|(n, id, _)| n == name && id == call)
     }

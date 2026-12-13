@@ -472,6 +472,12 @@ pub(crate) fn withdraw(name: &str, call: &str) {
     calls().withdraw(name, call);
 }
 
+/// Whether member `name`'s call `call` is allowed and not begun.
+#[cfg(test)]
+pub(crate) fn allowed(name: &str, call: &str) -> bool {
+    calls().is_allowed(name, call)
+}
+
 /// Member `name`'s allowed calls end (`Grants::revoke`); one running
 /// stops if it waits on the lock.
 pub(crate) fn revoke(name: &str) {

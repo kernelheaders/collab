@@ -1167,7 +1167,7 @@ fn send_speed() {
     let mut a = Agent::new("ann", PathBuf::from("/w"), None, None);
     let mut child = cat();
     let stdin = child.stdin.take().unwrap();
-    a.proc = Some(Box::new(claude::Claude::new(child, stdin, "ann")));
+    a.proc = Some(Box::new(claude::Claude::new(child, stdin, "ann").unwrap()));
     let at = Instant::now();
     for _ in 0..rounds {
         a.send_user(text, None).unwrap();

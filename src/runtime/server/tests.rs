@@ -333,6 +333,81 @@ fn a_claude_member_s_mcp_call_is_cancelled_alone_while_another_runs() {
     assert_eq!(calls(), 2);
 }
 
+/// A member's program that reads no more while a person's MCP tool's
+/// answer is written holds no shutdown.
+#[test]
+fn a_client_that_reads_no_answer_does_not_hold_shutdown() {
+    use crate::mcp::fake::{echo, http_answer, recorded, serve};
+    const FULL: &str = "mcp__collab__fixture__fixture_echo";
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned(), dir.path().join("s.sock"));
+    let mcp = dir.path().join("mcp");
+    let reply = recorded("call_json");
+    let release = Arc::new(AtomicBool::new(false));
+    let held = release.clone();
+    // the answer waits until carl's socket is full
+    let (url, log) = serve(move |req| {
+        if req.json()["method"] != "tools/call" {
+            return reply(req);
+        }
+        while !held.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let mut response = crate::mcp::fake::fixture()["exchanges"]["call_json"]["response"].clone();
+        response["body"]["id"] = req.json()["id"].clone();
+        response["body"]["result"]["content"][0]["text"] = "x".repeat(60 << 10).into();
+        Some(http_answer(&response))
+    });
+    crate::mcp_config::save(&mcp, "fixture", &url, Some("fake-forward-token-1538"), &[echo()]).unwrap();
+    let (hub, mut server) = start(&paths).unwrap();
+    hub.set_mcp(mcp.clone());
+    let mut w = ipc::connect(&paths.sock).unwrap();
+    ipc::read_timeout(&w, Some(Duration::from_secs(10))).unwrap();
+    let mut r = BufReader::new(ipc::clone(&w).unwrap());
+    writeln!(w, "collab-hello carl managed").unwrap();
+    writeln!(w, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}"#).unwrap();
+    let mut line = String::new();
+    r.read_line(&mut line).unwrap();
+    let call = |w: &mut Stream, id: u64, call: &str| {
+        let args = serde_json::json!({"text": "big"});
+        crate::runtime::forward::asked("carl", Some(&mcp), &format!("rq_{call}"), call, FULL, &args).unwrap();
+        crate::runtime::forward::answered("carl", &format!("rq_{call}"), Some(&args)).unwrap();
+        let msg = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "fixture__fixture_echo", "arguments": args, "_meta": {"claudecode/toolUseId": call}}});
+        writeln!(w, "{msg}").unwrap();
+    };
+    call(&mut w, 2, "toolu_big");
+    while log.lock().unwrap().iter().all(|q| q.json()["method"] != "tools/call") {
+        thread::sleep(Duration::from_millis(5));
+    }
+    // answers carl does not read fill its socket
+    let mut flood = ipc::clone(&w).unwrap();
+    thread::spawn(move || {
+        for id in 10..2000 {
+            if writeln!(flood, r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#).is_err() {
+                break;
+            }
+        }
+    });
+    thread::sleep(Duration::from_millis(300));
+    release.store(true, Ordering::SeqCst);
+    let session = crate::store::mcp_calls("carl");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !matches!(hub.write(|s| s.call_of(&session, "toolu_big")).unwrap(), Some(crate::store::Call::Done { .. })) {
+        assert!(std::time::Instant::now() < deadline, "the call did not finish");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(log.lock().unwrap().iter().filter(|q| q.json()["method"] == "tools/call").count(), 1);
+    // its answer now waits on the socket, which carl does not read
+    thread::sleep(Duration::from_millis(100));
+    server.stop().unwrap();
+    let (result, closed) = mpsc::channel();
+    let closing = thread::spawn(move || result.send(server.close()).unwrap());
+    closed.recv_timeout(Duration::from_secs(5)).expect("a client that reads nothing held the shutdown").unwrap();
+    closing.join().unwrap();
+    drop((r, w));
+}
+
 #[cfg(unix)]
 #[test]
 fn close_reports_a_missing_listener_path_without_hanging() {

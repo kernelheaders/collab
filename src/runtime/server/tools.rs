@@ -172,6 +172,10 @@ impl Conn {
                 Some(_work) => route.run(&conn.hub, &conn.session, &conn.data, conn.mcp.as_deref(), &conn.name, &full, input, &own),
                 None => ("Collab is closing.".into(), true, false),
             };
+            // a client that reads no more holds no shutdown: the answer is
+            // written outside admitted work, and only a written one is
+            // marked delivered, within work admitted again
+            drop(work);
             {
                 let mut running = conn.forwarding();
                 // gone: cancelled, so the member's program wants no answer
@@ -183,7 +187,10 @@ impl Conn {
             }
             let mut out = Vec::new();
             mcp::tool_text(&mut out, &key, &text, is_error);
-            if conn.write(&out) && uncertain {
+            if conn.write(&out)
+                && uncertain
+                && let Some(_work) = conn.hub.admit()
+            {
                 route.delivered(&conn.session);
             }
         });

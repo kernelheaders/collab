@@ -360,7 +360,7 @@ mod tests {
         let mut member = Command::new("sleep").arg("60").stdin(Stdio::piped()).spawn().unwrap();
         let member_pid = member.id();
         let stdin = member.stdin.take().unwrap();
-        app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(member, stdin, "alice")));
+        app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(member, stdin, "alice").unwrap()));
         let until = Instant::now() + Duration::from_secs(5);
         let child = loop {
             if let Ok(pid) = std::fs::read_to_string(&pids)

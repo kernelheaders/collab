@@ -261,7 +261,7 @@ pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Res
     let (cmd, prompt, blocked) = member(l)?;
     let (child, stdin, stdout) = super::spawn(cmd, l, "claude")?;
     let _ = tx.send((ix, AgentEvent::ProjectSettings(blocked)));
-    let mut proc = Claude::new(child, stdin, l.name);
+    let mut proc = Claude::new(child, stdin, l.name)?;
     let mut status = Command::new(crate::platform::paths::claude());
     if blocked.is_some() {
         // Do not report an auth source from project settings the member is
@@ -488,27 +488,72 @@ struct McpNotice {
 pub struct Claude {
     child: Child,
     /// Closed first as it is killed.
-    stdin: Option<ChildStdin>,
+    stdin: Option<Writer>,
     /// The member's name: its Move Lines answers are kept as its own.
     name: String,
     /// Set as the process is stopped, killed or dropped: its login check
     /// ends, and an answer of it still queued changes nothing.
     ended: Arc<AtomicBool>,
+    /// Set as it is killed or dropped: a /stop's late kill leaves its pid.
+    gone: Arc<AtomicBool>,
+    /// How long a /stop waits for its interrupt to be written.
+    grace: Duration,
     /// Local approval notices, never provider permissions.
     mcp: Option<McpNotice>,
 }
 
+/// How long a process that reads no more input keeps a /stop waiting:
+/// then it is killed, as a /kill does.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// What follows a line's write, told whether it was written.
+type After = Box<dyn FnOnce(bool) + Send>;
+
+/// Claude Code's stdin, written on a thread of its own and in order: a
+/// process that reads no more input holds no screen.
+struct Writer {
+    lines: Sender<(Vec<u8>, Option<After>)>,
+    /// A write failed: the process reads no more, and no later line goes.
+    broken: Arc<AtomicBool>,
+}
+
+impl Writer {
+    fn new(mut stdin: ChildStdin) -> io::Result<Writer> {
+        let (lines, queued) = std::sync::mpsc::channel::<(Vec<u8>, Option<After>)>();
+        let broken = Arc::new(AtomicBool::new(false));
+        let failed = broken.clone();
+        thread::Builder::new().name("claude stdin".into()).spawn(move || {
+            for (line, after) in queued {
+                let wrote = !failed.load(Ordering::Relaxed) && stdin.write_all(&line).and_then(|()| stdin.flush()).is_ok();
+                failed.fetch_or(!wrote, Ordering::Relaxed);
+                if let Some(after) = after {
+                    after(wrote);
+                }
+            }
+        })?;
+        Ok(Writer { lines, broken })
+    }
+}
+
 impl Claude {
-    pub fn new(child: Child, stdin: ChildStdin, name: &str) -> Claude {
-        Claude { child, stdin: Some(stdin), name: name.to_owned(), ended: Arc::default(), mcp: None }
+    pub fn new(child: Child, stdin: ChildStdin, name: &str) -> io::Result<Claude> {
+        Ok(Claude { child, stdin: Some(Writer::new(stdin)?), name: name.to_owned(), ended: Arc::default(), gone: Arc::default(), grace: STOP_GRACE, mcp: None })
     }
 
     fn write(&mut self, msg: &Value) -> io::Result<()> {
-        let Some(stdin) = &mut self.stdin else { return Err(io::Error::other("not running")) };
+        self.queue(msg, None)
+    }
+
+    /// Queues `msg`; `after` runs once its write ends. Err when the process
+    /// is killed or a write before failed.
+    fn queue(&mut self, msg: &Value, after: Option<After>) -> io::Result<()> {
+        let Some(stdin) = &self.stdin else { return Err(io::Error::other("not running")) };
+        if stdin.broken.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Claude Code reads no more input"));
+        }
         let mut line = serde_json::to_vec(msg)?;
         line.push(b'\n');
-        stdin.write_all(&line)?;
-        stdin.flush()
+        stdin.lines.send((line, after)).map_err(|_| io::Error::other("not running"))
     }
 }
 
@@ -516,6 +561,7 @@ impl Claude {
 impl Drop for Claude {
     fn drop(&mut self) {
         self.ended.store(true, Ordering::Relaxed);
+        self.gone.store(true, Ordering::Relaxed);
     }
 }
 
@@ -811,11 +857,26 @@ impl Harness for Claude {
         self.write(&user(COMPACT))
     }
 
-    /// /stop ends its login check too: its route stays Unknown.
+    /// /stop ends its login check too: its route stays Unknown. A process
+    /// that has not read its interrupt after `grace` is killed.
     fn interrupt(&mut self) -> io::Result<()> {
         self.ended.store(true, Ordering::Relaxed);
         crate::runtime::grant::revoke(&self.name);
-        self.write(&interrupt())
+        let (written, read) = std::sync::mpsc::channel();
+        self.queue(
+            &interrupt(),
+            Some(Box::new(move |_| {
+                let _ = written.send(());
+            })),
+        )?;
+        let (pid, gone, grace) = (self.child.id(), self.gone.clone(), self.grace);
+        thread::Builder::new().name("claude stop".into()).spawn(move || {
+            // a failed write ends its process: no kill is needed
+            if read.recv_timeout(grace) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) && !gone.load(Ordering::Relaxed) {
+                crate::platform::proc::kill_tree_of(pid);
+            }
+        })?;
+        Ok(())
     }
 
     fn set_model(&mut self, model: Option<&str>) -> io::Result<()> {
@@ -846,18 +907,31 @@ impl Harness for Claude {
         };
         // an Always is kept before the allow goes, as Claude Code calls at once
         let note = forwarded.as_ref().zip(self.mcp.as_ref()).and_then(|((_, pin), mcp)| pin.answer_notice(&mcp.dir, always));
-        let wrote = self.write(&wire);
-        if wrote.is_err() {
+        let notice = note.zip(self.mcp.as_ref()).map(|(note, mcp)| (mcp.tx.clone(), mcp.ix, note));
+        let (name, forwarded) = (self.name.clone(), forwarded.map(|(call, _)| call));
+        // an answer that did not reach Claude Code allows nothing
+        let withdraw = move |name: &str, moved: Option<String>, forwarded: Option<String>| {
             if let Some(call) = moved {
-                crate::runtime::move_lines::withdraw(&self.name, &call);
+                crate::runtime::move_lines::withdraw(name, &call);
             }
-            if let Some((call, _)) = forwarded {
-                crate::runtime::forward::withdraw(&self.name, &call);
+            if let Some(call) = forwarded {
+                crate::runtime::forward::withdraw(name, &call);
             }
-        } else if let (Some(note), Some(mcp)) = (note, &self.mcp) {
-            let _ = mcp.tx.send((mcp.ix, AgentEvent::McpNotice(note)));
+        };
+        let (kept_moved, kept_forwarded) = (moved.clone(), forwarded.clone());
+        let after: After = Box::new(move |wrote| match wrote {
+            false => withdraw(&name, moved, forwarded),
+            true => {
+                if let Some((tx, ix, note)) = notice {
+                    let _ = tx.send((ix, AgentEvent::McpNotice(note)));
+                }
+            }
+        });
+        let queued = self.queue(&wire, Some(after));
+        if queued.is_err() {
+            withdraw(&self.name, kept_moved, kept_forwarded);
         }
-        wrote
+        queued
     }
 
     fn stop_job(&mut self, id: &str) -> io::Result<()> {
@@ -871,6 +945,7 @@ impl Harness for Claude {
 
     fn kill(&mut self) {
         self.ended.store(true, Ordering::Relaxed);
+        self.gone.store(true, Ordering::Relaxed);
         crate::runtime::grant::revoke(&self.name);
         self.stdin = None;
         crate::platform::proc::kill_tree(&mut self.child);
@@ -1199,12 +1274,83 @@ mod tests {
         let mut child = Command::new("true").stdin(std::process::Stdio::piped()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         child.wait().unwrap();
-        let mut claude = Claude::new(child, stdin, member);
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut claude = Claude::new(child, stdin, member).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         claude.mcp = Some(McpNotice { dir: dir.clone(), ix: 0, tx });
-        assert!(claude.answer("r1", Answer::Allow { input: &args, suggestions: &Value::Null, always: true }).is_err());
+        let _ = claude.answer("r1", Answer::Allow { input: &args, suggestions: &Value::Null, always: true });
         let server = crate::mcp_config::read(&dir, "fixture").unwrap().unwrap();
         assert!(server.always_allows(&echo().name, &crate::mcp_config::fingerprint(&echo())));
+        // its write failed: no notice says it went
+        broken(&mut claude);
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// Waits until a write to `claude` has failed.
+    fn broken(claude: &mut Claude) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while claude.write(&user("x")).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "the write did not fail");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A process that reads no input: lines queue without a wait, a /stop
+    /// returns at once and kills it after the grace, and an answer that
+    /// never reached it allows nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_reads_nothing_holds_no_stop_and_its_answer_allows_nothing() {
+        let mut child = Command::new("sleep").arg("30").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut claude = Claude::new(child, stdin, "claude-unread").unwrap();
+        claude.grace = Duration::from_millis(200);
+        // more than a pipe holds: a direct write would wait here
+        let big = "x".repeat(256 << 10);
+        let started = std::time::Instant::now();
+        for _ in 0..4 {
+            claude.write(&user(&big)).unwrap();
+        }
+        crate::runtime::move_lines::asked("claude-unread", "rq_m", "toolu_m", Some("auto"));
+        let input = json!({"source": "a.rs"});
+        claude.answer("rq_m", Answer::Allow { input: &input, suggestions: &Value::Null, always: false }).unwrap();
+        assert!(crate::runtime::move_lines::allowed("claude-unread", "toolu_m"));
+        claude.interrupt().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1), "a write waited: {:?}", started.elapsed());
+        // the grace ends: killed, its queued answer fails and is withdrawn
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while claude.child.try_wait().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline, "the process outlived its /stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        broken(&mut claude);
+        assert!(!crate::runtime::move_lines::allowed("claude-unread", "toolu_m"));
+    }
+
+    /// A process that reads: its lines come in the order they were sent,
+    /// its /stop kills nothing, and one stopped before its first line
+    /// (killed) refuses the line at once.
+    #[cfg(unix)]
+    #[test]
+    fn lines_come_in_order_and_a_read_interrupt_kills_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("in");
+        let mut child = Command::new("sh").args(["-c", "cat > \"$1\"", "sh"]).arg(&out).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut claude = Claude::new(child, stdin, "claude-order").unwrap();
+        claude.grace = Duration::from_millis(100);
+        for text in ["one", "two", "three"] {
+            claude.write(&user(text)).unwrap();
+        }
+        claude.interrupt().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(claude.child.try_wait().unwrap().is_none(), "a process that read its /stop was killed");
+        claude.kill();
+        let lines: Vec<Value> = std::fs::read_to_string(&out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let texts: Vec<&str> = lines.iter().filter_map(|l| l["message"]["content"].as_str()).collect();
+        assert_eq!(texts, ["one", "two", "three"]);
+        assert_eq!(lines.last().unwrap()["request"]["subtype"], "interrupt");
+        assert!(claude.interrupt().is_err());
+        assert!(claude.write(&user("four")).is_err());
     }
 
     /// A fake `claude`: `auth status` answers `json` after `wait` seconds.

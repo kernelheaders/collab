@@ -347,19 +347,26 @@ pub fn raise_file_limit() {
 /// they are found by parent before it goes; else a cargo test or a sleep it
 /// started lives on.
 pub fn kill_tree(child: &mut Child) {
+    kill_tree_of(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `kill_tree` of a process whose `Child` another thread holds, to wait
+/// for it: the processes under `pid`, then `pid`.
+pub fn kill_tree_of(pid: u32) {
     #[cfg(unix)]
     {
-        let under = descendants(child.id());
+        let under = descendants(pid);
         for pid in under.into_iter().rev() {
             signal_pid(pid);
         }
+        signal_pid(pid as i32);
     }
     #[cfg(windows)]
     {
-        let _ = taskkill(&[child.id()]);
+        let _ = taskkill(&[pid]);
     }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 #[cfg(unix)]
