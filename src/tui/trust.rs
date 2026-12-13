@@ -34,19 +34,29 @@ use crate::trust::{File, Key, Records, Snapshot, worktrees};
 
 const TICK: Duration = Duration::from_millis(50);
 const TITLE: &str = "Trust this repository?";
-const WHY: &str = "This repository can run programs when members start.";
+// Each fits one row of the 48-cell column: with a line for each platform the
+// default view is five rows.
+const WHY: &str = "Its files can run programs when members start.";
+const WHEN: &str = "Trust it only if you know who wrote these files.";
+const SKIPS: &str = "Without trust, members start without project settings.";
+const NO_START: &str = "Antigravity members do not start.";
 const LIMIT: &str = "The list is for review. It does not show the scripts these commands call.";
 const DECLINE: &str = "Without trust, Claude Code skips project settings, CLAUDE.md, skills, commands and subagents. Antigravity members with untrusted launch files do not start.";
 const TRUST: &str = "Trust repository";
 const SKIP: &str = "Start without project settings";
+const CLAUDE: &str = "Claude Code";
+const ANTIGRAVITY: &str = "Antigravity";
 const T: KeyEvent = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE);
 const S: KeyEvent = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+const D: KeyEvent = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
 const ESC: KeyEvent = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Action {
     Trust,
     Skip,
+    /// Opens or closes the full list; it chooses nothing.
+    Details,
     Exit,
 }
 
@@ -79,6 +89,7 @@ impl Keys {
         match key.code {
             KeyCode::Char('t' | 'T') => Some(Action::Trust),
             KeyCode::Char('s' | 'S') => Some(Action::Skip),
+            KeyCode::Char('d' | 'D') => Some(Action::Details),
             KeyCode::Char('/') => {
                 self.command = Some(0);
                 None
@@ -88,12 +99,56 @@ impl Keys {
     }
 }
 
+/// What a launch file entry does, as the summary counts it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum What {
+    Hook,
+    Mcp,
+    Setting,
+    /// A file with no entry the preview knows.
+    File,
+}
+
+impl What {
+    const ALL: [What; 4] = [What::Hook, What::Mcp, What::Setting, What::File];
+
+    fn count(self, n: usize) -> String {
+        let (one, many) = match self {
+            What::Hook => ("hook", "hooks"),
+            What::Mcp => ("MCP server", "MCP servers"),
+            What::Setting => ("setting", "settings"),
+            What::File => ("file", "files"),
+        };
+        format!("{n} {}", if n == 1 { one } else { many })
+    }
+}
+
+/// One entry, once: the same entry in the repository and in member
+/// worktrees is one row with each place.
+#[derive(Debug)]
+struct Row {
+    provider: &'static str,
+    what: What,
+    detail: String,
+    places: Vec<String>,
+}
+
+impl Row {
+    fn place(&self) -> String {
+        format!("{} · {}:", self.provider, self.places.join(", "))
+    }
+}
+
+const OUTSIDE: &str = "Outside this repository";
+
 #[derive(Default)]
 struct Review {
     keys: BTreeSet<Key>,
     outside: BTreeSet<String>,
-    rows: Vec<String>,
+    rows: Vec<Row>,
     issue: Option<String>,
+    /// The full list is open.
+    open: bool,
 }
 
 impl Review {
@@ -108,7 +163,7 @@ impl Review {
         };
         let mut sources = Vec::new();
         for dir in std::iter::once(&paths.root).chain(trees.keys()) {
-            for (provider, scan) in [("Claude Code", claude::trust_sources(&paths.root, dir, None)), ("Antigravity", antigravity::trust_sources(dir, &[]))] {
+            for (provider, scan) in [(CLAUDE, claude::trust_sources(&paths.root, dir, None)), (ANTIGRAVITY, antigravity::trust_sources(dir, &[]))] {
                 match scan {
                     Ok(items) => sources.extend(items.into_iter().map(|item| (provider, item))),
                     Err(e) if review.issue.is_none() => {
@@ -134,13 +189,13 @@ impl Review {
         (review.issue.is_some() || !review.keys.is_empty()).then_some(review)
     }
 
-    fn add(&mut self, paths: &Paths, trees: &BTreeMap<PathBuf, String>, provider: &str, source: Snapshot) {
+    fn add(&mut self, paths: &Paths, trees: &BTreeMap<PathBuf, String>, provider: &'static str, source: Snapshot) {
         self.keys.insert(source.key);
         let place = if source.external {
             for file in &source.files {
-                self.outside.insert(format!("Outside this repository: {}", plain(&file.path.to_string_lossy(), usize::MAX)));
+                self.outside.insert(format!("{OUTSIDE}: {}", plain(&file.path.to_string_lossy(), usize::MAX)));
             }
-            "Outside this repository".to_owned()
+            OUTSIDE.to_owned()
         } else if let Some((_, member)) = trees.iter().find(|(dir, _)| source.location.starts_with(dir)) {
             format!("@{member}'s worktree")
         } else if source.location.starts_with(&paths.root) {
@@ -148,17 +203,19 @@ impl Review {
         } else {
             format!("Worktree: {}", plain(&source.location.to_string_lossy(), 120))
         };
-        let first = self.rows.len();
-        for file in &source.files {
-            for detail in entries(file) {
-                self.rows.push(format!("{provider} · {place}: {detail}"));
-            }
-        }
-        if self.rows.len() == first {
+        let mut found: Vec<_> = source.files.iter().flat_map(entries).collect();
+        if found.is_empty() {
             let path = source.location.strip_prefix(&paths.root).ok().filter(|p| !p.as_os_str().is_empty());
             let file = source.files.first().map(|f| f.name.as_path());
             let name = path.or(file).unwrap_or(Path::new("launch files"));
-            self.rows.push(format!("{provider} · {place}: {}", plain(&name.to_string_lossy(), 120)));
+            found.push((What::File, plain(&name.to_string_lossy(), 120)));
+        }
+        for (what, detail) in found {
+            match self.rows.iter_mut().find(|row| row.provider == provider && row.what == what && row.detail == detail) {
+                Some(row) if !row.places.contains(&place) => row.places.push(place.clone()),
+                Some(_) => {}
+                None => self.rows.push(Row { provider, what, detail, places: vec![place.clone()] }),
+            }
         }
     }
 
@@ -166,12 +223,35 @@ impl Review {
         self.issue.is_none()
     }
 
-    fn details(&self, limit: usize) -> impl Iterator<Item = String> + '_ {
-        self.outside
-            .iter()
-            .cloned()
-            .chain(self.rows.iter().take(limit).cloned())
-            .chain((self.rows.len() > limit).then(|| format!("+{} more", self.rows.len() - limit)))
+    /// A line for each platform: how many entries of each kind, no
+    /// command, path or member name.
+    fn summary(&self) -> Vec<String> {
+        [CLAUDE, ANTIGRAVITY]
+            .into_iter()
+            .filter_map(|provider| {
+                let rows = || self.rows.iter().filter(move |row| row.provider == provider);
+                let mut parts: Vec<_> = What::ALL
+                    .into_iter()
+                    .filter_map(|what| Some(rows().filter(|row| row.what == what).count()).filter(|&n| n > 0).map(|n| what.count(n)))
+                    .collect();
+                let outside = rows().filter(|row| row.places.iter().any(|place| place == OUTSIDE)).count();
+                if outside > 0 {
+                    parts.push(format!("{outside} outside this repository"));
+                }
+                (!parts.is_empty()).then(|| format!("{provider}: {}", parts.join(", ")))
+            })
+            .collect()
+    }
+
+    /// What the person loses without trust, for the platforms on the list.
+    fn decline(&self) -> Option<String> {
+        let has = |provider| self.rows.iter().any(|row| row.provider == provider);
+        match (has(CLAUDE), has(ANTIGRAVITY)) {
+            (true, true) => Some(format!("{SKIPS} {NO_START}")),
+            (true, false) => Some(SKIPS.to_owned()),
+            (false, true) => Some(format!("Without trust, {NO_START}")),
+            (false, false) => None,
+        }
     }
 
     /// On a save error keep the choice open, but never offer to overwrite
@@ -180,6 +260,10 @@ impl Review {
         match action {
             Action::Exit => Some(false),
             Action::Skip => Some(true),
+            Action::Details => {
+                self.open = !self.open;
+                None
+            }
             Action::Trust if self.can_trust() => match Records::approve(paths, self.keys.iter().copied()) {
                 Ok(()) => Some(true),
                 Err(e) => {
@@ -212,22 +296,18 @@ fn plain(text: &str, limit: usize) -> String {
     out
 }
 
-fn entries(file: &File) -> Vec<String> {
+/// The entries of a launch file, whole: the details view wraps them.
+fn entries(file: &File) -> Vec<(What, String)> {
     let Ok(value) = serde_json::from_slice::<Value>(&file.bytes) else { return Vec::new() };
     let mut rows = Vec::new();
     if let Some(servers) = value["mcpServers"].as_object() {
         for (name, spec) in servers {
-            let mut command = plain(spec["command"].as_str().unwrap_or("no local command"), 100);
-            if let Some(args) = spec["args"].as_array() {
-                for arg in args.iter().filter_map(Value::as_str).take(10) {
-                    if command.len() >= 120 {
-                        break;
-                    }
-                    command.push(' ');
-                    command.push_str(&plain(arg, 60));
-                }
+            let mut command = plain(spec["command"].as_str().unwrap_or("no local command"), usize::MAX);
+            for arg in spec["args"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                command.push(' ');
+                command.push_str(&plain(arg, usize::MAX));
             }
-            rows.push(format!("MCP {}: {}", plain(name, 48), plain(&command, 120)));
+            rows.push((What::Mcp, format!("MCP {}: {command}", plain(name, usize::MAX))));
         }
     }
     let mut hooks = |value: &Value| {
@@ -236,7 +316,7 @@ fn entries(file: &File) -> Vec<String> {
                 for spec in specs.as_array().into_iter().flatten() {
                     for entry in std::iter::once(spec).chain(spec["hooks"].as_array().into_iter().flatten()) {
                         if let Some(command) = entry["command"].as_str() {
-                            rows.push(format!("{} hook: {}", plain(event, 40), plain(command, 120)));
+                            rows.push((What::Hook, format!("{} hook: {}", plain(event, usize::MAX), plain(command, usize::MAX))));
                         }
                     }
                 }
@@ -249,14 +329,11 @@ fn entries(file: &File) -> Vec<String> {
             hooks(group);
         }
     }
-    if value.get("apiKeyHelper").is_some() {
-        rows.push("Sets an API key helper.".to_owned());
-    }
-    if value.get("env").is_some() {
-        rows.push("Sets environment variables.".to_owned());
-    }
-    if value.get("enabledPlugins").is_some() {
-        rows.push("Enables or disables plugins.".to_owned());
+    for (key, text) in [("apiKeyHelper", "Sets an API key helper."), ("env", "Sets environment variables."), ("enabledPlugins", "Enables or disables plugins.")]
+    {
+        if value.get(key).is_some() {
+            rows.push((What::Setting, text.to_owned()));
+        }
     }
     rows
 }
@@ -280,17 +357,28 @@ fn terminal_lines(review: &Review, area: Rect, page: &mut usize) -> (Vec<Line<'s
     let wide = brand_column(area, BRAND_WIDTH).width.max(1);
     let width = wide.min(BRAND_TEXT_WIDTH);
     let height = usize::from(area.height);
-    let mut intro = vec![Line::styled(title(review), bold).centered(), WHY.into()];
+    let mut intro = vec![Line::styled(title(review), bold).centered(), if review.open { LIMIT } else { WHY }.into()];
     if let Some(issue) = &review.issue {
         intro.push(plain(issue, 250).into());
     }
-    let mut footer = vec![LIMIT.into(), DECLINE.into()];
+    let mut footer = Vec::new();
+    if review.open {
+        footer.push(DECLINE.into());
+    } else {
+        intro.extend(review.summary().into_iter().map(Line::from));
+        if review.can_trust() {
+            intro.push(WHEN.into());
+        }
+        footer.extend(review.decline().map(Line::from));
+    }
     if review.can_trust() {
         footer.push(Line::styled(format!("(T) {TRUST}"), bold).centered());
     }
     let skip = Line::styled(format!("(S) {SKIP}"), bold).centered();
     let exit = Line::from("Esc or /stop  Exit").centered();
-    footer.extend([skip.clone(), exit.clone()]);
+    footer.push(skip.clone());
+    footer.push(Line::from(if review.open { "(D) Hide details" } else { "(D) Details" }).centered());
+    footer.push(exit.clone());
     let fixed: usize = intro
         .iter()
         .chain(&footer)
@@ -299,18 +387,27 @@ fn terminal_lines(review: &Review, area: Rect, page: &mut usize) -> (Vec<Line<'s
             Paragraph::new(line.clone()).wrap(Wrap { trim: true }).line_count(columns)
         })
         .sum();
-    // The smallest Brand has the wordmark (4 rows) and version. Reserve a
-    // row for the page controls as well, before any launcher text.
-    let room = height.saturating_sub(fixed + 6);
+    // The smallest Brand has the wordmark (4 rows) and version. The list
+    // reserves a row for the page controls as well, before any launcher text.
+    let room = height.saturating_sub(fixed + 5 + usize::from(review.open));
     if room == 0 {
         return (vec![exit, skip, Line::from("Enlarge the window to review launch files.").centered()], false);
     }
-    let details: Vec<_> = review.outside.iter().chain(&review.rows).flat_map(|s| super::render::wrap(s, usize::from(width))).collect();
+    if !review.open {
+        intro.extend(footer);
+        return (intro, true);
+    }
+    let wrap = |text: &str, style: Style| super::render::wrap(text, usize::from(width)).into_iter().map(move |line| Line::styled(line, style));
+    let mut details: Vec<_> = review.outside.iter().flat_map(|s| wrap(s, Style::default())).collect();
+    for row in &review.rows {
+        details.extend(wrap(&row.place(), bold));
+        details.extend(wrap(&row.detail, Style::default()));
+    }
     let pages = details.len().div_ceil(room).max(1);
     *page = (*page).min(pages - 1);
     let first = *page * room;
     let end = (first + room).min(details.len());
-    intro.extend(details[first..end].iter().cloned().map(Line::from));
+    intro.extend(details[first..end].iter().cloned());
     if pages > 1 {
         let more = details.len() - end;
         let suffix = if more == 0 { String::new() } else { format!(" · +{more} more") };
@@ -377,13 +474,34 @@ fn terminal(paths: &Paths, mut review: Review) -> io::Result<bool> {
 
 fn view(review: &Review, logo: Option<&String>) -> ui::View<Msg> {
     let brand = tsp::brand(ui::col().key("brand").role("collab.setup.brand"), logo);
-    let mut body =
-        ui::col().key("body").role("collab.brand.body").child(ui::text(title(review)).key("title").role("collab.setup.title")).child(ui::text(WHY).key("why"));
+    let mut body = ui::col()
+        .key("body")
+        .role("collab.brand.body")
+        .child(ui::text(title(review)).key("title").role("collab.setup.title"))
+        .child(if review.open { ui::text(LIMIT).key("limit") } else { ui::text(WHY).key("why") });
     if let Some(issue) = &review.issue {
         body = body.child(ui::text(plain(issue, 250)).key("error"));
     }
-    for (i, row) in review.details(4).enumerate() {
-        body = body.child(ui::text(row).key(format!("source-{i}")));
+    if review.open {
+        for (i, path) in review.outside.iter().enumerate() {
+            body = body.child(ui::text(path.as_str()).key(format!("outside-{i}")));
+        }
+        for (i, row) in review.rows.iter().enumerate() {
+            body = body
+                .child(ui::text(row.place()).key(format!("place-{i}")).role("collab.trust.place"))
+                .child(ui::text(row.detail.as_str()).key(format!("source-{i}")));
+        }
+        body = body.child(ui::text(DECLINE).key("decline"));
+    } else {
+        for (i, line) in review.summary().into_iter().enumerate() {
+            body = body.child(ui::text(line).key(format!("summary-{i}")));
+        }
+        if review.can_trust() {
+            body = body.child(ui::text(WHEN).key("when"));
+        }
+        if let Some(decline) = review.decline() {
+            body = body.child(ui::text(decline).key("decline"));
+        }
     }
     let mut actions = ui::row().key("actions").role("collab.setup.actions");
     if review.can_trust() {
@@ -391,8 +509,9 @@ fn view(review: &Review, logo: Option<&String>) -> ui::View<Msg> {
     }
     actions = actions
         .child(tsp::keyed(SKIP, S).key("skip").on_click(Msg::Trust(Action::Skip)))
+        .child(tsp::keyed(if review.open { "Hide details" } else { "Details" }, D).key("details").on_click(Msg::Trust(Action::Details)))
         .child(tsp::keyed("Exit", ESC).key("exit").on_click(Msg::Trust(Action::Exit)));
-    let body = body.child(ui::text(LIMIT).key("limit")).child(ui::text(DECLINE).key("decline")).child(actions);
+    let body = body.child(actions);
     ui::View::new().main(ui::col().child(ui::col().key("repository-trust").role("collab.setup").child(brand).child(body)))
 }
 

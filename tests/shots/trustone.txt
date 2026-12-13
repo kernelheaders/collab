@@ -1,0 +1,3 @@
+# The trust question for one launch file (run with PREPARE=1 MEMBERS=bob)
+settle 2
+shot trustone

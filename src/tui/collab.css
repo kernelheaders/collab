@@ -178,6 +178,8 @@ box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%)
 [data-role='collab.setup'] > [data-role='collab.brand.body'] > * { flex-shrink: 0; }
 [data-role='collab.setup.title'] { max-width: 100%; align-self: center; font-weight: 600; }
 [data-role='collab.setup.actions'] { margin-top: 10px; gap: 8px; }
+/* the trust list: where an entry is, apart from its command below it */
+[data-role='collab.trust.place'] { margin-top: 6px; font-weight: 600; }
 [data-role='collab.setup.note'] { margin-top: 6px; font-size: 13px; opacity: 0.6; }
 [data-role='collab.setup'] :is([data-role='collab.word'], [data-role='collab.version'], [data-role='collab.logo'], [data-role='collab.logo'] *) { animation: none; }
 [data-role='collab.close'] { margin-block: auto; padding: 18vh 0 24px; align-items: center; gap: 6px; text-align: center; }

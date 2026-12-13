@@ -45,11 +45,11 @@ fn trust_keeps_only_the_digests_that_were_on_screen() {
     let (_tmp, paths) = paths();
     put(&paths.root, ".mcp.json", r#"{"mcpServers":{"first":{"command":"first"}}}"#);
     let mut review = Review::needed(&paths).unwrap();
-    assert!(review.rows.iter().any(|r| r.contains("This repository: MCP first: first")));
+    assert!(review.rows.iter().any(|r| r.place() == "Claude Code · This repository:" && r.detail == "MCP first: first"));
     put(&paths.root, ".mcp.json", r#"{"mcpServers":{"second":{"command":"second"}}}"#);
     assert_eq!(review.choose(&paths, Action::Trust), Some(true));
     let mut next = Review::needed(&paths).unwrap();
-    assert!(next.rows.iter().any(|r| r.contains("MCP second: second")));
+    assert!(next.rows.iter().any(|r| r.detail == "MCP second: second"));
     assert_eq!(next.choose(&paths, Action::Trust), Some(true));
     assert!(Review::needed(&paths).is_none());
 }
@@ -76,10 +76,94 @@ fn review_labels_worktrees_and_sanitizes_launcher_text() {
     put(&tree, ".agents/plugins/fixture/hooks.json", r#"{"boot":{"PreInvocation":[{"command":"local-tool\u001b\u202e\nprint"}]}}"#);
     put(&paths.root, ".claude/settings.json", &serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"command": "x".repeat(200)}]}]}}).to_string());
     let review = Review::needed(&paths).unwrap();
-    assert!(review.rows.iter().any(|r| r == "Antigravity · @ann's worktree: PreInvocation hook: local-tool   print"), "{:?}", review.rows);
-    assert!(review.rows.iter().any(|r| r.ends_with('…') && !r.contains(&"x".repeat(121))));
-    assert!(review.details(1).any(|s| s == format!("+{} more", review.rows.len() - 1)));
-    assert!(review.rows.iter().all(|r| !r.chars().any(char::is_control) && !r.contains('\u{202e}')));
+    assert!(
+        review.rows.iter().any(|r| r.place() == "Antigravity · @ann's worktree:" && r.detail == "PreInvocation hook: local-tool   print"),
+        "{:?}",
+        review.rows
+    );
+    // the details show a command whole; the default view shows none
+    assert!(review.rows.iter().any(|r| r.detail == format!("SessionStart hook: {}", "x".repeat(200))));
+    assert_eq!(review.summary(), ["Claude Code: 1 hook", "Antigravity: 1 hook"]);
+    assert!(review.rows.iter().all(|r| !r.detail.chars().any(char::is_control) && !r.detail.contains('\u{202e}')));
+}
+
+#[test]
+fn the_same_entry_in_worktrees_is_one_row_and_the_summary_counts_kinds() {
+    let (_tmp, paths) = paths();
+    let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"a"}]}],"Stop":[{"hooks":[{"command":"a"}]}],"PostToolUse":[{"hooks":[{"command":"a"}]}]}}"#;
+    put(&paths.root, ".claude/settings.json", hooks);
+    let tree = paths.data.join("worktrees/ann");
+    put(&tree, ".claude/settings.json", hooks);
+    put(&tree, ".claude/settings.local.json", r#"{"env":{"A":"1"}}"#);
+    put(&paths.root, ".mcp.json", r#"{"mcpServers":{"docs":{"command":"npx","args":["docs-server"]}}}"#);
+    let review = Review::needed(&paths).unwrap();
+    assert_eq!(review.rows.len(), 5, "{:?}", review.rows);
+    let stop = review.rows.iter().find(|r| r.detail == "Stop hook: a").unwrap();
+    assert_eq!(stop.place(), "Claude Code · This repository, @ann's worktree:");
+    assert_eq!(review.summary(), ["Claude Code: 3 hooks, 1 MCP server, 1 setting"]);
+    assert_eq!(review.decline().as_deref(), Some(SKIPS));
+}
+
+#[test]
+fn declining_says_what_each_platform_on_the_list_loses() {
+    let row = |provider| Row { provider, what: What::Hook, detail: "Stop hook: a".to_owned(), places: vec!["This repository".to_owned()] };
+    let review = |providers: &[&'static str]| Review { rows: providers.iter().map(|&p| row(p)).collect(), ..Review::default() };
+    assert_eq!(review(&[]).decline(), None);
+    assert_eq!(review(&[CLAUDE]).decline().unwrap(), "Without trust, members start without project settings.");
+    assert_eq!(review(&[ANTIGRAVITY]).decline().unwrap(), "Without trust, Antigravity members do not start.");
+    assert_eq!(review(&[CLAUDE, ANTIGRAVITY]).decline().unwrap(), "Without trust, members start without project settings. Antigravity members do not start.");
+    assert_eq!([What::Hook.count(1), What::Hook.count(3), What::Mcp.count(2), What::File.count(1)], ["1 hook", "3 hooks", "2 MCP servers", "1 file"]);
+}
+
+/// The default view: the question, what it is, one line a platform, when to
+/// trust, and what declining costs; no command and no worktree path.
+#[test]
+fn the_default_view_is_short_and_d_opens_the_whole_list() {
+    let mut review = Review {
+        rows: vec![
+            Row {
+                provider: CLAUDE,
+                what: What::Hook,
+                detail: format!("Stop hook: {}", "long-command ".repeat(20)),
+                places: vec!["@ann's worktree".to_owned()],
+            },
+            Row { provider: ANTIGRAVITY, what: What::Hook, detail: "PreInvocation hook: ./check.sh".to_owned(), places: vec!["This repository".to_owned()] },
+        ],
+        ..Review::default()
+    };
+    let draw = |review: &Review| {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        terminal
+            .draw(|f| {
+                let (lines, full) = terminal_lines(review, f.area(), &mut 0);
+                assert!(full);
+                f.render_widget(super::super::setup::branded(lines), f.area());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..30).map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    };
+    let text = draw(&review);
+    for visible in [
+        "Claude Code: 1 hook",
+        "Antigravity: 1 hook",
+        "(T) Trust repository",
+        "(S) Start without project settings",
+        "(D) Details",
+        "Antigravity members do not start.",
+    ] {
+        assert!(text.contains(visible), "{visible}:\n{text}");
+    }
+    for hidden in ["long-command", "@ann", "+1 more", "The list is for review"] {
+        assert!(!text.contains(hidden), "{hidden}:\n{text}");
+    }
+    let rows = |s: &str| super::super::render::wrap(s, 48).len();
+    assert!(rows(WHY) + review.summary().iter().map(|s| rows(s)).sum::<usize>() + rows(WHEN) <= 4);
+    assert_eq!(review.choose(&Paths::new(PathBuf::from("/nonexistent"), PathBuf::from("/nonexistent/sock")), Action::Details), None);
+    let text = draw(&review);
+    for visible in ["The list is for review", "Claude Code · @ann's worktree:", "long-command", "(T) Trust repository", "(D) Hide details"] {
+        assert!(text.contains(visible), "{visible}:\n{text}");
+    }
 }
 
 #[cfg(unix)]
@@ -102,7 +186,8 @@ fn a_short_terminal_keeps_controls_while_paging_the_full_outside_path() {
     let outside = format!("Outside this repository: /{}/.mcp.json", (0..32).map(|i| format!("segment{i:02}")).collect::<Vec<_>>().join("/"));
     let review = Review {
         outside: BTreeSet::from([outside.clone()]),
-        rows: vec![format!("Claude Code · Outside this repository: MCP fixture: {}", "command-".repeat(15))],
+        rows: vec![Row { provider: CLAUDE, what: What::Mcp, detail: format!("MCP fixture: {}", "command-".repeat(15)), places: vec![OUTSIDE.to_owned()] }],
+        open: true,
         ..Review::default()
     };
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
@@ -138,6 +223,7 @@ fn enter_is_not_an_approval_and_stop_and_escape_leave_without_saving() {
     assert_eq!(keys.action(key(KeyCode::Enter)), None);
     assert_eq!(keys.action(key(KeyCode::Char('t'))), Some(Action::Trust));
     assert_eq!(keys.action(key(KeyCode::Char('s'))), Some(Action::Skip));
+    assert_eq!(keys.action(key(KeyCode::Char('d'))), Some(Action::Details));
     for c in "/stop".chars() {
         assert_eq!(keys.action(key(KeyCode::Char(c))), None);
     }

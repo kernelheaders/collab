@@ -448,9 +448,10 @@ At startup, Collab asks whether to trust unreviewed launch files it finds
 in the repository, existing member worktrees, or relevant directories
 outside the repository. It checks Claude Code's `.mcp.json` and project
 settings, and Antigravity's `.agents/mcp_config.json`, `.agents/hooks.json`,
-and `.agents/plugins/`. The screen identifies the source and previews MCP
-servers and hooks. Review the commands and the scripts they call before
-you trust them. The preview does not show those scripts.
+and `.agents/plugins/`. The screen counts the hooks, MCP servers and
+settings for each platform. Details (D) lists each source with its full
+commands. Review the commands and the scripts they call before you trust
+them. The list does not show those scripts.
 
 - **Start without project settings.** Claude Code skips project and local
   settings, including project MCP servers, `CLAUDE.md`, skills, commands,
