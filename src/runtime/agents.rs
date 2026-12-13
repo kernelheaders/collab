@@ -1194,7 +1194,12 @@ impl Agent {
     pub fn recap_request(&self, paths: &Paths, opts: &Options, records: &str) -> io::Result<Option<harness::SideRun>> {
         let Some(prepare) = Kind::of(self.model.as_deref().or(opts.model.as_deref())).features().recap else { return Ok(None) };
         let place = self.place(paths, &opts.human);
-        prepare(&self.launch(paths, opts, &place, None), records).map(Some)
+        let api = match self.paid() {
+            crate::store::Paid::Api => Some(true),
+            crate::store::Paid::Plan => Some(false),
+            _ => None,
+        };
+        prepare(&self.launch(paths, opts, &place, None), records, api).map(Some)
     }
 
     /// A side answer joins the side thread, which keeps the last `SIDE`.

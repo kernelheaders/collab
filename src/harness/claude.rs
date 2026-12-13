@@ -329,26 +329,28 @@ fn btw(l: &Launch, side: super::SideQuestion) -> io::Result<super::SideRun> {
 }
 
 /// The person's recap as member `l`: one `claude -p` request, its usage
-/// kept under `store::RECAP`. A refused login is PermissionDenied, so no
-/// recap goes on its own after it.
-fn recap(l: &Launch, records: &str) -> io::Result<super::SideRun> {
-    Ok(recap_run(recap_command(l, super::RECAP_PROMPT, records), l.paths.dsn.clone()))
+/// kept under `store::RECAP` with its route (`api`, as the member pays).
+/// A refused login is PermissionDenied, so no recap goes on its own after
+/// it.
+fn recap(l: &Launch, records: &str, api: Option<bool>) -> io::Result<super::SideRun> {
+    Ok(recap_run(recap_command(l, super::RECAP_PROMPT, records), l.paths.dsn.clone(), api))
 }
 
-/// `cmd`, the recap's request, run: its usage kept in the database `dsn`.
-fn recap_run(mut cmd: Command, dsn: String) -> super::SideRun {
+/// `cmd`, the recap's request, run: its usage kept in the database `dsn`,
+/// an empty answer's too.
+fn recap_run(mut cmd: Command, dsn: String, api: Option<bool>) -> super::SideRun {
     super::SideRun::Exchange(Box::new(move |cancelled| {
         let (out, _) = super::run_command(&mut cmd, cancelled)?.ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "the recap was stopped"))?;
-        match recap_answer(&out) {
-            Ok((text, cost, used)) => {
-                let kept = stoolap::Database::open(&dsn)
-                    .and_then(crate::store::Session::new)
-                    .and_then(|s| s.add_recap(cost, used, None, super::Kind::Claude.provider()));
-                if let Err(e) = kept {
-                    crate::log!("collab: the recap's usage was not kept: {e}");
-                }
-                Ok(super::SideAnswer::Text { text, cost: Some(cost), cached: used[2], limits: Vec::new() })
+        let (answer, spent) = recap_answer(&out);
+        if let Some((cost, used)) = spent {
+            let kept =
+                stoolap::Database::open(&dsn).and_then(crate::store::Session::new).and_then(|s| s.add_recap(cost, used, api, super::Kind::Claude.provider()));
+            if let Err(e) = kept {
+                crate::log!("collab: the recap's usage was not kept: {e}");
             }
+        }
+        match answer {
+            Ok(text) => Ok(super::SideAnswer::Text { text, cost: spent.map(|s| s.0), cached: spent.map_or(0, |s| s.1[2]), limits: Vec::new() }),
             Err(true) => Err(io::Error::new(io::ErrorKind::PermissionDenied, "Claude Code refused the login")),
             Err(false) => Err(io::Error::other("Claude Code gave no recap")),
         }
@@ -360,6 +362,8 @@ fn recap_run(mut cmd: Command, dsn: String) -> super::SideRun {
 /// MCP server, settings file or kept session, at the member's model and the
 /// lowest effort. It runs in the temporary folder, not the member's: the
 /// request names its folder, and nothing of the repository goes with it.
+/// It is not tried again: Claude Code 2.1.345 tries a 401 again eleven
+/// times in 186 s, past the recap's wait; with no retry it answers in 1 s.
 fn recap_command(l: &Launch, system: &str, records: &str) -> Command {
     let mut cmd = Command::new(crate::platform::paths::claude());
     cmd.args(["-p", "--output-format", "json", "--tools", "", "--no-session-persistence", "--setting-sources", ""]).args([
@@ -377,21 +381,26 @@ fn recap_command(l: &Launch, system: &str, records: &str) -> Command {
     cmd.arg("--system-prompt").arg(system).arg(records);
     cmd.current_dir(std::env::temp_dir());
     own_env(&mut cmd, l.paths, l.name);
+    cmd.env("CLAUDE_CODE_MAX_RETRIES", "0");
     cmd
 }
 
-/// What a recap's request gave: its text, its cost and its usage
-/// (requests, input, cached, output); else whether the login was refused:
-/// a 401 or 403, or Claude Code 2.1.345's "Not logged in" with no status.
-/// A 401 it tries again eleven times in 186 s: the recap's wait ends it.
-fn recap_answer(out: &[u8]) -> Result<(String, f64, [u64; 4]), bool> {
-    let r = btw_result(out).ok_or(false)?;
+/// A request's cost and usage (requests, input, cached, output).
+type Spent = (f64, [u64; 4]);
+
+/// What a recap's request gave: its text, else whether the login was
+/// refused: a 401 or 403, or Claude Code 2.1.345's "Not logged in" with no
+/// status. And its cost and usage (requests, input, cached, output) when
+/// it used any, with or without a text.
+fn recap_answer(out: &[u8]) -> (Result<String, bool>, Option<Spent>) {
+    let Some(r) = btw_result(out) else { return (Err(false), None) };
     let refused = || matches!(r["api_error_status"].as_u64(), Some(401 | 403)) || r["result"].as_str().is_some_and(|t| t.starts_with("Not logged in"));
-    let text = r["result"].as_str().filter(|t| r["is_error"] != true && !t.trim().is_empty()).ok_or_else(refused)?;
+    let text = r["result"].as_str().filter(|t| r["is_error"] != true && !t.trim().is_empty()).map(str::to_owned).ok_or_else(refused);
     let u = &r["usage"];
     let n = |k: &str| u[k].as_u64().unwrap_or_default();
     let input = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
-    Ok((text.to_owned(), r["total_cost_usd"].as_f64().unwrap_or_default(), [1, input, n("cache_read_input_tokens"), n("output_tokens")]))
+    let (cost, used) = (r["total_cost_usd"].as_f64().unwrap_or_default(), [1, input, n("cache_read_input_tokens"), n("output_tokens")]);
+    (text, (cost > 0.0 || used[1..].iter().any(|&v| v > 0)).then_some((cost, used)))
 }
 
 /// How a process goes on with `session`: whole, or (/rewind) a copy of it
@@ -1095,20 +1104,26 @@ mod tests {
         let root = root.path().to_string_lossy();
         assert!(!args.iter().any(|a| a.contains(&*root) || a.contains("s1")));
         assert!(!cmd.get_envs().any(|(_, v)| v.is_some_and(|v| v.to_string_lossy().contains(&*root))));
+        // a refused key answers at once: one POST, not eleven in 186 s
+        assert!(cmd.get_envs().any(|(k, v)| k == "CLAUDE_CODE_MAX_RETRIES" && v.is_some_and(|v| v == "0")));
 
         let ok = r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":"Recap text.","total_cost_usd":0.0000025,
             "usage":{"input_tokens":10,"cache_creation_input_tokens":4,"cache_read_input_tokens":6,"output_tokens":3}}"#;
-        assert_eq!(recap_answer(ok.as_bytes()), Ok(("Recap text.".into(), 0.0000025, [1, 20, 6, 3])));
+        assert_eq!(recap_answer(ok.as_bytes()), (Ok("Recap text.".into()), Some((0.0000025, [1, 20, 6, 3]))));
+        // with CLAUDE_CODE_MAX_RETRIES=0: one POST, exit in 0.95 s
         let denied = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Invalid API key · Fix external API key",
             "total_cost_usd":0,"terminal_reason":"api_error","usage":{"input_tokens":0,"output_tokens":0}}"#;
-        assert_eq!(recap_answer(denied.as_bytes()), Err(true));
+        assert_eq!(recap_answer(denied.as_bytes()), (Err(true), None));
+        assert_eq!(recap_answer(denied.replace("401", "403").as_bytes()), (Err(true), None));
         let out = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","api_error_status":null,"terminal_reason":"api_error"}"#;
-        assert_eq!(recap_answer(out.as_bytes()), Err(true));
+        assert_eq!(recap_answer(out.as_bytes()), (Err(true), None));
         let failed = r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529 Overloaded","api_error_status":529}"#;
-        assert_eq!(recap_answer(failed.as_bytes()), Err(false));
-        let blank = r#"{"type":"result","subtype":"success","is_error":false,"result":"  ","usage":{}}"#;
-        assert_eq!(recap_answer(blank.as_bytes()), Err(false));
-        assert_eq!(recap_answer(b"Not logged in"), Err(false));
+        assert_eq!(recap_answer(failed.as_bytes()), (Err(false), None));
+        // an empty answer was paid for all the same
+        let blank =
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"  ","total_cost_usd":0.002,"usage":{"input_tokens":900,"output_tokens":1}}"#;
+        assert_eq!(recap_answer(blank.as_bytes()), (Err(false), Some((0.002, [1, 900, 0, 1]))));
+        assert_eq!(recap_answer(b"Not logged in"), (Err(false), None));
     }
 
     /// A recap's run: its answer and usage kept, a refused login told as
@@ -1131,15 +1146,22 @@ mod tests {
         };
         let ok = r#"printf '%s' '{"type":"result","is_error":false,"result":"Task #5 merged.","total_cost_usd":0.25,"usage":{"input_tokens":900,"cache_read_input_tokens":100,"output_tokens":30}}'"#;
         let (go, stop) = (AtomicBool::new(false), AtomicBool::new(true));
-        let answer = recap_run(sh(ok), dsn.clone()).run(&go, &go).unwrap();
+        // on the plan: its cost is kept, none of it on the API
+        let answer = recap_run(sh(ok), dsn.clone(), Some(false)).run(&go, &go).unwrap();
         assert!(matches!(answer, crate::harness::SideAnswer::Text { ref text, cost: Some(0.25), cached: 100, .. } if text == "Task #5 merged."));
         assert_eq!(s.turns(crate::store::RECAP, 9).unwrap(), [(0.0, 0), (0.25, 0)]);
+        assert_eq!(s.turn_api(crate::store::RECAP).unwrap(), 0.0);
+        // then on the API: an empty answer gives the records line, its cost is kept
+        let blank = r#"printf '%s' '{"type":"result","is_error":false,"result":" ","total_cost_usd":0.125,"usage":{"input_tokens":900,"output_tokens":1}}'"#;
+        assert_eq!(recap_run(sh(blank), dsn.clone(), Some(true)).run(&go, &go).err().unwrap().kind(), io::ErrorKind::Other);
+        assert_eq!(s.turns(crate::store::RECAP, 9).unwrap(), [(0.0, 0), (0.25, 0), (0.375, 0)]);
+        assert_eq!(s.turn_api(crate::store::RECAP).unwrap(), 0.125);
         let refused = r#"printf '%s' '{"type":"result","is_error":true,"result":"Not logged in · Please run /login","api_error_status":null}'"#;
-        assert_eq!(recap_run(sh(refused), dsn.clone()).run(&go, &go).err().unwrap().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(recap_run(sh(refused), dsn.clone(), Some(true)).run(&go, &go).err().unwrap().kind(), io::ErrorKind::PermissionDenied);
         // before: nothing starts
         let marker = dir.path().join("started");
         let touch = format!("touch '{}'; {ok}", marker.display());
-        assert_eq!(recap_run(sh(&touch), dsn.clone()).run(&go, &stop).err().unwrap().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(recap_run(sh(&touch), dsn.clone(), Some(true)).run(&go, &stop).err().unwrap().kind(), io::ErrorKind::Interrupted);
         assert!(!marker.exists());
         // while it runs: a request that hangs ends at the stop
         let started = Instant::now();
@@ -1149,11 +1171,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             setter.store(true, Ordering::Release);
         });
-        let err = recap_run(sh(&format!("sleep 30; {ok}")), dsn).run(&go, &flag).err().unwrap();
+        let err = recap_run(sh(&format!("sleep 30; {ok}")), dsn, Some(true)).run(&go, &flag).err().unwrap();
         t.join().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-        assert_eq!(s.turns(crate::store::RECAP, 9).unwrap().len(), 2);
+        assert_eq!(s.turns(crate::store::RECAP, 9).unwrap().len(), 3);
     }
 
     /// The person's Always is kept before the allow goes to Claude Code,

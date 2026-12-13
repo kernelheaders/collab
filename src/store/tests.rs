@@ -173,6 +173,24 @@ fn each_recap_spends_its_own_cost_and_changes_no_member() {
     assert!(!crate::runtime::hub::valid_name(RECAP));
 }
 
+/// A recap's rows go in one transaction: when its last write fails, its
+/// first, the $0 row, is not kept either.
+#[test]
+fn a_recap_whose_last_write_fails_keeps_no_row() {
+    let db = Database::open_in_memory().unwrap();
+    init_schema(&db).unwrap();
+    let s = Session::new(db).unwrap();
+    let failed = s.atomic(|| {
+        s.add_turn(RECAP, 0.0, 0.0, 0, [0; 4], None, None, false)?;
+        Err::<(), _>(stoolap::Error::internal("the last write failed"))
+    });
+    assert!(failed.is_err());
+    assert!(s.turns(RECAP, 9).unwrap().is_empty());
+    // the next one opens the total itself
+    s.add_recap(0.25, [1, 1_100, 0, 40], Some(true), None).unwrap();
+    assert_eq!(s.turns(RECAP, 9).unwrap(), [(0.0, 0), (0.25, 0)]);
+}
+
 #[test]
 fn an_openai_call_is_kept_from_its_start_to_its_result() {
     let db = Database::open_in_memory().unwrap();

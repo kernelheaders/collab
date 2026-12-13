@@ -1162,16 +1162,31 @@ impl Session {
     /// One recap request's usage, kept under [`RECAP`], no member's name:
     /// its cost goes on the recaps' running total, so its spend is what
     /// the request cost. `api`: it was paid by the API. The first opens the
-    /// total with a row at $0, as a name's first row counts no spend.
+    /// total with a row at $0, as a name's first row counts no spend. The
+    /// total is read and its rows written in one transaction.
     pub fn add_recap(&self, cost: f64, used: [u64; 4], api: Option<bool>, provider: Option<&str>) -> Result<()> {
-        let before = match self.turns(RECAP, 1)?.first() {
-            Some(t) => t.0,
-            None => {
-                self.add_turn(RECAP, 0.0, 0.0, 0, [0; 4], None, provider, false)?;
-                0.0
+        self.atomic(|| {
+            let before = match self.turns(RECAP, 1)?.first() {
+                Some(t) => t.0,
+                None => {
+                    self.add_turn(RECAP, 0.0, 0.0, 0, [0; 4], None, provider, false)?;
+                    0.0
+                }
+            };
+            self.add_turn(RECAP, before + cost, 0.0, 0, used, api, provider, false).map(drop)
+        })
+    }
+
+    /// `f` in one transaction: all of its writes, or none when it fails.
+    fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.db.execute("BEGIN", ())?;
+        match f() {
+            Ok(v) => self.db.execute("COMMIT", ()).map(|_| v),
+            Err(e) => {
+                let _ = self.db.execute("ROLLBACK", ());
+                Err(e)
             }
-        };
-        self.add_turn(RECAP, before + cost, 0.0, 0, used, api, provider, false).map(drop)
+        }
     }
 
     /// The claims, give-backs, dones and send-backs of the tasks not

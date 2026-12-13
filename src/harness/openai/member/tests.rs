@@ -1711,7 +1711,7 @@ fn recap_on(answers: Vec<Option<String>>) -> (io::Result<SideAnswer>, Vec<Value>
         group: None,
         hub: Some(&hub),
     };
-    let run = (FEATURES.recap.unwrap())(&launch, RECORDS).unwrap();
+    let run = (FEATURES.recap.unwrap())(&launch, RECORDS, None).unwrap();
     let answer = run.run(hub.stop_flag(), &AtomicBool::new(false));
     let got = got.lock().unwrap().clone();
     (answer, got, Session::new(db).unwrap())
@@ -1900,7 +1900,7 @@ fn stop_ends_a_recap_before_and_while_it_runs() {
         hub: Some(&hub),
     };
     let recap = FEATURES.recap.unwrap();
-    let r = recap(&launch, RECORDS).unwrap().run(hub.stop_flag(), &AtomicBool::new(true));
+    let r = recap(&launch, RECORDS, None).unwrap().run(hub.stop_flag(), &AtomicBool::new(true));
     assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
     assert!(got.lock().unwrap().is_empty());
     let stop = Arc::new(AtomicBool::new(false));
@@ -1910,7 +1910,7 @@ fn stop_ends_a_recap_before_and_while_it_runs() {
         later.store(true, Ordering::Release);
     });
     let start = Instant::now();
-    assert!(recap(&launch, RECORDS).unwrap().run(hub.stop_flag(), &stop).is_err());
+    assert!(recap(&launch, RECORDS, None).unwrap().run(hub.stop_flag(), &stop).is_err());
     assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
     assert_eq!(got.lock().unwrap().len(), 1);
 }

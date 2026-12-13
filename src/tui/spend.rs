@@ -86,7 +86,7 @@ pub(super) struct State {
     /// What all the members had spent at the last merge: the next one
     /// keeps what the group spent since.
     pub(super) spent_merged: f64,
-    /// What the Claude recaps cost, as Spend last opened.
+    /// What the Claude recaps paid the API, as Spend last opened.
     pub(super) recaps: f64,
 }
 
@@ -541,7 +541,7 @@ impl App {
         self.panel = Some((Panel::Spend, 0));
         self.read_codex_limits();
         if opening {
-            self.spend.recaps = self.hub.read(|s| s.turns(crate::store::RECAP, 1)).ok().and_then(|t| t.first().map(|t| t.0)).unwrap_or(0.0);
+            self.spend.recaps = self.hub.read(|s| s.turn_api(crate::store::RECAP)).unwrap_or(0.0);
             self.spend.context_selection.clear();
             self.read_antigravity_usage(QUOTA_TIMEOUT, true);
         }

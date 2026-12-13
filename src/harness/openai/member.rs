@@ -745,8 +745,9 @@ pub(super) const RECAP_OUTPUT: u32 = 600;
 /// with no history and no tool, kept as this member's of kind recap. Its
 /// own cache key, the member's model at low effort when the model takes
 /// one. A refused login (401, 403, the plan's subscription_sharing codes)
-/// is PermissionDenied, so no recap goes on its own after it.
-fn recap(l: &Launch, records: &str) -> io::Result<SideRun> {
+/// is PermissionDenied, so no recap goes on its own after it. Its route
+/// comes from the login it sends with, not from the member's last turn.
+fn recap(l: &Launch, records: &str, _api: Option<bool>) -> io::Result<SideRun> {
     let model = l.model.map(|m| slug(m).to_owned()).ok_or_else(|| io::Error::other("no model: pick openai/<model>"))?;
     let (url, login) = auth::effective(l.hub).map_err(io::Error::other)?;
     let mut login = login.map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;

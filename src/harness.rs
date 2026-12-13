@@ -242,6 +242,9 @@ pub(crate) fn mcp(server: &str, tool: &str, args: Value) -> (String, Value) {
     (format!("mcp__{server}__{tool}"), args)
 }
 
+/// A program's recap request (Features::recap).
+pub type Recap = fn(&Launch, &str, Option<bool>) -> io::Result<SideRun>;
+
 /// Model names and operations supplied by a member's program.
 pub struct Features {
     pub prefix: &'static str,
@@ -269,8 +272,9 @@ pub struct Features {
     pub side_chat: Option<&'static SideChat>,
     /// One request for the person's recap: the recap prompt and the
     /// records block, with no history and no tool; none falls back to the
-    /// records line.
-    pub recap: Option<fn(&Launch, &str) -> io::Result<SideRun>>,
+    /// records line. The last argument: the member pays the API (true),
+    /// a plan (false), or it is not known.
+    pub recap: Option<Recap>,
     /// Collab sends each model request itself and keeps its usage. The
     /// Context panel's table comes from the last request. Its context is
     /// unknown after a compaction until the next request, and stays with

@@ -1923,12 +1923,17 @@ fn spend_shows_the_claude_recaps_on_the_api_alone() {
     app.agent_event(0, AgentEvent::Init(agents::Init { key_source: "ANTHROPIC_API_KEY".into(), ..Default::default() }));
     app.open_spend();
     assert!(!lines(&app).iter().any(|l| l.starts_with("claude-recaps")), "{:?}", lines(&app));
-    app.hub.write(|s| s.add_recap(0.001, [1, 1_100, 0, 40], None, harness::Kind::Claude.provider())).unwrap();
+    // a recap on the plan first: none of its cost is the API's
+    app.hub.write(|s| s.add_recap(0.5, [1, 1_100, 0, 40], Some(false), harness::Kind::Claude.provider())).unwrap();
+    app.panel = None;
+    app.open_spend();
+    assert!(!lines(&app).iter().any(|l| l.starts_with("claude-recaps")), "{:?}", lines(&app));
+    app.hub.write(|s| s.add_recap(0.001, [1, 1_100, 0, 40], Some(true), harness::Kind::Claude.provider())).unwrap();
     app.panel = None;
     app.open_spend();
     assert!(lines(&app).contains(&"claude-recaps: Recaps · <$0.01".to_owned()), "{:?}", lines(&app));
-    app.hub.write(|s| s.add_recap(0.03, [1, 1_100, 0, 40], None, harness::Kind::Claude.provider())).unwrap();
-    app.hub.write(|s| s.add_recap(0.02, [1, 1_100, 0, 40], None, harness::Kind::Claude.provider())).unwrap();
+    app.hub.write(|s| s.add_recap(0.03, [1, 1_100, 0, 40], Some(true), harness::Kind::Claude.provider())).unwrap();
+    app.hub.write(|s| s.add_recap(0.02, [1, 1_100, 0, 40], Some(true), harness::Kind::Claude.provider())).unwrap();
     // read as Spend opens
     app.panel = None;
     app.open_spend();
