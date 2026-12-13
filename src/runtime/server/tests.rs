@@ -558,16 +558,17 @@ fn a_merge_whose_hook_hangs_is_done_once_and_a_stop_before_it_runs_no_git() {
     assert_eq!(at("HEAD"), base);
     // the mark stays, for /merge @ann
     assert_eq!(hub.ready_at("ann").as_deref(), Some(ann.as_str()));
-    // no time: git does not start, and another git's lock is not named
+    // no time: no git runs either, another git's lock is not named, and the mark stays
     std::fs::write(paths.root.join(".git/index.lock"), "").unwrap();
-    match merge_within(&hub, &paths, "ann", Some(&ann), Duration::ZERO, &|| false) {
-        Merged::Failed(why) => assert!(!why.contains("index.lock"), "{why}"),
-        _ => panic!("a merge with no time merged"),
+    for at in [&nowhere, &paths] {
+        match merge_within(&hub, at, "ann", Some(&ann), Duration::ZERO, &|| false) {
+            Merged::Failed(why) => assert_eq!(why, "collab/ann was not merged: git merge did not end in 0 s, so collab stopped it. /merge @ann tries again."),
+            _ => panic!("a merge with no time merged"),
+        }
     }
     std::fs::remove_file(paths.root.join(".git/index.lock")).unwrap();
     assert_eq!(at("HEAD"), base);
-    // its member was told to call ready again, as after any failed merge
-    hub.set_ready("ann", &ann);
+    assert_eq!(hub.ready_at("ann").as_deref(), Some(ann.as_str()));
     std::fs::write(paths.root.join(".git/wait"), "60").unwrap();
     let start = std::time::Instant::now();
     assert!(matches!(merge_within(&hub, &paths, "ann", Some(&ann), Duration::from_secs(1), &|| false), Merged::Done { .. }));
@@ -592,13 +593,32 @@ fn a_stopped_merge_names_what_it_left_in_the_main_checkout() {
     std::fs::write(root.join("f"), "base").unwrap();
     git(&["add", "f"]);
     git(&["commit", "-q", "-m", "base"]);
-    assert_eq!(left_behind(root, false), "");
-    std::fs::write(root.join("f"), "half written").unwrap();
-    assert!(left_behind(root, false).contains("changed files"));
+    assert_eq!(left_behind(root, false), " Run git status in the main checkout before the next merge.");
     std::fs::write(root.join(".git/index.lock"), "").unwrap();
     assert!(left_behind(root, false).contains(".git/index.lock left"));
     // there before collab's git started: another git's, not to be removed
     assert!(!left_behind(root, true).contains("index.lock"));
+}
+
+/// A stopped merge runs no git status after it: a hook of that (here an
+/// fsmonitor that never answers) would hold the worker again.
+#[cfg(unix)]
+#[test]
+fn a_stopped_merge_waits_on_no_git_after_it() {
+    let (_tmp, hub, paths) = merge_repo();
+    let ann = git(&paths.root, &["rev-parse", "collab/ann"]).unwrap();
+    let monitor = paths.root.join(".git/monitor");
+    std::fs::write(&monitor, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&monitor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(git(&paths.root, &["config", "core.fsmonitor", &monitor.to_string_lossy()]).is_some());
+    hub.set_ready("ann", &ann);
+    let start = std::time::Instant::now();
+    let stop = || start.elapsed() > Duration::from_secs(1);
+    match merge_within(&hub, &paths, "ann", Some(&ann), Duration::from_secs(60), &stop) {
+        Merged::Failed(why) => assert!(why.starts_with(&stopped("ann")), "{why}"),
+        _ => panic!("a merge whose index never answers merged"),
+    }
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
 }
 
 /// The main tree moves after a merge, and its post-checkout hook can hang

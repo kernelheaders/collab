@@ -48,11 +48,16 @@ pub const MERGE_TIME: Duration = Duration::from_secs(120);
 /// A git stopped after HEAD moved merged: only its hook was cut.
 pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>, limit: Duration, stop: &dyn Fn() -> bool) -> Merged {
     // stopped before it starts: no git runs, and the mark stays for /merge
+    let branch = format!("collab/{who}");
+    let secs = limit.as_secs();
+    let late = || format!("{branch} was not merged: git merge did not end in {secs} s, so collab stopped it. /merge @{who} tries again.");
     if stop() {
         return Merged::Failed(stopped(who));
     }
+    if limit.is_zero() {
+        return Merged::Failed(late());
+    }
     let start = std::time::Instant::now();
-    let branch = format!("collab/{who}");
     let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&paths.root).args(args).output();
     let head =
         |git_out: io::Result<std::process::Output>| git_out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
@@ -125,22 +130,18 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
     };
     // a lock there now is another git's, never one collab's stop left
     let locked = has_lock(&paths.root);
-    let secs = limit.as_secs();
     let cut = match run_limited(&mut cmd, limit.saturating_sub(start.elapsed()), stop) {
         Ok((End::Exit(s), _)) if s.success() => String::new(),
         Ok((End::Exit(_), out)) => return fail(format!("git merge {branch}: {}", out.trim())),
         Err(e) => return Merged::Failed(format!("could not run git: {e}")),
         // stopped: merged if HEAD got to the commit, and only its hook was cut
         Ok((end, _)) => {
-            let late = matches!(end, End::Late);
+            let is_late = matches!(end, End::Late);
             match head(git(&["rev-parse", "HEAD"])).as_deref() == Some(target.as_str()) {
-                true if late => format!("; its post-merge hook did not end in {secs} s, so collab stopped it half way"),
+                true if is_late => format!("; its post-merge hook did not end in {secs} s, so collab stopped it half way"),
                 true => "; /stop @all stopped its post-merge hook half way".to_owned(),
                 false => {
-                    let why = match late {
-                        true => format!("{branch} was not merged: git merge did not end in {secs} s, so collab stopped it. /merge @{who} tries again."),
-                        false => stopped(who),
-                    };
+                    let why = if is_late { late() } else { stopped(who) };
                     return fail(why + &left_behind(&paths.root, locked));
                 }
             }
@@ -177,17 +178,15 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
 }
 
 /// What a `git merge` collab stopped can leave in the main checkout at
-/// `root`, and what the person does about it; empty when it is clean. Only
-/// after such a stop. `locked`: a lock was there before collab's git
-/// started, so it is another git's and not named.
+/// `root`, and what the person does about it. Only after such a stop.
+/// `locked`: a lock was there before collab's git started, so it is another
+/// git's and not named. No `git status` runs here: its hooks (fsmonitor)
+/// can hang too, so the person runs it.
 pub(super) fn left_behind(root: &Path, locked: bool) -> String {
     if !locked && has_lock(root) {
         return " The main checkout has .git/index.lock left: remove it before the next merge.".into();
     }
-    match git(root, &["status", "--porcelain", "--untracked-files=no"]) {
-        Some(changed) if changed.is_empty() => String::new(),
-        _ => " The main checkout has changed files. Run git status there before the next merge.".into(),
-    }
+    " Run git status in the main checkout before the next merge.".into()
 }
 
 /// Whether the checkout at `root` has its index locked.
