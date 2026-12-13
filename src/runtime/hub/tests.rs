@@ -631,6 +631,10 @@ fn answers_to_a_question_to_all_hold_back_only_the_asker_s() {
     let one = hub.post("cem", "question", "@bob what slows you down?").unwrap();
     hub.post("dan", "answer", &format!("re #{one} the shots")).unwrap();
     assert!(post("ann", &format!("re #{one} the shots too"), one).is_none(), "an answer to a question to one member");
+    // the person's word with no name wakes each, but asks no @all
+    let say = hub.post("semih", "say", "what slows you down?").unwrap();
+    hub.post("dan", "answer", &format!("re #{say} the shots")).unwrap();
+    assert!(post("ann", &format!("re #{say} the shots too"), say).is_none(), "an answer to the person's word without @all");
     // past `said`: as before, anything since holds it back
     let old = hub.post("cem", "question", "@all and now?").unwrap();
     for i in 0..SAID {

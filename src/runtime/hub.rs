@@ -182,6 +182,8 @@ struct Said {
     by: String,
     /// The members it names or wakes; `all` for everyone.
     names: Vec<String>,
+    /// Its body names `@all`: it asks each member.
+    to_all: bool,
     /// The message it answers or comes from, and the tasks it names.
     re: Option<i64>,
     tasks: Vec<i64>,
@@ -756,11 +758,7 @@ impl Hub {
         // too: the same work)
         if st.last_said > seen {
             // `said` is in id order
-            let asker = re
-                .and_then(|r| st.said.binary_search_by_key(&r, |m| m.id).ok())
-                .map(|i| &st.said[i])
-                .filter(|m| m.names.iter().any(|n| n == "all"))
-                .map(|m| m.by.as_str());
+            let asker = re.and_then(|r| st.said.binary_search_by_key(&r, |m| m.id).ok()).map(|i| &st.said[i]).filter(|m| m.to_all).map(|m| m.by.as_str());
             if behind(&st, author, seen, re, asker, &tasks) {
                 return Ok(None);
             }
@@ -829,6 +827,7 @@ impl Hub {
         // the person's word that names no member is to everyone: it wakes
         // every wait, and the screen tells each (an @word that is no one's
         // name, as "@types/node", does not make it to no one)
+        let to_all = named.iter().any(|n| n == "all");
         let person = author != SYSTEM && (kind == "say" || st.person.as_deref() == Some(author));
         if person && !named.iter().any(|n| addressed(&st, n)) {
             named.push("all".to_owned());
@@ -857,7 +856,7 @@ impl Hub {
             if st.said.len() == SAID {
                 st.said.pop_front();
             }
-            st.said.push_back(Said { id, by, names: mentions.clone(), re, tasks });
+            st.said.push_back(Said { id, by, names: mentions.clone(), to_all, re, tasks });
         }
         drop(st);
         if woke {

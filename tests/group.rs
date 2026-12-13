@@ -1255,9 +1255,16 @@ fn a_post_waits_until_the_poster_has_read_the_others() {
     let q = g.hub.post("semih", "say", "@all what slows you down?").unwrap();
     a.call("read", json!({}));
     b.call("read", json!({}));
-    assert!(!b.call("post", json!({"kind": "answer", "body": format!("re #{q} the shots")})).1);
-    let (t, err) = a.call("post", json!({"kind": "answer", "body": format!("re #{q} the builds")}));
+    assert!(!b.call("post", json!({"kind": "answer", "body": "the shots", "reply_to": q})).1);
+    let (t, err) = a.call("post", json!({"kind": "answer", "body": "the builds", "reply_to": q}));
     assert!(!err && t.contains("the shots"), "{t}");
+    // the person's word with no @all wakes each, but one answer is enough
+    let one = g.hub.post("semih", "say", "what slows you down?").unwrap();
+    a.call("read", json!({}));
+    b.call("read", json!({}));
+    assert!(!b.call("post", json!({"kind": "answer", "body": "the shots", "reply_to": one})).1);
+    let (t, err) = a.call("post", json!({"kind": "answer", "body": "the builds", "reply_to": one}));
+    assert!(err && t.starts_with("Not posted:"), "{t}");
     // a task from it still is held back: it may be the same work
     b.call("read", json!({}));
     a.call("task", json!({"title": "faster builds", "from": q}));
@@ -1504,7 +1511,9 @@ fn ready_marks_a_branch_that_fast_forwards() {
     let (t, _) = b.call("read", json!({}));
     let main = git(&["rev-parse", "--short", "main"]);
     // range-diff names the commit added since, not its patch: the hint shows it
-    let range = format!("git range-diff {main}..{} {main}..{}; new commits: git show {}", &approved[..7], &now[..7], &now[..7]);
+    // range-diff's own names are as long as core.abbrev makes them
+    let short = git(&["rev-parse", "--short", "collab/alice"]);
+    let range = format!("git range-diff {main}..{} {main}..{}; new commits: git show {short}", &approved[..7], &now[..7]);
     assert!(t.contains(&range), "{t}");
     assert!(!b.call("review", json!({"id": 1, "approve": true, "note": "ok"})).1);
     // a task in review after the approved commit stays on the branch
