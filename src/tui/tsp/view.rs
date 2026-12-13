@@ -921,9 +921,9 @@ impl App {
                     .on_click(Msg::Members),
             );
         }
-        let spend: f64 = self.agents.iter().filter(|a| !a.removed).map(|a| a.cost()).sum();
-        if spend > 0.0 {
-            place = place.child(ui::seg(format!("${spend:.2}")).key("spend").tone(Tone::Muted).prop("title", "What the group has spent").on_click(Msg::Spend));
+        let usage = self.group_usage(self.agents.iter().filter(|a| !a.removed)).compact();
+        if !usage.is_empty() {
+            place = place.child(ui::seg(usage).key("spend").tone(Tone::Muted).prop("title", "Reported USD and recorded tokens").on_click(Msg::Spend));
         }
         let working = self.agents.iter().any(|a| !a.removed && matches!(a.status, Status::Working | Status::Asking));
         let end: Node<Msg> = if working {

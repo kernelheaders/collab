@@ -149,24 +149,58 @@ fn quota_limits(quota: &[WeeklyQuota]) -> (Vec<QuotaLimit>, Vec<agents::Limit>) 
     (rows, limits)
 }
 
-/// What member `a` spent: dollars, or for a Codex member its plan, whose
-/// share /spend's Codex limits show; before it, the dollars of one moved
-/// there from another company's model, which the total counts.
-pub(super) fn spent(a: &Agent) -> String {
-    let mut s = match a.harness.features().plan_price {
-        Some(plan) if a.cost() >= 0.005 => format!("${:.2} + {plan}", a.cost()),
-        // An OpenAI member's tokens and plan both appear in the Spend sheet.
-        Some(plan) => plan.to_owned(),
-        None => format!("${:.2}", a.cost()),
-    };
-    if let Some(used) = requests(a) {
-        if !s.is_empty() {
-            s.push_str(" · ");
-        }
-        s.push_str(&used);
-    }
-    s
+#[derive(Clone, Copy)]
+pub(super) enum MemberUsage {
+    Usd(f64),
+    Tokens([u64; 3]),
 }
+
+impl MemberUsage {
+    pub(super) fn compact(self) -> String {
+        match self {
+            Self::Usd(usd) => format!("${usd:.2}"),
+            Self::Tokens([input, _, output]) => format!("{} tok", short_count(input.saturating_add(output))),
+        }
+    }
+
+    pub(super) fn detail(self) -> String {
+        match self {
+            Self::Usd(usd) => format!("${usd:.2} reported"),
+            Self::Tokens([input, cached, output]) => {
+                let percent = cached.saturating_mul(100).checked_div(input).unwrap_or(0).min(100);
+                format!("{} in ({percent}% cached) · {} out", short_count(input), short_count(output))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GroupUsage {
+    pub(super) usd: Option<f64>,
+    pub(super) tokens: Option<u64>,
+    pub(super) unmeasured: usize,
+}
+
+impl GroupUsage {
+    pub(super) fn compact(self) -> String {
+        use std::fmt::Write as _;
+        if self.usd.is_none() && self.tokens.is_none() {
+            return String::new();
+        }
+        let mut words = self.usd.map_or_else(String::new, |usd| format!("${usd:.2}"));
+        if let Some(tokens) = self.tokens {
+            let sep = if words.is_empty() { "" } else { " · " };
+            let _ = write!(words, "{sep}{} tok", short_count(tokens));
+        }
+        if self.unmeasured > 0 {
+            let sep = if words.is_empty() { "" } else { " · " };
+            let _ = write!(words, "{sep}{} unmeasured", self.unmeasured);
+        }
+        words
+    }
+}
+
+pub(super) const REPORTED_USD_SCOPE: &str = "USD covers reporting members only · API-equivalent estimate";
 
 /// An API key's limits as a response's head said them: "tokens 963k of
 /// 1M left · resets in 2s · requests 4,999 of 5,000 left". A reset under
@@ -284,12 +318,6 @@ pub(super) fn spend_tokens(a: &Agent, expanded: bool) -> Option<String> {
     } else {
         requests(a)
     }
-}
-
-pub(super) fn spend_total(members: &[&Agent]) -> Option<(&'static str, f64)> {
-    let total: f64 = members.iter().map(|a| a.cost()).sum();
-    let quota = |a: &&Agent| a.harness.features().billing == harness::Billing::Quota;
-    if members.iter().any(quota) { (total > 0.0 || !members.iter().all(quota)).then_some(("Recorded spend", total)) } else { Some(("Spent", total)) }
 }
 
 /// How an OpenAI member's usage limit's name starts, for tests that make
@@ -512,8 +540,13 @@ pub(super) const SPEND_ROUTE_UNKNOWN: &str = "login not known";
 /// Spend's line of the dollars the Claude members spent on the API, from
 /// their turns kept since `turns.api` was added.
 pub(super) fn claude_api_line(members: &[&Agent]) -> String {
-    let api: f64 = members.iter().filter(|a| a.harness.features().billing == harness::Billing::Login).map(|a| a.api_spent).sum();
-    format!("Claude API · ${api:.2}")
+    let mut members = members.iter().filter(|a| a.harness.features().billing == harness::Billing::Login && a.reported_usd.is_some()).peekable();
+    if members.peek().is_none() {
+        "Claude API · usage not reported".into()
+    } else {
+        let api: f64 = members.map(|a| a.api_spent).sum();
+        format!("Claude API · ${api:.2}")
+    }
 }
 
 /// How the Claude members pay, as Spend's Claude section says it: none
@@ -536,6 +569,43 @@ pub(super) enum SpendLine<'a> {
 }
 
 impl App {
+    /// Read the in-memory ledger seeded at startup and updated after each
+    /// committed request. Do not query usage rows when drawing a frame.
+    pub(super) fn member_usage(&self, a: &Agent) -> Option<MemberUsage> {
+        if let Some(usd) = a.reported_usd {
+            return Some(MemberUsage::Usd(usd));
+        }
+        let f = a.harness.features();
+        let tokens = if f.records_requests {
+            self.hub.api_spend.member(&a.name).tokens
+        } else if f.turn_tokens {
+            let [_, input, cached, output] = a.tokens;
+            [input, cached, output]
+        } else {
+            return None;
+        };
+        (tokens[0] > 0 || tokens[2] > 0).then_some(MemberUsage::Tokens(tokens))
+    }
+
+    pub(super) fn group_usage<'a>(&self, members: impl IntoIterator<Item = &'a Agent>) -> GroupUsage {
+        let mut total = GroupUsage::default();
+        for a in members {
+            match self.member_usage(a) {
+                Some(MemberUsage::Usd(usd)) => *total.usd.get_or_insert(0.0) += usd,
+                Some(MemberUsage::Tokens([input, _, output])) => {
+                    let sum = total.tokens.get_or_insert(0);
+                    *sum = sum.saturating_add(input).saturating_add(output);
+                }
+                None => total.unmeasured += 1,
+            }
+        }
+        total
+    }
+
+    pub(super) fn usage_detail(&self, a: &Agent) -> String {
+        self.member_usage(a).map_or_else(|| "Usage not recorded".into(), MemberUsage::detail)
+    }
+
     pub(super) fn open_spend(&mut self) {
         let opening = !matches!(self.panel, Some((Panel::Spend, _)));
         self.spend_detail = None;
@@ -719,7 +789,7 @@ impl App {
         let mut openai = Vec::new();
         if self.hub.api_spend.is_api() {
             let total = self.hub.api_spend.group().api;
-            openai.push(text("api-usage", format!("OpenAI API · {}", api_estimate(total)), false));
+            openai.push(text("api-usage", format!("OpenAI API · {} (estimate)", api_estimate(total)), false));
             // the key's limits once, from the newest response
             if let Some((words, low)) = self.api_limits_line() {
                 openai.push(SpendLine::Text { key: "api-limits", text: words, dim: false, warn: low });
@@ -779,7 +849,8 @@ impl App {
             harness::Billing::Login => {
                 return match claude_paid(a) {
                     // what its turns kept since `turns.api` was added paid the API
-                    Paid::Api => format!("${:.2} API", a.api_spent),
+                    Paid::Api if a.reported_usd.is_some() => format!("${:.2} API", a.api_spent),
+                    Paid::Api => "API".into(),
                     Paid::Plan => "Claude plan".into(),
                     _ => SPEND_ROUTE_UNKNOWN.into(),
                 };
@@ -833,7 +904,7 @@ impl App {
                 .plan_price
                 .is_some()
                 .cmp(&b.harness.features().plan_price.is_some())
-                .then_with(|| b.cost().total_cmp(&a.cost()))
+                .then_with(|| b.reported_usd.unwrap_or(-1.0).total_cmp(&a.reported_usd.unwrap_or(-1.0)))
                 .then_with(|| a.name.cmp(&b.name))
         });
         members

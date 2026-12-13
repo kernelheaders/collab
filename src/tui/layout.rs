@@ -16,6 +16,7 @@
 //! the composer and the footer.
 
 use super::*;
+use unicode_width::UnicodeWidthStr;
 
 /// What the terminal's frame keeps of its last draw.
 #[derive(Default)]
@@ -377,15 +378,19 @@ impl App {
                     let w = area.width.saturating_sub(4) as usize;
                     let (merges, tasks) = self.costs();
                     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
-                    let mut stats = spend_total(&members)
-                        .map_or_else(Vec::new, |(label, total)| vec![Span::styled(label, dim), Span::styled(format!(" ${total:.2}"), bold)]);
-                    for (label, v) in [("merge", &merges), ("task", &tasks)].into_iter().filter(|(_, v)| !v.is_empty()) {
-                        stats.push(Span::styled(format!("   a {label} "), dim));
-                        stats.push(Span::styled(format!("${:.2}", mean(v)), bold));
-                        stats.push(Span::styled(format!(" (mean of {})", v.len()), dim));
+                    let usage = self.group_usage(members.iter().copied());
+                    let unmeasured = usage.unmeasured;
+                    if usage.usd.is_some() || !merges.is_empty() || !tasks.is_empty() || self.days.iter().any(|&(_, n)| n > 0.0) {
+                        lines.extend(wrap(REPORTED_USD_SCOPE, w.max(1)).into_iter().map(|s| Line::styled(s, dim)));
                     }
-                    if !stats.is_empty() {
-                        lines.push(Line::from(stats));
+                    let usage = usage.compact();
+                    if !usage.is_empty() {
+                        lines.push(Line::styled(format!("Usage · {usage}"), bold));
+                    } else if unmeasured > 0 {
+                        lines.push(Line::styled(format!("Usage · {unmeasured} unmeasured"), bold));
+                    }
+                    for (period, v) in [("merge", &merges), ("task", &tasks)].into_iter().filter(|(_, v)| !v.is_empty()) {
+                        lines.push(Line::styled(format!("Reported USD per {period} · ${:.2} (mean of {})", mean(v), v.len()), dim));
                     }
                     // a section per provider under its heading, of the login
                     // used now; one with nothing to show has none
@@ -442,13 +447,13 @@ impl App {
                         lines.push(Line::styled(spark(values, top, w), Style::default().fg(Color::Cyan)));
                     };
                     if merges.len() > 1 {
-                        chart(format!("each merge's group cost, ${:.2} → ${:.2}", merges[0], merges[merges.len() - 1]), &merges, 0.0);
+                        chart(format!("Reported USD per merge · ${:.2} → ${:.2}", merges[0], merges[merges.len() - 1]), &merges, 0.0);
                     }
                     // from the turns kept, so it outlives a restart
                     if let Some(&(last, spent)) = self.days.last().filter(|_| self.days.iter().any(|&(_, d)| d > 0.0)) {
                         let when = if last == chrono::Local::now().date_naive() { "today".to_owned() } else { last.format("%b %-d").to_string() };
                         let days: Vec<f64> = self.days.iter().map(|&(_, d)| d).collect();
-                        chart(format!("spent each day, the last {}; {when} ${spent:.2}", days.len()), &days, 0.0);
+                        chart(format!("Reported USD by day · {when} ${spent:.2}"), &days, 0.0);
                     }
                     // every member on one axis, each its own color, as Tern's chart
                     let picked = self.context_selection();
@@ -529,8 +534,16 @@ impl App {
                         } else {
                             "  "
                         };
-                        let value = Span::raw(self.spend_member_value(a));
-                        let left = format!("{mark}@{} · {}", a.name, spend_context(a));
+                        let usage = self.member_usage(a);
+                        let detail = usage.map_or_else(|| "Usage not recorded".into(), MemberUsage::detail);
+                        let narrow = detail.width() + a.name.width() + 5 > w;
+                        let value = Span::raw(if narrow { usage.map_or_else(|| "Unmeasured".into(), MemberUsage::compact) } else { detail.clone() });
+                        let route = self.spend_member_value(a);
+                        let left = if self.uses_api(a) {
+                            format!("{mark}@{} · {}", a.name, spend_context(a))
+                        } else {
+                            format!("{mark}@{} · {} · {route}", a.name, spend_context(a))
+                        };
                         let mut room = w.saturating_sub(value.width() + 1);
                         let mut cut = left.len();
                         for (n, ch) in left.char_indices() {
@@ -542,6 +555,13 @@ impl App {
                         }
                         lines.push(Line::from(vec![Span::styled(left[..cut].to_owned(), bold), Span::raw(" ".repeat(room + 1)), value]));
                         spend_hits.push(has_tokens.then_some(tsp::Msg::SpendDetail(i)));
+                        let estimate = self.uses_api(a).then(|| format!("OpenAI API estimate · {route}"));
+                        for text in [narrow.then_some(detail), estimate].into_iter().flatten() {
+                            for line in wrap(&text, w.saturating_sub(4).max(1)) {
+                                lines.push(Line::styled(format!("    {line}"), dim));
+                                spend_hits.push(None);
+                            }
+                        }
                         if let Some(text) = spend_tokens(a, shown) {
                             for line in wrap(&text, w.saturating_sub(4).max(1)) {
                                 lines.push(Line::styled(format!("    {line}"), dim));
@@ -757,10 +777,23 @@ impl App {
         let shown: Vec<&Agent> = self.agents.iter().filter(|a| !a.removed).collect();
         let width = |spans: &[Span]| spans.iter().map(|s| s.width() as u16).sum::<u16>();
         let peek = |r: String| tsp::Msg::Peek(if self.peek.as_ref() == Some(&r) { String::new() } else { r });
-        let mut tail = vec![Span::styled(format!("${:.2}", shown.iter().map(|a| a.cost()).sum::<f64>()), dim)];
-        tail.push(Span::styled(" · ", dim));
-        tail.push(Span::styled("Ctrl+O", Style::default().add_modifier(Modifier::BOLD)));
-        tail.push(Span::styled(" members", dim));
+        let (key, label) = match area.width {
+            1..=5 => ("", ""),
+            6..=13 => ("Ctrl+O", ""),
+            _ => ("Ctrl+O", " members"),
+        };
+        let members = [Span::styled(key, Style::default().add_modifier(Modifier::BOLD)), Span::styled(label, dim)];
+        let members_w = width(&members);
+        let usage = self.group_usage(shown.iter().copied()).compact();
+        let spend_at = usize::from(area.width.saturating_sub(members_w + 6));
+        let mut tail = Vec::with_capacity(4);
+        if area.width == 0 || spend_at >= 5 {
+            let label = if !usage.is_empty() && (area.width == 0 || usage.width() <= spend_at) { usage } else { "Spend".into() };
+            tail.push(Span::styled(label, dim));
+            tail.push(Span::styled(" · ", dim));
+        }
+        let spend_w = width(&tail);
+        tail.extend(members);
         // too wide for the terminal: a member's role goes first, then its
         // context, then the members' part ends in "…", so the spend and the
         // key stay whole
@@ -785,7 +818,7 @@ impl App {
                     break;
                 }
             }
-            fit.push(Span::raw("   "));
+            fit.push(Span::raw(if room >= 3 { "   " } else { "" }));
             spans = fit;
         }
         // what shows is clicked, not the pad after it: a member cut away
@@ -800,10 +833,13 @@ impl App {
         // the spend opens its panel, "Ctrl+O members" the members', as the
         // composer's rule did
         let x = area.x + width(&spans);
-        let spend = tail[0].width() as u16;
         if area.width > 0 {
-            self.hit(Rect { x, y: area.y, width: spend, height: 1 }, tsp::Msg::Spend);
-            self.hit(Rect { x: x + spend + 3, y: area.y, width: width(&tail[2..]), height: 1 }, tsp::Msg::Members);
+            if spend_w > 0 {
+                self.hit(Rect { x, y: area.y, width: spend_w - 3, height: 1 }, tsp::Msg::Spend);
+            }
+            if members_w > 0 {
+                self.hit(Rect { x: x + spend_w, y: area.y, width: members_w, height: 1 }, tsp::Msg::Members);
+            }
         }
         spans.extend(tail);
         Line::from(spans)

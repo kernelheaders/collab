@@ -267,9 +267,12 @@ alone opens the list, including Antigravity models with the `google/`
 prefix. A move between providers starts a new conversation.
 `/effort @name high` sets how hard a member thinks.
 
-**Spend.** `/spend` shows what the group spent, in total, each day and
-for each member. Each provider's section shows only the current sign-in:
-on a plan, the plan and its limits; on an API key, the dollars spent.
+**Spend.** `/spend` separates USD reported by active providers from
+recorded tokens for members without a dollar report. Reported USD is an
+API-equivalent estimate, not a bill, and the USD total covers only the
+members that report it. Historical dollar charts are also partial. Each
+provider's section shows the current sign-in, with plan limits or separate
+API usage details.
 For Antigravity, it shows how much of each weekly quota is used and when
 it resets, if reported. The stream warns when a quota group goes above
 80% and again when it runs out. Open an Antigravity member's row to see

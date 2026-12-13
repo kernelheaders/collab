@@ -721,21 +721,21 @@ fn a_codex_member_s_limits_model_and_spend_are_its_own() {
     // openai/X is collab's: none with no plan's list
     assert!(!known_model("openai/gpt-6.2-astra") && known_model("opus") && !known_model("openai/") && !known_model("gpt-6"));
     assert!(known_model("anthropic/opus") && !known_model("anthropic/unknown") && !known_model("anthropic/openai/custom"));
+    let app = app();
     let mut a = Agent::new("carol", std::env::temp_dir(), None, None);
-    assert_eq!(spent(&a), "$0.00");
+    assert_eq!(app.usage_detail(&a), "Usage not recorded");
     a.harness = harness::Kind::OpenAi;
-    assert_eq!(spent(&a), "Using ChatGPT plan");
-    // one moved there keeps the dollars it spent before, as the total does
+    // Task accounting still carries older dollars, but the screen does not.
     a.carry(&[(1.5, 0)], Some(1.5));
-    assert_eq!(spent(&a), "$1.50 + Using ChatGPT plan");
-    // an OpenAI member's tokens, as openai_requests holds them
-    a.tokens = [225, 3_412_000, 2_900_000, 41_500];
-    assert_eq!(spent(&a), "$1.50 + Using ChatGPT plan · 3.4M in, 2.9M cached, 41K out in 225 requests");
+    assert_eq!(app.usage_detail(&a), "Usage not recorded");
+    use crate::harness::openai::pricing::Total;
+    app.hub.api_spend.record("carol", Total::count("fixture", false, 225, [3_412_000, 2_900_000, 41_500], 20_000));
+    assert_eq!(app.usage_detail(&a), "3.4M in (84% cached) · 41k out");
     // with no dollars, OpenAI usage still identifies whose plan it consumes
     let mut b = Agent::new("dan", std::env::temp_dir(), None, None);
     (b.harness, b.tokens) = (harness::Kind::OpenAi, [1, 41_200, 38_900, 812]);
-    assert_eq!(spent(&b), "Using ChatGPT plan · 41K in, 38K cached, 812 out in 1 request");
-    let details = app().member_facts(&b, "", 90).iter().map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
+    assert_eq!(requests(&b).as_deref(), Some("41K in, 38K cached, 812 out in 1 request"));
+    let details = app.member_facts(&b, "", 90).iter().map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
     assert!(details.contains("Using ChatGPT plan") && details.contains(harness::openai::MANAGE_USAGE), "{details}");
 }
 
@@ -2037,6 +2037,7 @@ fn a_claude_member_s_api_dollars_are_kept_apart_across_a_restart() {
     let mut all = Agent::new("carol", app.paths.root.clone(), None, None);
     all.carry(&[(4.0, 0)], Some(0.0));
     all.api_spent = 4.0;
+    all.reported_usd = Some(4.0);
     all.init = Some(agents::Init { key_source: "ANTHROPIC_API_KEY".into(), ..Default::default() });
     assert_eq!(app.spend_member_value(&all), "$4.00 API");
     // collab starts again, as its start reads a member back; its resumed
@@ -2050,7 +2051,7 @@ fn a_claude_member_s_api_dollars_are_kept_apart_across_a_restart() {
     app.agents[0].carry(&turns, base);
     app.agents[0].api_spent = api;
     // its route not known yet: no API dollars on its row
-    assert_eq!(shown(&app), ("login not known".into(), "Claude API · $1.50".into()));
+    assert_eq!(shown(&app), ("login not known".into(), "Claude API · usage not reported".into()));
     // its new process's first turn starts before its init: none, though
     // its end starts the compaction asked in it, on the key; the next turn
     // on its key adds its $1.00
@@ -4507,11 +4508,10 @@ fn spend_draws_the_costs_the_limits_and_who_worked_when() {
     let mut app = app();
     app.submit("/spend");
     assert!(matches!(app.panel, Some((Panel::Spend, 0))));
-    // five rows taller: the OpenAI section (gap, heading, plan row) and
-    // the Claude heading and plan row
-    let text = screen("spend", 80, 53, false).unwrap();
+    let text = screen("spend", 80, 60, false).unwrap();
     for said in [
-        "Spent $13.50   a merge $3.15 (mean of 4)",
+        "Usage · $8.60 · 3.5M tok",
+        "Reported USD per merge · $3.15 (mean of 4)",
         "│OpenAI   ",
         "│ChatGPT plan · subscription   ",
         "│Claude   ",
@@ -4524,12 +4524,11 @@ fn spend_draws_the_costs_the_limits_and_who_worked_when() {
     }
     let bob = text.lines().find(|row| row.contains("@bob · 95% · 190k of 200k tokens")).unwrap();
     let alice = text.lines().find(|row| row.contains("@alice · 41% · 82k of 200k tokens")).unwrap();
-    // on a plan a row names it, no dollars
-    assert!(bob.contains("Claude plan") && alice.contains("ChatGPT plan") && !alice.contains('$'), "{text}");
+    assert!(bob.contains("Claude plan") && bob.contains("$2.20 reported") && !alice.contains('$'), "{text}");
+    assert!(text.contains("3.4M in (84% cached)"), "{text}");
     let value_end = |row: &str| Span::raw(row.trim_end_matches('│').trim_end()).width();
     assert_eq!(value_end(bob), value_end(alice));
     assert!(text.find(alice).unwrap() < text.find("Manage ChatGPT usage").unwrap(), "{text}");
-    assert!(!text.contains("3.4M in"));
 }
 
 #[test]
@@ -4622,7 +4621,7 @@ fn spend_and_members_keep_api_estimates_and_limits_away_from_plan_usage() {
     // and on the key a row has the key's dollars only, not ann's $90.29
     assert!(!text.contains("ChatGPT plan") && !text.contains("Manage ChatGPT usage") && !text.contains("91%"), "{text}");
     let ann = text.lines().find(|r| r.contains("@ann ·")).unwrap();
-    assert!(ann.contains("$0.11 API") && !ann.contains("$90.29"), "{text}");
+    assert!(ann.contains("300k in") && !text.contains("$90.29"), "{text}");
     // the key's limits once, read as words, from whichever member sent the newest
     let newer = ApiLimits {
         tokens: ApiLimit { limit: Some(1_000_000), remaining: Some(962_537), reset: Some(Duration::from_millis(2247)) },
@@ -5343,7 +5342,7 @@ fn the_composer_and_status_bars_are_terns_and_their_segs_click() {
     click(&mut app, "Ctrl+O members");
     assert!(matches!(app.panel, Some((Panel::Members, _))));
     app.panel = None;
-    click(&mut app, "$0.00");
+    click(&mut app, "Spend");
     assert!(matches!(app.panel, Some((Panel::Spend, _))));
     app.panel = None;
     click(&mut app, "✉ messages");
@@ -6308,7 +6307,7 @@ fn a_click_on_a_member_in_the_status_line_peeks_and_open_opens_its_sheet() {
     assert!(app.panel == Some((Panel::Member(1), 0)));
     // its row, its session, then its newest entries, none of alice's
     let s = draw(&mut app);
-    for said in ["@bob", "spent $0.00", "claude-opus-5-5 · v2.1 · auto  collab  docs failed", "bob says 29"] {
+    for said in ["@bob", "Usage not recorded", "claude-opus-5-5 · v2.1 · auto  collab  docs failed", "bob says 29"] {
         assert!(s.contains(said), "{said}\n{s}");
     }
     assert!(!s.contains("alice says hi") && !s.contains("bob says 0 "), "{s}");
@@ -7436,7 +7435,7 @@ fn a_done_task_keeps_the_openai_requests_since_its_claim_as_tokens() {
     assert_eq!(app.agents[0].tokens, [4, 200, 160, 28]);
     app.set_model(0, "opus");
     assert_eq!((app.agents[0].harness, app.agents[0].tokens), (harness::Kind::Claude, [0; 4]));
-    assert!(!spent(&app.agents[0]).contains("in,"));
+    assert_eq!(requests(&app.agents[0]), None);
 }
 
 #[test]
@@ -7966,13 +7965,13 @@ fn the_status_line_has_each_member_short_and_the_panel_the_rest() {
     let text: String = app.status_line(Rect::default()).spans.iter().map(|s| s.content.as_ref()).collect();
     // the dot and the name, the context only once it fills up: what
     // each does and for how long is the dock's spinner row (poll 21)
-    assert_eq!(text, "⠋ alice   ⠋ bob context 75%   ⠋ carol   $0.00 · Ctrl+O members".replace('⠋', &text[..3]), "{text}");
+    assert_eq!(text, "⠋ alice   ⠋ bob context 75%   ⠋ carol   Spend · Ctrl+O members".replace('⠋', &text[..3]), "{text}");
     // too narrow: the context goes first, then the members are cut; the
     // spend and the key stay whole at the right
     let narrow = |w| -> String { app.status_line(Rect::new(0, 0, w, 1)).spans.iter().map(|s| s.content.as_ref()).collect() };
-    assert_eq!(narrow(55), "⠋ alice   ⠋ bob   ⠋ carol   $0.00 · Ctrl+O members".replace('⠋', &text[..3]));
+    assert_eq!(narrow(55), "⠋ alice   ⠋ bob   ⠋ carol   Spend · Ctrl+O members".replace('⠋', &text[..3]));
     app.layout.hits.borrow_mut().clear();
-    assert_eq!(narrow(39), "⠋ alice   ⠋ b…   $0.00 · Ctrl+O members".replace('⠋', &text[..3]));
+    assert_eq!(narrow(39), "⠋ alice   ⠋ b…   Spend · Ctrl+O members".replace('⠋', &text[..3]));
     // a click on bob's "b…" peeks at him; carol, cut away, has none
     let peeks: Vec<String> =
         app.layout.hits.borrow().iter().filter(|(_, m)| matches!(m, tsp::Msg::Peek(_))).map(|(r, m)| format!("{}+{} {m:?}", r.x, r.width)).collect();
@@ -7980,16 +7979,16 @@ fn the_status_line_has_each_member_short_and_the_panel_the_rest() {
     // a member's role, dim after its name; too narrow: the
     // role goes first, then the context
     app.hub.set_roles(vec![("bob".into(), Role::Reviewer)]);
-    assert_eq!(narrow(0), "⠋ alice   ⠋ bob reviewer context 75%   ⠋ carol   $0.00 · Ctrl+O members".replace('⠋', &text[..3]));
+    assert_eq!(narrow(0), "⠋ alice   ⠋ bob reviewer context 75%   ⠋ carol   Spend · Ctrl+O members".replace('⠋', &text[..3]));
     let role = app.status_line(Rect::default()).spans.into_iter().find(|s| s.content == "reviewer").map(|s| s.style.fg);
     assert_eq!(role, Some(Some(Color::DarkGray)));
-    assert_eq!(narrow(68), "⠋ alice   ⠋ bob context 75%   ⠋ carol   $0.00 · Ctrl+O members".replace('⠋', &text[..3]));
-    assert_eq!(narrow(55), "⠋ alice   ⠋ bob   ⠋ carol   $0.00 · Ctrl+O members".replace('⠋', &text[..3]));
+    assert_eq!(narrow(68), "⠋ alice   ⠋ bob context 75%   ⠋ carol   Spend · Ctrl+O members".replace('⠋', &text[..3]));
+    assert_eq!(narrow(55), "⠋ alice   ⠋ bob   ⠋ carol   Spend · Ctrl+O members".replace('⠋', &text[..3]));
     app.hub.set_roles(Vec::new());
     // one stopped says so: no other row does
     app.agents[2].status = Status::Exited;
     let text: String = app.status_line(Rect::default()).spans.iter().map(|s| s.content.as_ref()).collect();
-    assert!(text.contains("○ carol stopped   $"), "{text}");
+    assert!(text.contains("○ carol stopped   Spend"), "{text}");
     // Ctrl+O shows the one picked in full, beside its models and
     // efforts; Ctrl+T switches to the tasks, Esc closes
     app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
@@ -7999,7 +7998,7 @@ fn the_status_line_has_each_member_short_and_the_panel_the_rest() {
     for want in [
         "Members · @alice runs on Claude Code's default at default effort",
         "alice  Bash cargo test --release --all-targets 2>&1 | tail  for 2m",
-        "context 41% (82k of 200k tokens) · spent $0.00",
+        "context 41% (82k of 200k tokens) · Usage not recorded",
         &format!("✓ {:<21}Claude Code's own", "default"),
         "   anthropic/opus",
         "Effort  default · Claude Code's own",
@@ -8012,7 +8011,7 @@ fn the_status_line_has_each_member_short_and_the_panel_the_rest() {
     let Ok(mut term) = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30));
     let Ok(_) = term.draw(|f| app.draw(f));
     let shown = buffer_text(term.backend().buffer(), false);
-    for want in ["│   context 41% ", "│     (82k of 200k tokens) ", "│   spent $0.00 "] {
+    for want in ["│   context 41% ", "│     (82k of 200k tokens) ", "│   Usage not recorded "] {
         assert!(shown.contains(want), "{want:?} missing:\n{shown}");
     }
     app.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
@@ -10058,8 +10057,8 @@ fn an_openai_member_s_card_has_its_context_share_and_requests_and_keeps_them_pas
     app.agent_event(0, AgentEvent::Context(174_000, None));
     let at = app.agents[0].last_at.expect("the last request has an end time");
     assert!(at > 0 && at <= harness::openai::turn::now_ms());
-    let card = |app: &App| (context_span(app.agents[0].context, app.agents[0].window).unwrap().0, spent(&app.agents[0]));
-    let now = ("63%".to_owned(), "Using ChatGPT plan · 343K in, 341K cached, 3K out in 2 requests".to_owned());
+    let card = |app: &App| (context_span(app.agents[0].context, app.agents[0].window).unwrap().0, requests(&app.agents[0]).unwrap_or_default());
+    let now = ("63%".to_owned(), "343K in, 341K cached, 3K out in 2 requests".to_owned());
     assert_eq!(card(&app), now);
     // a restart in the turn, before its end, with an older session's turn
     // kept by the same name: the card as it was, before the member starts;

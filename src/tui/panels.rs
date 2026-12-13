@@ -681,15 +681,21 @@ impl App {
         } else if compacted(a) {
             facts.push(vec![Span::styled("context compacted", dim)]);
         }
+        facts.push(vec![Span::styled(self.usage_detail(a), dim)]);
+        if let Some(calls) = requests(a) {
+            facts.push(vec![Span::styled(calls, dim)]);
+        }
         if self.uses_api(a) {
             if let Some(cost) = self.spend_api(a) {
-                facts.push(vec![Span::styled(format!("API · {cost}"), dim)]);
+                facts.push(vec![Span::styled(format!("OpenAI API estimate · {cost}"), dim)]);
             }
             if let Some(limits) = self.openai_limits(a) {
                 facts.push(vec![Span::styled(limits, dim)]);
             }
         } else {
-            facts.push(vec![Span::styled(format!("spent {}", spent(a)), dim)]);
+            if let Some(plan) = a.harness.features().plan_price {
+                facts.push(vec![Span::styled(plan, dim)]);
+            }
             if a.harness.features().billing == harness::Billing::Collab
                 && let Some(provider) = harness::provider::Provider::for_kind(a.harness)
             {
@@ -783,9 +789,7 @@ impl App {
             if a.window > 0 {
                 facts.push(format!("{} tokens", of_window(a)));
             }
-            if a.cost() > 0.0 {
-                facts.push(format!("${:.2}", a.cost()));
-            }
+            facts.extend(self.member_usage(a).map(MemberUsage::detail));
             facts.extend(requests(a));
             facts.extend(self.openai_limits(a));
             if !calls.is_empty() {

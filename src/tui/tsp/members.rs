@@ -207,9 +207,7 @@ impl App {
         if a.window > 0 {
             facts.push(super::super::context_words(a));
         }
-        if a.cost() > 0.0 {
-            facts.push(format!("${:.2}", a.cost()));
-        }
+        facts.extend(self.member_usage(a).map(super::super::MemberUsage::detail));
         facts.extend(super::super::requests(a));
         facts.extend(self.openai_limits(a));
         if !all.is_empty() {
@@ -307,8 +305,8 @@ impl App {
         } else if a.context > 0 {
             stats.insert("tokens".into(), a.context.into());
         }
-        if a.cost() > 0.0 {
-            stats.insert("cost".into(), a.cost().into());
+        if let Some(usd) = a.reported_usd {
+            stats.insert("cost".into(), usd.into());
         }
         if let Some(t) = a.doing_for() {
             stats.insert("age".into(), (t.elapsed().as_millis() as u64).into());
@@ -332,6 +330,9 @@ impl App {
         let mut facts = Vec::new();
         if a.window > 0 {
             facts.push(super::super::context_words(a));
+        }
+        if let Some(tokens @ super::super::MemberUsage::Tokens(_)) = self.member_usage(a) {
+            facts.push(tokens.detail());
         }
         facts.extend(super::super::requests(a));
         facts.extend(self.openai_limits(a));

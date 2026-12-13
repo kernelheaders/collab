@@ -70,18 +70,28 @@ impl App {
         let stat = |label: &str, value: String, sub: String| ui::StatItem::new(label.to_owned(), value).sub(sub);
         // short words: the sheet's tiles are narrow
         let mut stats = Vec::new();
-        if let Some((label, total)) = super::super::spend_total(&members) {
-            stats.push(stat(label, format!("${total:.2}"), "in all".to_owned()));
+        let usage = self.group_usage(members.iter().copied());
+        if let Some(usd) = usage.usd {
+            stats.push(stat("Reported USD", format!("${usd:.2}"), "from reports".to_owned()));
+        }
+        if let Some(tokens) = usage.tokens {
+            stats.push(stat("Recorded tokens", super::super::short_count(tokens), "input + output".to_owned()));
+        }
+        if usage.unmeasured > 0 {
+            stats.push(stat("Unmeasured", usage.unmeasured.to_string(), "members".to_owned()));
         }
         if !merges.is_empty() {
-            stats.push(stat("Merge", format!("${:.2}", mean(&merges)), format!("mean of {}", merges.len())));
+            stats.push(stat("USD per merge", format!("${:.2}", mean(&merges)), format!("mean of {}", merges.len())));
         }
         if !tasks.is_empty() {
-            stats.push(stat("Task", format!("${:.2}", mean(&tasks)), format!("mean of {}", tasks.len())));
+            stats.push(stat("USD per task", format!("${:.2}", mean(&tasks)), format!("mean of {}", tasks.len())));
         }
         let mut rows: Vec<Node<Msg>> = Vec::new();
         if !stats.is_empty() {
             rows.push(ui::stats(stats).key("stats").into());
+        }
+        if usage.usd.is_some() || !merges.is_empty() || !tasks.is_empty() || self.days.iter().any(|&(_, n)| n > 0.0) {
+            rows.push(ui::text(ui::span(super::super::REPORTED_USD_SCOPE).style(ui::Token::Dim)).key("usage-scope").into());
         }
         // a section per provider under its heading, of the login used now;
         // one with nothing to show has none
@@ -117,7 +127,7 @@ impl App {
             let shown = &merges[merges.len().saturating_sub(MERGE_POINTS)..];
             let points: Vec<_> = shown.iter().map(|&value| ui::Point { value, ..ui::Point::default() }).collect();
             let last = if shown.len() < merges.len() { format!(", the {} highest-numbered tasks", shown.len()) } else { String::new() };
-            let summary = format!("each merge's group cost{last}, ${:.2} → ${:.2}", shown[0], shown[shown.len() - 1]);
+            let summary = format!("Reported USD per merge{last} · ${:.2} → ${:.2}", shown[0], shown[shown.len() - 1]);
             rows.push(ui::chart(ui::ChartKind::Line).series(points).summary(summary).unit("$").last(true).key("merges").into());
         }
         // what the group spent each day, from the turns kept, so it outlives
@@ -132,7 +142,7 @@ impl App {
             // day is yesterday
             let (last, spent) = days[days.len() - 1];
             let when = if last == chrono::Local::now().date_naive() { "today".to_owned() } else { last.format("%b %-d").to_string() };
-            let summary = format!("spent each day, the last {}; {when} ${spent:.2}", days.len());
+            let summary = format!("Reported USD by day · {when} ${spent:.2}");
             rows.push(ui::chart(ui::ChartKind::Bars).series(bars).summary(summary).key("days").into());
         }
         self.context_chart(&mut rows);
@@ -151,8 +161,10 @@ impl App {
             } else {
                 ""
             };
-            let context = format!("· {}{mark}", super::super::spend_context(a));
-            list = list.child(ui::item(label).key(i).detail(context).value(self.spend_member_value(a)));
+            let route = self.spend_member_value(a);
+            let route = if self.uses_api(a) { format!("OpenAI API estimate · {route}") } else { route };
+            let context = format!("· {}{mark} · {route}", super::super::spend_context(a));
+            list = list.child(ui::item(label).key(i).detail(context).value(self.usage_detail(a)));
             if let Some(text) = super::super::spend_tokens(a, shown) {
                 list = list.child(ui::item(text).key("counts").disabled(true));
             }

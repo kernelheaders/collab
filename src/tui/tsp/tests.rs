@@ -2077,9 +2077,9 @@ fn the_spend_seg_opens_what_the_group_spent() {
     let tiles = o["c"][0]["p"]["items"].as_array().unwrap();
     assert_eq!(tiles.len(), 1);
     assert_eq!(tiles[0]["value"], serde_json::json!("$1.50"));
-    let members = o["c"][1].to_string();
-    // alice's route is not known: her row has no dollars
-    assert!(members.contains("@alice") && members.contains("login not known") && members.contains("130k of 1m tokens"), "{members}");
+    let members = o["c"].as_array().unwrap().iter().find(|n| n["p"]["key"] == "members").unwrap().to_string();
+    // Alice's login route is unknown but her reported USD is known.
+    assert!(members.contains("@alice") && members.contains("$1.50 reported") && members.contains("login not known"), "{members}");
     // each merge's group cost and each task's cost: their means, and
     // the merges in task order as a line
     // a cost never counted, $0, is no task's cost
@@ -2094,13 +2094,13 @@ fn the_spend_seg_opens_what_the_group_spent() {
     assert_eq!(
         said,
         [
-            (serde_json::json!("Spent"), serde_json::json!("$1.50"), serde_json::json!("in all")),
-            (serde_json::json!("Merge"), serde_json::json!("$3.00"), serde_json::json!("mean of 2")),
-            (serde_json::json!("Task"), serde_json::json!("$1.00"), serde_json::json!("mean of 1")),
+            (serde_json::json!("Reported USD"), serde_json::json!("$1.50"), serde_json::json!("from reports")),
+            (serde_json::json!("USD per merge"), serde_json::json!("$3.00"), serde_json::json!("mean of 2")),
+            (serde_json::json!("USD per task"), serde_json::json!("$1.00"), serde_json::json!("mean of 1")),
         ]
     );
-    let chart = o["c"][1].to_string();
-    assert!(chart.contains("$4.00 → $2.00"), "{chart}");
+    let chart = o["c"].as_array().unwrap().iter().find(|n| n["p"]["key"] == "merges").unwrap().to_string();
+    assert!(chart.contains("Reported USD per merge · $4.00 → $2.00"), "{chart}");
     // each member's context at its turns' ends: a compaction is a drop,
     // the merge's threshold a mark
     app.agents[0].on_turn_end(Some(1.5), 0);
@@ -2133,16 +2133,17 @@ fn the_spend_seg_opens_what_the_group_spent() {
     }
     let o = sheet(&app);
     assert_eq!(o["c"][0]["p"]["items"][1]["sub"], serde_json::json!(format!("mean of {}", MERGE_POINTS + 2)));
-    let p = &o["c"][1]["p"];
+    let merge = |o: &serde_json::Value| o["c"].as_array().unwrap().iter().find(|n| n["p"]["key"] == "merges").unwrap()["p"].clone();
+    let p = merge(&o);
     assert_eq!(p["series"].as_array().unwrap().len(), MERGE_POINTS);
-    let summary = format!("each merge's group cost, the {MERGE_POINTS} highest-numbered tasks, $10.00 → ${:.2}", (9 + MERGE_POINTS) as f64);
+    let summary = format!("Reported USD per merge, the {MERGE_POINTS} highest-numbered tasks · $10.00 → ${:.2}", (9 + MERGE_POINTS) as f64);
     assert_eq!(p["summary"], serde_json::json!(summary));
     // a low-numbered task merged last: in the tile's mean, not in the
     // line of the highest-numbered tasks, as its summary says
     app.hub.add_metric(5, "collab", "group cost", 50.0, Some("$"), None, None).unwrap();
     let o = sheet(&app);
     assert_eq!(o["c"][0]["p"]["items"][1]["sub"], serde_json::json!(format!("mean of {}", MERGE_POINTS + 3)));
-    let p = &o["c"][1]["p"];
+    let p = merge(&o);
     assert_eq!((p["series"].as_array().unwrap().len(), &p["summary"]), (MERGE_POINTS, &serde_json::json!(summary)));
     app.key(KeyEvent::from(KeyCode::Esc));
     assert!(app.panel.is_none());
@@ -3010,18 +3011,18 @@ fn the_spend_sheet_charts_the_days_once_a_turn_spent() {
     let mut app = app();
     app.panel = Some((Panel::Spend, 0));
     let sheet = |app: &App| app.view().regions()[2].unwrap().child_nodes()[0].to_json().to_string();
-    assert!(!sheet(&app).contains("spent each day"));
+    assert!(!sheet(&app).contains("Reported USD by day"));
     // a member's first turn counts none: its cost may be from before
     let end = |app: &mut App, cost: f64| {
         app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(cost), window: 0, error: String::new(), retry: Never });
     };
     end(&mut app, 1.0);
-    assert!(!sheet(&app).contains("spent each day"));
+    assert!(!sheet(&app).contains("Reported USD by day"));
     // the next adds its spend to today's as it ends
     end(&mut app, 1.75);
     let s = sheet(&app);
     let today = chrono::Local::now().format("%b %-d").to_string();
-    for want in ["spent each day, the last 14; today $0.75", &format!("{today}: $0.75")] {
+    for want in ["Reported USD by day · today $0.75", &format!("{today}: $0.75")] {
         assert!(s.contains(want), "{want} missing: {s}");
     }
 }
@@ -3052,7 +3053,7 @@ fn the_api_view_has_no_plan_limit_or_plan_link() {
     });
     let view = |app: &App| app.spend().iter().map(|n| n.to_json().to_string()).collect::<String>();
     let api = view(&app);
-    for want in ["limits-OpenAI", "OpenAI API", "price unknown", "\"requests 17 left\"", "\"API · price unknown\""] {
+    for want in ["limits-OpenAI", "OpenAI API", "price unknown", "\"requests 17 left\"", "100 in (0% cached) · 10 out"] {
         assert!(api.contains(want), "{want}: {api}");
     }
     // an earlier plan request does not keep the plan row
@@ -3067,12 +3068,12 @@ fn the_api_view_has_no_plan_limit_or_plan_link() {
     let plan = view(&app);
     assert!(plan.contains("Manage ChatGPT usage") && plan.contains("91%") && !plan.contains("17 left"), "{plan}");
     // on the plan no API dollars, though some are kept
-    assert!(plan.contains("\"ChatGPT plan\"") && !plan.contains("OpenAI API") && !plan.contains("api-exclusions"), "{plan}");
+    assert!(plan.contains("· ChatGPT plan\"") && !plan.contains("OpenAI API") && !plan.contains("api-exclusions"), "{plan}");
     // signed out: no plan, no limits, one line that says so
     app.sign_stamp.2 = false;
     let out = view(&app);
     assert!(!out.contains("ChatGPT plan") && !out.contains("91%") && !out.contains("Manage ChatGPT usage"), "{out}");
-    assert!(out.contains("\"signed-out\"") && out.contains("\"not signed in\""), "{out}");
+    assert!(out.contains("\"signed-out\"") && out.contains("· not signed in\""), "{out}");
 
     // no OpenAI member and no key: no OpenAI section
     app.limits.clear();
@@ -5090,6 +5091,30 @@ fn the_composer_bar_shows_what_the_group_has_spent() {
 }
 
 #[test]
+fn both_footers_separate_reported_usd_from_recorded_tokens() {
+    use crate::harness::openai::pricing::Total;
+    use ratatui::layout::Rect;
+    use unicode_width::UnicodeWidthStr;
+    let mut app = App::offline(&["alice", "bob", "carol"]);
+    app.agents[0].on_turn_end(Some(0.0), 0);
+    app.agents[1].carry(&[(90.29, 0)], Some(90.29));
+    app.agents[1].harness = crate::harness::Kind::OpenAi;
+    app.hub.api_spend.record("bob", Total::count("fixture", true, 1, [12_400_000, 12_152_000, 88_000], 12_400_000));
+    let text = |width| app.status_line(Rect::new(0, 0, width, 1)).spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+    let bar = app.composer_bar(true).to_json().to_string();
+    for words in [&text(100), &bar] {
+        assert!(words.contains("$0.00 · 12.5M tok · 1 unmeasured") && !words.contains("90.29"), "{words}");
+    }
+    let narrow = text(26);
+    assert!(narrow.width() <= 26 && !narrow.contains('$') && narrow.contains("Spend"), "{narrow}");
+    assert!(text(10).width() <= 10);
+    let sheet = app.spend().iter().map(|n| n.to_json().to_string()).collect::<String>();
+    for want in ["Reported USD", "Recorded tokens", "Unmeasured", "12.4M in (98% cached) · 88k out"] {
+        assert!(sheet.contains(want), "{want}: {sheet}");
+    }
+}
+
+#[test]
 fn ctrl_g_keeps_no_pick_an_empty_enter_would_open_unseen() {
     let mut app = app();
     app.posted(crate::runtime::hub::Posted {
@@ -6901,7 +6926,7 @@ fn spend_says_a_claude_member_on_an_api_key_and_that_its_limits_do_not_come() {
     for both in [&text, &tern] {
         assert!(both.contains("Claude API · $0.00") && both.contains(CLAUDE_NO_LIMITS), "{both}");
         assert!(!both.contains("5-hour limit") && !both.contains(CLAUDE_PLAN), "{both}");
-        assert!(!both.contains("$6.40") && !both.contains("$2.20"), "{both}");
+        assert!(both.contains("$6.40 reported") && both.contains("$2.20 reported"), "{both}");
     }
     assert!(tern.contains(api), "{tern}");
     // a Console login and a key: both the API
@@ -6919,7 +6944,7 @@ fn spend_says_a_claude_member_on_an_api_key_and_that_its_limits_do_not_come() {
     assert!(row(&text, "@claude ·").contains("Claude plan") && row(&text, "@bob ·").contains("Claude plan"), "{text}");
     for both in [&text, &tern] {
         assert!(both.contains(CLAUDE_PLAN) && both.contains("5-hour limit"), "{both}");
-        assert!(!both.contains("Claude API") && !both.contains(CLAUDE_NO_LIMITS) && !both.contains("$6.40"), "{both}");
+        assert!(!both.contains("Claude API") && !both.contains(CLAUDE_NO_LIMITS), "{both}");
     }
     // one on a key, one on the subscription: the section says the route
     // is not known and shows neither; each row its own route
