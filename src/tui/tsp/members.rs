@@ -18,18 +18,43 @@
 use super::*;
 
 impl App {
-    /// The members as tern's tray: a card each, in the group's order so
-    /// none moves when another starts or ends a turn, then a card for each
-    /// shell one runs in the background; quiet (its dots) while none works,
-    /// asks or runs a shell.
+    fn member_failure(&self, i: usize, a: &Agent) -> Option<&'static str> {
+        if a.status != Status::Asking && self.waits_for_sign_in(&a.name) {
+            return Some("Sign-in required");
+        }
+        match (a.status, self.surface.member_failures.get(&i)) {
+            (Status::Idle, _) if a.limited => Some("Usage limit reached"),
+            (Status::Idle, Some(MemberFailure::Turn)) => Some("Turn failed"),
+            (Status::Exited, Some(MemberFailure::Launch)) => Some("Could not start"),
+            (Status::Exited, Some(MemberFailure::Stopped)) => None,
+            (Status::Exited, _) if a.crashed => Some("Process exited"),
+            _ => None,
+        }
+    }
+
+    /// Keep the group order among members with equal urgency. Do not use
+    /// the time of a member's last activity as a tie breaker.
+    pub(super) fn urgent_members(&self) -> Vec<(usize, &Agent, Option<&'static str>)> {
+        let mut members: Vec<_> = self.agents.iter().enumerate().filter(|(_, a)| !a.removed).map(|(i, a)| (i, a, self.member_failure(i, a))).collect();
+        members.sort_by_key(|(_, a, failure)| match a.status {
+            Status::Asking => 0,
+            _ if failure.is_some() => 1,
+            Status::Working | Status::NotStarted => 2,
+            Status::Idle | Status::Exited => 3,
+        });
+        members
+    }
+
+    /// The members in urgency order, then their background shells and
+    /// subagents. Keep a failed member visible while it needs attention.
     pub(super) fn tray(&self, board: &str) -> Node<Msg> {
-        let members: Vec<&Agent> = self.agents.iter().filter(|a| !a.removed).collect();
+        let members = self.urgent_members();
         let quiet = self.quiet();
         let value = |a: &tern_sdk::wire::Action| a.value.as_ref().and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-        let jobs: Vec<(&Agent, &Job)> = members.iter().flat_map(|&a| a.jobs.iter().map(move |j| (a, j))).collect();
+        let jobs: Vec<(&Agent, &Job)> = self.agents.iter().filter(|a| !a.removed).flat_map(|a| a.jobs.iter().map(move |j| (a, j))).collect();
         let run = |a: &Agent, j: &Job| self.watched.get(&job_ref(a, j)).and_then(|r| r.as_deref());
-        let peek = self.peek.as_deref().and_then(|n| match members.iter().find(|a| a.name == n) {
-            Some(a) => Some(self.peek_at(a, board)),
+        let peek = self.peek.as_deref().and_then(|n| match members.iter().find(|(_, a, _)| a.name == n) {
+            Some((_, a, failure)) => Some(self.peek_at(a, board, *failure)),
             None => jobs.iter().find(|(a, j)| job_ref(a, j) == n).map(|&(a, j)| job_peek(a, j, run(a, j))),
         });
         let mut tray = ui::col()
@@ -37,7 +62,7 @@ impl App {
             .role("omp.tray")
             .hidden(members.is_empty())
             .prop("quiet", quiet)
-            .children(members.into_iter().map(|a| tray_card(a, self.hub.role(&a.name), board)))
+            .children(members.into_iter().map(|(_, a, failure)| tray_card(a, self.hub.role(&a.name), board, failure)))
             .children(jobs.into_iter().map(|(a, j)| job_card(a, j, run(a, j))))
             .children(self.subs().map(|(id, e)| sub_card(&self.agents[e.agent.unwrap_or_default()], id, e)));
         if let Some(peek) = peek {
@@ -103,10 +128,14 @@ impl App {
         }
     }
 
-    /// Whether the tray is folded to its dots: no member works, asks or
-    /// runs a shell or a subagent in the background.
+    /// Fold to dots while no member works, asks, fails or runs a background job.
     pub(super) fn quiet(&self) -> bool {
-        !self.agents.iter().any(|a| !a.removed && (matches!(a.status, Status::Working | Status::Asking) || !a.jobs.is_empty())) && self.subs().next().is_none()
+        !self
+            .agents
+            .iter()
+            .enumerate()
+            .any(|(i, a)| !a.removed && (matches!(a.status, Status::Working | Status::Asking) || !a.jobs.is_empty() || self.member_failure(i, a).is_some()))
+            && self.subs().next().is_none()
     }
 
     /// The subagents members sent to the background that still run, each
@@ -125,10 +154,11 @@ impl App {
     /// The closer look at a member's card, inside the tray: its name, what
     /// it holds, its turn's time and its buttons, then the task it holds
     /// and its last tool calls, the running one timed live.
-    fn peek_at(&self, a: &Agent, board: &str) -> Node<Msg> {
-        let (status, _) = tray_status(a);
+    fn peek_at(&self, a: &Agent, board: &str, failure: Option<&str>) -> Node<Msg> {
+        let (status, _) = tray_status(a, failure.is_some());
+        let working = matches!(a.status, Status::Working | Status::Asking);
         let me = format!("@{}", a.name);
-        let mut meta = vec![activity(a)];
+        let mut meta = vec![failure.map_or_else(|| activity(a), str::to_owned)];
         meta.extend(super::super::context_span(a.context, a.window).map(|(share, _)| format!("context {share}")));
         let mut meta = meta.join(" · ");
         with_cache_state(a, |cache| {
@@ -150,11 +180,11 @@ impl App {
                     .prop("grow", 1)
                     .prop("shrink", 1),
             );
-        if let Some(t) = a.doing_for().filter(|_| status == "running" || a.doing_since.is_some()) {
+        if let Some(t) = a.doing_for().filter(|_| working || a.doing_since.is_some()) {
             head = head.child(ui::node("elapsed").key("time").role("omp.tray.time").prop("age", t.elapsed().as_millis() as u64));
         }
         head = head.child(ui::button("Open").key("open").keys(["enter"]).on_click(Msg::Open(a.name.clone())));
-        if status == "running" {
+        if working {
             // a word into its turn: "!@name " in the composer cuts in
             head = head.child(ui::button("Steer").key("steer").on_click(Msg::Steer(a.name.clone())));
             head = head.child(ui::button("Stop turn").key("stop").on_click(Msg::Stop(a.name.clone())));
@@ -465,15 +495,15 @@ impl App {
     /// over its row (state, task, context, spend). A click switches at once.
     pub(super) fn members_picker(&self) -> Node<Msg> {
         use ui::{PickerItem, Scope};
-        let members: Vec<(usize, &Agent)> = self.agents.iter().enumerate().filter(|(_, a)| !a.removed).collect();
-        let picked = members.iter().find(|(_, a)| Some(&a.name) == self.crew.as_ref()).or(members.first()).copied();
+        let members = self.urgent_members();
+        let picked = members.iter().find(|(_, a, _)| Some(&a.name) == self.crew.as_ref()).or_else(|| members.iter().min_by_key(|(i, _, _)| i)).copied();
         let scopes: Vec<Scope> = members
             .iter()
-            .map(|(_, a)| {
+            .map(|(_, a, failure)| {
                 let dot = match a.status {
-                    Status::Working => ui::Tone::Success,
                     Status::Asking => ui::Tone::Warning,
-                    Status::Exited if a.crashed => ui::Tone::Error,
+                    _ if failure.is_some() => ui::Tone::Error,
+                    Status::Working => ui::Tone::Success,
                     Status::Idle | Status::NotStarted | Status::Exited => ui::Tone::Muted,
                 };
                 Scope {
@@ -494,7 +524,7 @@ impl App {
             .scopes(scopes)
             .on_action_with("scope", |a| Msg::Crew(a.value.as_ref().and_then(|v| v.as_str()).unwrap_or_default().to_owned()))
             .on_action("close", Msg::ClosePanel);
-        let Some((i, a)) = picked else {
+        let Some((i, a, _)) = picked else {
             return picker.empty("no members").into();
         };
         let model = a.model.as_deref().unwrap_or("default");

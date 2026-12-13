@@ -271,7 +271,7 @@ impl App {
             }
         }
         let mut lanes: Vec<TapeLane> = Vec::new();
-        for (i, a) in self.agents.iter().enumerate().filter(|(_, a)| !a.removed) {
+        for (i, a, failure) in self.urgent_members() {
             let mut spans: Vec<TapeSpan> = Vec::new();
             for &n in calls[i].iter().rev() {
                 let e = &self.entries[n];
@@ -300,7 +300,7 @@ impl App {
             }
             // its spend beside its name, as omp's lanes have it
             let meta = if a.cost() > 0.0 { format!("${:.2}", a.cost()) } else { String::new() };
-            lanes.push(TapeLane { key: a.name.clone(), name: format!("@{}", a.name), member: true, status: tray_status(a).0, meta, spans });
+            lanes.push(TapeLane { key: a.name.clone(), name: format!("@{}", a.name), member: true, status: tray_status(a, failure.is_some()).0, meta, spans });
         }
         // a lane per task the group moved since the stream began: where its
         // time went, at work, in its check, in review, waiting for its merge

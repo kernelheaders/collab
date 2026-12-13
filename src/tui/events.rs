@@ -318,6 +318,9 @@ impl App {
             a.works();
             a.since.get_or_insert_with(Instant::now);
         }
+        if a.status == Status::Working && !self.surface.member_failures.is_empty() {
+            self.surface.member_failures.remove(&i);
+        }
         match e {
             AgentEvent::McpNotice(text) => {
                 let mut text = secrets::mask(&text);
@@ -710,6 +713,7 @@ impl App {
             }
             AgentEvent::Window(window) => self.agents[i].window = window,
             AgentEvent::TurnEnd { is_error, cost, window, error } => {
+                self.surface.member_failures.remove(&i);
                 let a = &mut self.agents[i];
                 let read_quota = a.harness.features().billing == harness::Billing::Quota && !a.stopped && !self.waiting && !self.paused;
                 let reported = std::mem::take(&mut a.compaction_usage_reported);
@@ -828,6 +832,7 @@ impl App {
                     // later when the error is one that passes
                     let tries = self.events.retries.get(&name).copied().unwrap_or(0);
                     let mut text = format!("@{name}'s turn failed: {error}");
+                    let mut retrying = false;
                     // the ChatGPT plan's usage limit: no request until the
                     // person chooses Retry, as OpenAI's errors page asks
                     self.agents[i].limited = harness::provider::Provider::usage_limited(&error);
@@ -842,6 +847,7 @@ impl App {
                     } else if let Some(after) = retry_after(&error, tries)
                         && let Some(tx) = self.tx.clone()
                     {
+                        retrying = true;
                         self.events.retries.insert(name.clone(), tries + 1);
                         let at = chrono::Local::now() + chrono::TimeDelta::from_std(after).unwrap_or_default();
                         text = format!("{text}; collab retries at {}", at.format("%H:%M"));
@@ -850,6 +856,9 @@ impl App {
                             thread::sleep(after);
                             let _ = tx.send(Ev::Retry(who, tries + 1));
                         });
+                    }
+                    if self.tern && !retrying && !self.agents[i].limited {
+                        self.surface.member_failures.insert(i, tsp::MemberFailure::Turn);
                     }
                     let ix = self.entry(&name, Some(i), Kind::Info, text, error);
                     if report && self.agents[i].limited {
@@ -1139,6 +1148,13 @@ impl App {
                 } else {
                     false
                 };
+                if self.tern && self.agents[i].stopped {
+                    self.surface.member_failures.insert(i, tsp::MemberFailure::Stopped);
+                } else if self.tern && launch_failed {
+                    self.surface.member_failures.insert(i, tsp::MemberFailure::Launch);
+                } else {
+                    self.surface.member_failures.remove(&i);
+                }
                 // one that ran, not one that failed to start, is started again
                 // for what waits for it; the message a start was for waits
                 // with the rest

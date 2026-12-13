@@ -73,6 +73,8 @@ pub(super) struct State {
     no_tray: bool,
     /// A local reply to a tray action Collab cannot carry out.
     tray_notice: Option<(usize, String, Instant)>,
+    /// Turn and launch failures, or a process exit after /stop. No provider text.
+    pub(super) member_failures: std::collections::HashMap<usize, MemberFailure>,
     /// The position in sent messages and the draft to restore after recall.
     recall: Option<(usize, String)>,
     /// The composer's draft while a post is open for a reply.
@@ -83,6 +85,14 @@ pub(super) struct State {
     shots: std::collections::HashMap<String, Option<(String, f64, f64)>>,
     /// The Tape's task lanes and next message ID when they were read.
     flow_lanes: std::cell::RefCell<(i64, Vec<tape::TaskLane>)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum MemberFailure {
+    Turn,
+    Launch,
+    /// Some providers stop a turn by exiting their process.
+    Stopped,
 }
 
 impl State {

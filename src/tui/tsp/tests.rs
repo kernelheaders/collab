@@ -2,6 +2,11 @@ use super::super::tests::app;
 use super::review::in_review;
 use super::tape::task_lanes;
 use super::*;
+use crate::tui::{AgentEvent, Value};
+
+fn tray_card(a: &Agent, role: Option<crate::runtime::hub::Role>, board: &str) -> Node<Msg> {
+    super::cards::tray_card(a, role, board, None)
+}
 
 /// Deterministic transcript for Tern's hover and clipboard scenario.
 #[test]
@@ -1069,10 +1074,10 @@ fn a_todo_list_shows_as_a_checklist() {
     // the member's tray card says where it is in it
     assert_eq!(app.agents[0].plan.as_deref(), Some("0/1 · Committing"));
     app.agents[0].status = Status::Working;
-    assert!(super::cards::tray_card(&app.agents[0], None, "").to_json().to_string().contains("0/1 · Committing"));
+    assert!(tray_card(&app.agents[0], None, "").to_json().to_string().contains("0/1 · Committing"));
     // idle, its plan left open says nothing: it is not at work on it
     app.agents[0].status = Status::Idle;
-    assert!(!super::cards::tray_card(&app.agents[0], None, "").to_json().to_string().contains("Committing"));
+    assert!(!tray_card(&app.agents[0], None, "").to_json().to_string().contains("Committing"));
     // another member's plan leaves this one's be
     let theirs = serde_json::json!({ "todos": [{ "content": "Review", "activeForm": "Reviewing", "status": "in_progress" }] });
     app.spawn("bob");
@@ -3230,7 +3235,7 @@ fn effort_sets_how_hard_a_member_thinks_from_a_picker() {
 #[test]
 fn a_crashed_member_s_card_is_in_error_tone_and_a_stopped_one_s_muted() {
     let mut app = app();
-    let card = |app: &App| tray_card(&app.agents[0], None, "").to_json();
+    let card = |app: &App| tray_cards(app).remove(0);
     let dot = |app: &App| {
         let picker = app.members_picker().to_json().to_string();
         let at = picker.find(r#""id":"alice""#).unwrap();
@@ -3247,7 +3252,160 @@ fn a_crashed_member_s_card_is_in_error_tone_and_a_stopped_one_s_muted() {
     assert_eq!(card(&app)["p"]["tone"], "error");
     assert_eq!(dot(&app), "error");
     assert_eq!(crate::tui::dot(&app.agents[0]).1, ratatui::style::Color::Red);
-    assert!(card(&app).to_string().contains("crashed"));
+    assert!(card(&app).to_string().contains("Process exited"));
+    assert_eq!(card(&app)["p"]["status"], "failed");
+}
+
+fn mixed_tray() -> App {
+    let mut app = App::offline(&["idle", "first", "broken", "approval", "second"]);
+    app.tern = true;
+    for (a, status) in app.agents.iter_mut().zip([Status::Idle, Status::Working, Status::Working, Status::Working, Status::Working]) {
+        a.status = status;
+    }
+    app.agent_event(2, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "Private account fixture".into() });
+    app.agent_event(
+        3,
+        AgentEvent::Ask {
+            request_id: "permission".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command":"cargo fmt --check"}),
+            suggestions: Value::Null,
+        },
+    );
+    app
+}
+
+fn tray_cards(app: &App) -> Vec<serde_json::Value> {
+    app.tray("").to_json()["c"].as_array().unwrap().iter().filter(|node| node["p"]["item"] == "agent").cloned().collect()
+}
+
+#[test]
+fn tern_member_priority_is_stable_in_all_three_views() {
+    let mut app = mixed_tray();
+    let order = |app: &App| tray_cards(app).iter().map(|card| card["p"]["ref"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let expected = ["approval", "broken", "first", "second", "idle"];
+    assert_eq!(order(&app), expected);
+    assert_eq!(app.tape_lanes().2.iter().filter(|lane| lane.member).map(|lane| lane.key.as_str()).collect::<Vec<_>>(), expected);
+    let picker = app.members_picker().to_json();
+    assert_eq!(picker["p"]["scopes"].as_array().unwrap().iter().map(|scope| scope["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+    let cards = tray_cards(&app);
+    assert_eq!(cards[0]["p"]["status"], "running");
+    assert_eq!(cards[0]["p"]["waiting"], true);
+    assert_eq!(cards[1]["p"]["status"], "failed");
+    assert!(cards[1].to_string().contains("Turn failed"));
+    assert!(!cards[1].to_string().contains("Private account fixture"));
+
+    // Ten turn ends: only first crosses a priority boundary. Its neighbours
+    // keep their relative order and another frame does not move any card.
+    for round in 0..10 {
+        app.agents[1].works();
+        assert_eq!(order(&app), expected);
+        app.agents[4].doing = Some(format!("Call {round}"));
+        assert_eq!(order(&app), expected);
+        app.agent_event(1, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+        assert_eq!(order(&app), ["approval", "broken", "second", "idle", "first"]);
+        assert_eq!(order(&app), ["approval", "broken", "second", "idle", "first"]);
+    }
+}
+
+#[test]
+fn tern_tray_failure_clears_after_recovery_and_does_not_treat_stop_as_failure() {
+    let mut app = App::offline(&["alice"]);
+    app.tern = true;
+    app.agent_event(0, AgentEvent::LaunchFailed("Private path fixture".into()));
+    assert!(!app.quiet());
+    let cards = tray_cards(&app);
+    assert_eq!(cards[0]["p"]["status"], "failed");
+    assert!(cards[0].to_string().contains("Could not start"));
+    assert!(!cards[0].to_string().contains("Private path fixture"));
+
+    app.agents[0].works();
+    assert_eq!(tray_cards(&app)[0]["p"]["status"], "running");
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+    assert!(app.quiet());
+    assert_eq!(tray_cards(&app)[0]["p"]["status"], "done");
+    app.agents[0].limited = true;
+    assert!(!app.quiet());
+    assert!(tray_cards(&app)[0].to_string().contains("Usage limit reached"));
+    app.agents[0].limited = false;
+    assert!(app.quiet());
+    app.agents[0].works();
+    app.agents[0].stopped = true;
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "interrupted".into() });
+    assert!(app.quiet());
+    assert_eq!(tray_cards(&app)[0]["p"]["status"], "done");
+
+    // A provider may exit instead of ending the turn after /stop. The
+    // runtime's crashed flag also covers that case if it still had a process.
+    app.agents[0].works();
+    app.agents[0].stopped = true;
+    app.agent_event(0, AgentEvent::Exited);
+    app.agents[0].crashed = true;
+    assert_eq!(tray_cards(&app)[0]["p"]["status"], "stopped");
+    assert!(app.quiet());
+}
+
+#[test]
+fn tern_tray_sign_in_failure_tracks_the_active_waiter() {
+    use crate::harness::{provider::Provider, sign_in::Need};
+
+    let mut app = App::offline(&["alice"]);
+    app.tern = true;
+    app.agents[0].status = Status::Idle;
+    let (reply, _answer) = std::sync::mpsc::channel();
+    app.agent_event(0, AgentEvent::LoginNeeded(Provider::Codex, Need::Missing, reply));
+    assert!(tray_cards(&app)[0].to_string().contains("Sign-in required"));
+    assert!(!app.quiet());
+    app.remove_sign_in_waiter(0);
+    assert_eq!(tray_cards(&app)[0]["p"]["status"], "done");
+    assert!(app.quiet());
+}
+
+#[test]
+#[ignore = "measure on a quiet core"]
+fn tern_member_event_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = mixed_tray();
+    app.paused = true; // no background work when the synthetic turn ends
+    let n = 5_000;
+    let mut pair = || {
+        app.agent_event(1, AgentEvent::Text("A reply".into()));
+        std::hint::black_box(app.tray(""));
+        app.agent_event(1, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new() });
+        std::hint::black_box(app.tray(""));
+    };
+    pair();
+    let (allocations, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let from = Instant::now();
+    for _ in 0..n {
+        pair();
+    }
+    let events = f64::from(2 * n);
+    eprintln!(
+        "{:.2} µs / {:.2} allocations / {:.2} bytes per event with tray",
+        from.elapsed().as_secs_f64() * 1e6 / events,
+        (crate::ALLOCS.load(Relaxed) - allocations) as f64 / events,
+        (crate::ALLOC_BYTES.load(Relaxed) - bytes) as f64 / events,
+    );
+}
+
+#[test]
+#[ignore = "capture in a Tern pane"]
+fn tern_member_priority_fixture() {
+    let app = mixed_tray();
+    if std::env::var_os("TRAY_TERMINAL_FIXTURE").is_some() {
+        crossterm::terminal::enable_raw_mode().unwrap();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout())).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+        crossterm::terminal::disable_raw_mode().unwrap();
+    } else {
+        let mut session = connect().expect("run in a Tern pane");
+        let sf = session.open(SurfaceOptions::inline().title("Member priority").role("omp.session")).unwrap();
+        session.stylesheet(sf, "collab", Some(SHEET)).unwrap();
+        session.render(sf, app.view()).unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    }
 }
 
 #[test]

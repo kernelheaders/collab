@@ -223,14 +223,15 @@ pub(super) fn loud_card(e: &Entry, tone: ui::Token, shot: Option<(&str, &(String
 }
 
 /// A member's state as the tray's status, and its card's tone.
-pub(super) fn tray_status(a: &Agent) -> (&'static str, &'static str) {
+pub(super) fn tray_status(a: &Agent, failed: bool) -> (&'static str, &'static str) {
+    if failed {
+        return ("failed", "error");
+    }
     match a.status {
         Status::Working => ("running", "accent"),
         Status::Asking => ("running", "warning"),
         Status::NotStarted => ("queued", "muted"),
         Status::Idle => ("done", "success"),
-        // a process that ended on its own is an error; one stopped, not
-        Status::Exited if a.crashed => ("stopped", "error"),
         Status::Exited => ("stopped", "muted"),
     }
 }
@@ -238,8 +239,9 @@ pub(super) fn tray_status(a: &Agent) -> (&'static str, &'static str) {
 /// A member's card in the tray: its state as tern's shape, its name, the
 /// turn's time, what it does now, the task it holds and its context; Stop
 /// turn in its menu while it works.
-pub(super) fn tray_card(a: &Agent, role: Option<Role>, board: &str) -> Node<Msg> {
-    let (status, tone) = tray_status(a);
+pub(super) fn tray_card(a: &Agent, role: Option<Role>, board: &str, failure: Option<&str>) -> Node<Msg> {
+    let (status, tone) = tray_status(a, failure.is_some());
+    let working = matches!(a.status, Status::Working | Status::Asking);
     let me = format!("@{}", a.name);
     // the task it holds: its own, not one it reviews ("@bob, in review by @alice")
     let owned = board.lines().filter_map(board_item).find(|(_, state, _)| state.split([' ', ',']).next() == Some(me.as_str()));
@@ -254,26 +256,30 @@ pub(super) fn tray_card(a: &Agent, role: Option<Role>, board: &str) -> Node<Msg>
         head = head.child(ui::text(r).role("omp.tray.role"));
     }
     // a compaction before its turn's first request is timed while idle too
-    if let Some(t) = a.doing_for().filter(|_| status == "running" || a.doing_since.is_some()) {
+    if let Some(t) = a.doing_for().filter(|_| working || a.doing_since.is_some()) {
         head = head.child(ui::node("elapsed").key("time").role("omp.tray.time").prop("age", t.elapsed().as_millis() as u64));
     }
     // one line each, cut at the card's edge: a long command would run into the next
     let line = |t: String, key: &str, role: &str| ui::text(t).key(key.to_owned()).role(role.to_owned()).prop("wrap", "none").prop("truncate", "end");
     // a member in a loop says so first, its card in warning tone
-    let (call, tone) = if a.looping() { (format!("loop · {}", activity(a)), "warning") } else { (activity(a), tone) };
-    let call = if call.contains('\n') { call.replace('\n', " ") } else { call };
-    let call = with_cache_state(a, |cache| match cache {
-        Some((text, cold)) => ui::text(vec![ui::span(call), ui::span(text).style(if cold { ui::Token::Warning } else { ui::Token::Dim })]),
-        None => ui::text(call),
-    });
-    let call = call.key("call").role("omp.tray.call").prop("wrap", "none").prop("truncate", "end");
-    let doing = ui::row().key("doing").role("omp.tray.doing").child(call);
+    let (doing, mut tone) = failure.map_or_else(
+        || {
+            let (call, tone) = if a.looping() { (format!("loop · {}", activity(a)), "warning") } else { (activity(a), tone) };
+            let call = if call.contains('\n') { call.replace('\n', " ") } else { call };
+            let call = with_cache_state(a, |cache| match cache {
+                Some((text, cold)) => ui::text(vec![ui::span(call), ui::span(text).style(if cold { ui::Token::Warning } else { ui::Token::Dim })]),
+                None => ui::text(call),
+            });
+            let call = call.key("call").role("omp.tray.call").prop("wrap", "none").prop("truncate", "end");
+            (Some(ui::row().key("doing").role("omp.tray.doing").child(call)), tone)
+        },
+        |_| (None, tone),
+    );
     let mut meta = ui::row().key("meta").role("omp.tray.meta");
-    let mut tone = tone;
     if let Some((id, _, title)) = owned {
         // a task over its budget says what it cost so far
         let over = a.over.iter().find(|(t, _)| t.to_string() == id).map_or(String::new(), |(_, cost)| format!(" · ${cost:.2} over budget"));
-        if !over.is_empty() {
+        if failure.is_none() && !over.is_empty() {
             tone = "warning";
         }
         // its number alone, never cut, its title on hover: a title cut to
@@ -330,17 +336,20 @@ pub(super) fn tray_card(a: &Agent, role: Option<Role>, board: &str) -> Node<Msg>
         .prop("status", status)
         .prop("tone", tone)
         .child(head)
-        .child(doing);
+        .children(doing);
     // where it is in its plan, as omp's todo HUD: "2/5 · Running the tests";
     // only while it works, as a turn often ends with its plan left open
     if let Some(plan) = a.plan.as_ref().filter(|_| matches!(a.status, Status::Working | Status::Asking)) {
         card = card.child(ui::row().key("plan").role("omp.tray.doing").child(line(plan.clone(), "plan", "omp.tray.call")));
     }
     let mut card = card.child(meta);
+    if let Some(why) = failure {
+        card = card.child(line(why.to_owned(), "why", "omp.tray.why").tone(ui::Tone::Error));
+    }
     if a.status == Status::Asking {
         card = card.prop("waiting", true);
     }
-    if status == "running" {
+    if working {
         card = card.prop("actions", serde_json::json!({ "menu": [{ "id": format!("tray.stop={}", a.name), "label": "Stop turn" }] }));
     }
     card.into()
