@@ -42,27 +42,30 @@ impl App {
         }
     }
 
-    /// Keep pending asks in order, even when the entries after them are old.
+    /// Keep pending asks and unread failure cards in stream order.
     fn trim_stream(&mut self) {
         let drop = MAX_ENTRIES / 2;
-        if self.asks.front().is_none_or(|&i| i >= drop) {
+        let failures = || self.surface.unseen_failures.values().map(|&(i, _)| i);
+        if self.asks.front().is_none_or(|&i| i >= drop) && failures().all(|i| i >= drop) {
             self.drop_oldest(drop);
             return;
         }
+        let mut kept: Vec<_> = self.asks.iter().copied().chain(failures()).collect();
+        kept.sort_unstable();
         let mut cut = drop;
-        let mut kept = Vec::new();
-        for &i in &self.asks {
+        kept.retain(|&i| {
             if i >= cut {
-                break;
+                return false;
             }
-            kept.push(i);
             cut += 1;
-        }
-        // Move kept asks to the prefix in order, then drain the rest of it.
+            true
+        });
+        // Move the protected cards to the prefix, then drain the rest of it.
         for (to, &from) in kept.iter().enumerate() {
             self.entries.swap(to, from);
         }
-        self.entries.drain(kept.len()..cut.min(self.entries.len()));
+        cut = cut.min(self.entries.len());
+        self.entries.drain(kept.len()..cut);
         self.move_entry_indexes(|i| if i >= cut { Some(i - drop) } else { kept.binary_search(&i).ok() });
     }
 

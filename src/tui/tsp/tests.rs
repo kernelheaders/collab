@@ -2659,6 +2659,56 @@ fn a_failed_turn_offers_retry_once() {
 }
 
 #[test]
+fn an_unseen_failure_and_pending_permission_survive_stream_trims() {
+    use crate::runtime::agents::{AgentEvent, Status};
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = true;
+    app.agents[0].status = Status::Working;
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "fixture turn error".into(), retry: Never });
+    app.agent_event(
+        1,
+        AgentEvent::Ask {
+            request_id: "pending".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+            suggestions: serde_json::Value::Null,
+        },
+    );
+    let trim = |app: &mut App| {
+        while app.entries.len() < crate::tui::MAX_ENTRIES {
+            app.info("ordinary entry".into());
+        }
+        app.info("newest".into());
+        assert_eq!(app.entries.len(), crate::tui::MAX_ENTRIES / 2 + 1);
+    };
+    for _ in 0..2 {
+        trim(&mut app);
+        assert_eq!(app.inbox().len(), 1);
+        let ask = app.asks[0];
+        assert_eq!(app.entries[ask].ask.as_ref().unwrap().request_id, "pending");
+    }
+    let (mut out, mut msg) = (String::new(), crate::tui::startup::StatusMsg::default());
+    app.program_status(&mut out, &mut msg);
+    assert!(out.starts_with("\x1b]7501;state=blocked:kind=permission:"), "{out:?}");
+    let ask = app.asks.pop_front().unwrap();
+    app.settle(ask, AskState::Denied);
+    app.program_status(&mut out, &mut msg);
+    assert!(out.starts_with("\x1b]7501;state=error:"), "{out:?}");
+
+    app.panel = Some((Panel::Inbox, 0));
+    let failure = app.inbox()[0].0;
+    app.read(Some(failure));
+    assert_eq!(app.reading, Some(failure));
+    let card = app.view().regions()[2].unwrap().child_nodes()[0].to_json().to_string();
+    assert!(card.contains("fixture turn error") && card.contains("\"Retry\""), "{card}");
+    assert!(app.inbox().is_empty());
+    app.program_status(&mut out, &mut msg);
+    assert!(!out.starts_with("\x1b]7501;state=error:"), "{out:?}");
+    trim(&mut app);
+    assert!(!app.entries.iter().any(|e| e.topic == "failed"));
+}
+
+#[test]
 fn a_turn_failed_on_a_passing_error_is_retried_on_its_own() {
     use crate::runtime::agents::{AgentEvent, Status};
     let mut app = app();
