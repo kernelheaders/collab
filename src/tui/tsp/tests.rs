@@ -3458,7 +3458,7 @@ fn an_open_poll_is_an_ask_box_until_the_person_votes() {
 }
 
 #[test]
-fn a_tasks_way_to_master_is_rail_lines_and_quiet_steps() {
+fn a_tasks_way_to_master_is_one_kind_of_step() {
     let mut app = app();
     for (post, (topic, text)) in [
             ("review", "@alice approved task 163 by @claude (Tern: 13px again): 6543b7d iyi.\nIt is done; its owner marks the branch ready when it is committed and rebased."),
@@ -3490,49 +3490,51 @@ fn a_tasks_way_to_master_is_rail_lines_and_quiet_steps() {
     assert_eq!(task_named("@ann claimed task 12"), None);
     let view = app.view();
     let main = view.regions()[0].unwrap();
-    // loud notices on a rail; quiet ones (claims, tasks added, joins) are
-    // work steps between them, as a tool call's
+    // every notice that is not a card is a work step, as a tool call's:
+    // a review and a merge as a claim and a task added (#18613)
     let kinds: Vec<&str> = main.child_nodes().iter().map(|n| n.kind()).collect();
-    assert_eq!(kinds, ["trace", "tool", "tool", "trace", "tool", "tool"]);
-    let rail = &main.child_nodes()[0];
-    // the head and the task's title on the line; done for what went
-    // through, pending for what waits on someone till a later notice
-    // answers it
-    let lines = &rail.props()["lines"];
-    assert_eq!(lines[0], serde_json::json!({"id": "0", "title": "@alice approved task 163 by @claude · Tern: 13px again", "status": "done"}));
-    assert_eq!(lines[1], serde_json::json!({"id": "1", "title": "@claude marked collab/claude ready to merge into master · 1 commit(s), at 6543b7d Tern"}));
-    assert_eq!(lines[2], serde_json::json!({"id": "2", "title": "merged collab/claude into master · 30c0307..6543b7d", "status": "done"}));
-    assert!(lines.get(3).is_none());
-    // a quiet one as a step, "@who · what": "(part of 72)" is not the
-    // task's title; it opens to its whole text
-    let step = |k: usize| {
+    assert_eq!(kinds, ["tool"; 8]);
+    let step = |main: &Node<Msg>, k: usize| {
         let p = main.child_nodes()[k].props();
-        (p["key"].clone(), p["title"].as_str().unwrap().to_owned(), p.get("collapsed").cloned())
+        (p["key"].clone(), p["title"].as_str().unwrap().to_owned(), p.get("collapsed").cloned(), p.get("role").and_then(|r| r.as_str()).map(str::to_owned))
     };
+    // a loud one: "@who · " its head and the task's title; green for what
+    // went through, waiting for what waits on someone till a later notice
+    // answers it
+    let ok = Some("collab.step.ok".to_owned());
+    let t = Some(serde_json::json!(true));
+    assert_eq!(step(main, 0), (serde_json::json!(0), "@alice · approved task 163 by @claude · Tern: 13px again".to_owned(), t.clone(), ok.clone()));
+    assert_eq!(step(main, 1).1, "@claude · marked collab/claude ready to merge into master · 1 commit(s), at 6543b7d Tern");
+    assert_eq!(step(main, 1).3, None);
+    assert_eq!(step(main, 2), (serde_json::json!(2), "merged collab/claude into master · 30c0307..6543b7d".to_owned(), t.clone(), ok));
+    // a quiet one, "@who · what": "(part of 72)" is not the task's title;
     // even a short one opens: only Tern knows where its line cuts
-    assert_eq!(step(1), (serde_json::json!(3), "@bob · claimed task 164: a rail".to_owned(), Some(serde_json::json!(true))));
-    assert_eq!(step(2).1, "@alice · added task 165 (part of 72): Tern (semih #1456): a rail");
-    // a done, reviewed, names its task by the title it was added with
-    let done = &main.child_nodes()[3];
-    assert_eq!(done.props()["lines"][0], serde_json::json!({"id": "5", "title": "@alice finished task 165 · Tern (semih #1456): a rail", "status": "pending"}));
-    // a line opens to its note, without what collab tells the members
-    let notes = |rail: &Node<Msg>| -> Vec<(String, String)> {
-        rail.child_nodes().iter().map(|c| (c.props()["key"].as_str().unwrap().to_owned(), c.props()["text"].as_str().unwrap().to_owned())).collect()
-    };
-    assert_eq!(notes(rail), [("0".to_owned(), "6543b7d iyi.".to_owned()), ("2".to_owned(), "2 files changed".to_owned())]);
-    assert_eq!(notes(done), [("5".to_owned(), "a618874: the rail; @bob reviews it".to_owned())]);
+    assert_eq!(step(main, 3), (serde_json::json!(3), "@bob · claimed task 164: a rail".to_owned(), t, None));
+    assert_eq!(step(main, 4).1, "@alice · added task 165 (part of 72): Tern (semih #1456): a rail");
+    // a done, not yet reviewed, names its task by the title it was added with
+    assert_eq!(step(main, 5).1, "@alice · finished task 165 · Tern (semih #1456): a rail");
+    assert_eq!(step(main, 5).3.as_deref(), Some("collab.step.waits"));
+    // a loud one opens to its note, without what collab tells the members;
+    // a quiet one to its whole text
+    let body = |k: usize| main.child_nodes()[k].child_nodes().first().map(|c| c.props()["text"].as_str().unwrap().to_owned());
+    assert_eq!(body(0).as_deref(), Some("6543b7d iyi."));
+    assert_eq!(body(2).as_deref(), Some("2 files changed"));
+    assert_eq!(body(5).as_deref(), Some("a618874: the rail; @bob reviews it"));
+    assert_eq!(body(3).as_deref(), Some("@bob claimed task 164: a rail"));
     // a restart's joins and leaves are one step, with nothing to open; one
     // that says more is its own
-    assert_eq!(step(4), (serde_json::json!(6), "@alice, @bob left; @bob, @alice joined".to_owned(), None));
-    assert_eq!(step(5).1, "@bob · left; reopened task 165");
-    // its review answers the done: the done's dot waits no more
+    assert_eq!(step(main, 6), (serde_json::json!(6), "@alice, @bob left; @bob, @alice joined".to_owned(), None, None));
+    assert_eq!(step(main, 7).1, "@bob · left; reopened task 165");
+    // its review answers the done: the done waits no more, and reads as
+    // the other steps
     let n = app.entry("collab", None, Kind::Notice, "@bob approved task 165 by @alice (a rail): iyi.".into(), String::new());
     app.entries[n].topic = "review".into();
     app.entries[n].post = 99;
     app.answered(n);
     let view = app.view();
-    let lines = &view.regions()[0].unwrap().child_nodes()[3].props()["lines"];
-    assert_eq!(lines[0].get("status"), None);
+    let main = view.regions()[0].unwrap();
+    assert_eq!(step(main, 5).3, None);
+    assert_eq!(step(main, 8).3.as_deref(), Some("collab.step.ok"));
     // a quiet one opens to its whole text, long or wide: few characters
     // of a wide script fill a narrow pane's line too
     for long in [
@@ -3607,7 +3609,7 @@ fn a_task_in_review_is_a_card_the_person_approves_or_sends_back() {
     assert_eq!(app.entries.last().map(|e| e.text.as_str()), Some("sent back task 1"));
     app.reviews = in_review(&app.hub, &app.paths.root);
     assert!(!card(&app).contains("Approve"));
-    // a card while it waits for the person; reviewed, a line on the rail
+    // a card while it waits for the person; reviewed, a work step
     assert!(!app.boxed(&app.entries[ix]));
     assert_eq!(numstat("80\t10\tsrc/tui/tsp.rs\n3\t1\tDESIGN.md\n"), "tsp.rs +80 −10 · DESIGN.md +3 −1");
     // the Branch panel's head

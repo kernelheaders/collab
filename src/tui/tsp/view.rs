@@ -95,20 +95,13 @@ impl App {
         shown.reverse();
         for (pos, &i) in shown.iter().enumerate() {
             let e = &self.entries[i];
-            // a run of collab's loud notices is one rail, a line each, as
-            // omp's steps; a quiet one (a task added or claimed, a join) is
-            // a work step as a tool call's; one that asks the person for
-            // something stays a card
+            // a notice of collab's is a work step as a tool call's, a task
+            // added or claimed and a review alike; one that asks the person
+            // for something stays a card
             if self.entries[i].kind == Kind::Notice && !self.boxed(&self.entries[i]) {
-                let quiet = loud(e).is_none();
                 notices.push(i);
-                if self.entries.get(i + 1).is_none_or(|n| n.kind != Kind::Notice || self.boxed(n) || !self.tern_visible(n, false) || loud(n).is_none() != quiet)
-                {
-                    if quiet {
-                        main.extend(self.quiet_steps(&notices));
-                    } else {
-                        main.push(self.rail(&notices));
-                    }
+                if self.entries.get(i + 1).is_none_or(|n| n.kind != Kind::Notice || self.boxed(n) || !self.tern_visible(n, false)) {
+                    main.extend(self.notice_steps(&notices));
                     notices.clear();
                 }
                 prev = Some(i);

@@ -1,0 +1,19 @@
+# A task's way to the main branch: cem's task added and claimed, its done,
+# the person's approval and collab's merge, one after another. Every line
+# has the same type size and icon place; only the status icon differs. Run
+# with MEMBERS=bob,cem.
+settle 1
+# real time for cem's calls: settle's waits are app time
+split down
+run "sleep 15" done
+run "sleep 10" done
+close
+settle 1
+# the person approves the done, with a note
+type "/review 1 ok The number case is right."
+key Return
+split down
+run "sleep 10" done
+close
+settle 2
+shot noticerail

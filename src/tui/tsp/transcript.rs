@@ -72,57 +72,46 @@ impl App {
         loud(e) == Some(ui::Token::Warning) || shot_of(e).is_some() || self.review_of(e).is_some()
     }
 
-    /// A run of collab's loud notices as omp's steps: a line each on a
-    /// hairline rail, its head and the task's title, cut to the line; one
-    /// opens to its note. A dot of the notice's color: done for what went
-    /// through, pending for what waits on someone until a later notice
-    /// answers it.
-    pub(super) fn rail(&self, run: &[usize]) -> Node<Msg> {
-        let mut t = ui::trace().key(run[0]).prop("variant", "rail").prop("chatPart", "notice");
-        for &i in run {
-            let e = &self.entries[i];
-            // the head and the task's title
-            let (head, title, _) = notice_parts(&e.text);
-            let note = notice_note(&e.text);
-            // a done's text has no title: the task's own
-            let title = done_task(e).and_then(|id| self.titles.get(&id)).map_or(title, String::as_str);
-            let (text, rest) = match title.is_empty() {
-                false => (format!("{head} · {title}"), note.as_str()),
-                true => match note.split_once('\n').unwrap_or((&note, "")) {
-                    ("", rest) => (head.to_owned(), rest),
-                    (first, rest) => (format!("{head} · {first}"), rest),
-                },
-            };
-            let mut line = ui::TraceLine::new(i.to_string(), text);
-            match loud(e) {
-                Some(ui::Token::Success) => line = line.status("done"),
-                // only while no later notice answered it
-                Some(_) if !self.settled.contains(&e.post) => line = line.status("pending"),
-                _ => {}
-            }
-            t = t.line(line);
-            // a done's "(the note); @x reviews it" without the parentheses
-            let rest = rest.trim();
-            let rest = match closing(rest) {
-                Some(c) if e.topic == "done" && rest.starts_with('(') => format!("{}{}", &rest[1..c], &rest[c + 1..]),
-                _ => rest.to_owned(),
-            };
-            if !rest.is_empty() {
-                t = t.child(ui::md(rest).key(i.to_string()));
-            }
-        }
-        t.into()
+    /// A loud notice's step title, its head and the task's title, and the
+    /// note it opens to: "@bob · approved task 92 by @ann · Lexer".
+    fn loud_step(&self, e: &super::super::Entry) -> (String, String) {
+        let (head, title, _) = notice_parts(&e.text);
+        let note = notice_note(&e.text);
+        // a done's text has no title: the task's own
+        let title = done_task(e).and_then(|id| self.titles.get(&id)).map_or(title, String::as_str);
+        let (text, rest) = match title.is_empty() {
+            false => (format!("{head} · {title}"), note.as_str()),
+            true => match note.split_once('\n').unwrap_or((&note, "")) {
+                ("", rest) => (head.to_owned(), rest),
+                (first, rest) => (format!("{head} · {first}"), rest),
+            },
+        };
+        // a done's "(the note); @x reviews it" without the parentheses
+        let rest = rest.trim();
+        let rest = match closing(rest) {
+            Some(c) if e.topic == "done" && rest.starts_with('(') => format!("{}{}", &rest[1..c], &rest[c + 1..]),
+            _ => rest.to_owned(),
+        };
+        (text, rest)
     }
 
-    /// A run of collab's quiet notices (a task added or claimed, a join or
-    /// leave) as work steps in Tern's own tool step style, as collab's tool
-    /// calls are: "@ann · claimed task 7: Lexer", cut to the line; one opens
-    /// to its whole text. Joins and leaves next to each other are one step,
-    /// "@a, @b left; @a, @b joined": a restart is not six steps.
-    pub(super) fn quiet_steps(&self, run: &[usize]) -> Vec<Node<Msg>> {
+    /// A run of collab's notices that are not cards as work steps in Tern's
+    /// own tool step style, as collab's tool calls are: "@ann · claimed
+    /// task 7: Lexer", cut to the line. A quiet one (a task added or
+    /// claimed, a join or leave) opens to its whole text; a loud one (a
+    /// done, a review, a merge) to its note, its icon green for what went
+    /// through and in the waiting color for what waits on someone until a
+    /// later notice answers it. Joins and leaves next to each other are one
+    /// step, "@a, @b left; @a, @b joined": a restart is not six steps.
+    pub(super) fn notice_steps(&self, run: &[usize]) -> Vec<Node<Msg>> {
         let step = |i: usize, title: String, body: &str| -> Node<Msg> {
             let t = ui::node("tool").key(i).prop("name", "collab").prop("title", title).prop("status", "done");
             if body.is_empty() { t } else { t.prop("collapsible", true).prop("collapsed", true).child(ui::md(body.to_owned()).key("t")) }
+        };
+        // "@ann added task 7: Lexer" as "@ann · added task 7: Lexer"
+        let named = |first: &str| match first.split_once(' ') {
+            Some((who, did)) if who.starts_with('@') => format!("{who} · {did}"),
+            _ => first.to_owned(),
         };
         let mut steps = Vec::new();
         let mut crowd: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -144,15 +133,24 @@ impl App {
                 steps.push(step(crowd_at, said(&crowd), ""));
                 crowd.clear();
             }
-            // "@ann added task 7: Lexer" as "@ann · added task 7: Lexer"
-            let first = e.text.lines().next().unwrap_or_default();
-            let title = match first.split_once(' ') {
-                Some((who, did)) if who.starts_with('@') => format!("{who} · {did}"),
-                _ => first.to_owned(),
+            let Some(tone) = loud(e) else {
+                // the whole text always, as a thought's: only Tern knows
+                // where its proportional line cuts
+                steps.push(step(i, named(e.text.lines().next().unwrap_or_default()), &e.text));
+                continue;
             };
-            // the whole text always, as a thought's: only Tern knows where
-            // its proportional line cuts
-            steps.push(step(i, title, &e.text));
+            let (title, note) = self.loud_step(e);
+            let state = match tone {
+                ui::Token::Success => Some("collab.step.ok"),
+                // only while no later notice answered it
+                _ if !self.settled.contains(&e.post) => Some("collab.step.waits"),
+                _ => None,
+            };
+            let s = step(i, named(&title), &note);
+            steps.push(match state {
+                Some(role) => s.role(role),
+                None => s,
+            });
         }
         if !crowd.is_empty() {
             steps.push(step(crowd_at, said(&crowd), ""));

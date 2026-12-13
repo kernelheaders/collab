@@ -89,14 +89,9 @@
 [data-role='omp.queue.item'] > .sf-text[data-role='omp.queue.count'] { flex: none; position: relative; top: 3px; }
 /* Keep Markdown thought titles at normal weight. Tern styles the rest. */
 [data-chat-part='thought'] .sf-step-head .md :is(strong, b) { font-weight: inherit; }
-/* The trace rules below use tern's inner .sf-trace-* classes, which may change: trace's props set its lines, not their type or places. */
-/* Two runs of notices in a row read as one rail; no prop sets the gap between two traces. */
-.sf-trace + .sf-trace { margin-top: -12px; }
-/* a line's chevron stands at the row's right end over its time, which gives way to it on hover and while open, as a tool's does */
-.sf-trace-line > .sf-trace-row { position: relative; }
-.sf-trace-line > .sf-trace-row > .sf-chev { position: absolute; right: 0; top: 50%; margin-top: -8px; }
-.sf-trace-line > .sf-trace-row > .sf-trace-time { margin-right: -6px; font-variant-numeric: tabular-nums; }
-.sf-trace-line.has-body > .sf-trace-row:hover > .sf-trace-time, .sf-trace-line.has-body.open > .sf-trace-row > .sf-trace-time { visibility: hidden; }
+/* a notice's step: the icon in green for what went through, in the waiting color while it waits on someone; tool's props have no icon color */
+[data-role='collab.step.ok'] > .sf-tool-head > .sf-tool-ic { color: var(--omp-success, var(--ok)); }
+[data-role='collab.step.waits'] > .sf-tool-head > .sf-tool-ic { color: var(--omp-warning, var(--warn)); }
 /* The poll rules use tern's inner .q-* classes, which may change: variant "inline" and "list" draw chips or a foot, not this card. */
 /* one question: no "1 of 1" bar and no foot; the why field and Vote stand under it */
 .sf-questions[data-role='collab.poll'] :is(.q-top, .q-foot) { display: none; }
