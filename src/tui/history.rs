@@ -112,7 +112,9 @@ impl App {
     pub(super) fn turn_receipt(&mut self, i: usize, since: Instant, verb: &str) {
         let (mut calls, mut said) = (0, false);
         let mut files: Vec<&str> = Vec::new();
-        for e in self.entries.iter().rev().take_while(|e| e.since >= since).filter(|e| e.agent == Some(i) && e.under.is_empty()) {
+        for e in
+            self.entries.iter().rev().take_while(|e| e.since >= since).filter(|e| e.agent == Some(i) && e.under.is_empty() && e.attempt == AttemptLine::Kept)
+        {
             if e.kind == Kind::Text {
                 said = true;
             }

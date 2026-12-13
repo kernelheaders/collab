@@ -328,8 +328,8 @@ impl App {
     }
 
     /// Keep a member's notice separate from its work in the Tern stream.
-    fn member_notice(&mut self, text: String, topic: &str) {
-        let ix = self.entry("collab", None, Kind::Info, text, String::new());
+    fn member_notice(&mut self, i: usize, text: String, topic: &str) {
+        let ix = self.entry("collab", Some(i), Kind::Info, text, String::new());
         self.entries[ix].topic = topic.into();
     }
 
@@ -371,10 +371,10 @@ impl App {
                     text.truncate(text.floor_char_boundary(NOTICE_MAX));
                     text.push_str("… (arguments truncated)");
                 }
-                self.member_notice(format!("@{name}: {text}"), "member notice");
+                self.member_notice(i, format!("@{name}: {text}"), "member notice");
             }
-            AgentEvent::RequestRetry(text) => self.member_notice(format!("@{name}: {text}"), "member notice"),
-            AgentEvent::Notice(text) => self.member_notice(format!("@{name}: {text}"), "warned"),
+            AgentEvent::RequestRetry(text) => self.member_notice(i, format!("@{name}: {text}"), "member notice"),
+            AgentEvent::Notice(text) => self.member_notice(i, format!("@{name}: {text}"), "warned"),
             AgentEvent::ApiAttempt(attempt) => self.api_attempt(i, attempt),
             AgentEvent::RequestState(_) => (),
             AgentEvent::LoginNeeded(provider, need, reply) => {

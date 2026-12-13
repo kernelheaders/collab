@@ -549,6 +549,40 @@ fn retry_and_mcp_notices_between_tools_stay_visible_in_both_streams() {
 }
 
 #[test]
+fn retry_and_warning_follow_the_member_filter_in_both_frontends() {
+    use crate::runtime::agents::AgentEvent;
+    let mut app = App::offline(&["alice", "bob"]);
+    for (member, marker) in [(0, "FIRST"), (1, "OTHER")] {
+        app.agent_event(member, AgentEvent::RequestRetry(format!("{marker}: Retry after attempt 1")));
+        app.agent_event(member, AgentEvent::Notice(format!("{marker}: service warning")));
+    }
+    app.filter = Filter::Agent(0);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 28)).unwrap();
+    term.draw(|f| app.draw(f)).unwrap();
+    let terminal = super::super::buffer_text(term.backend().buffer(), false);
+    app.tern = true;
+    let tern = app.view().regions()[0].unwrap().to_json().to_string();
+    for screen in [terminal, tern] {
+        assert!(screen.contains("FIRST: Retry") && screen.contains("FIRST: service warning") && !screen.contains("OTHER:"), "{screen}");
+    }
+}
+
+#[test]
+#[ignore]
+fn member_notice_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = App::offline(&["alice", "bob"]);
+    let n: u32 = std::env::var("N").unwrap().parse().unwrap();
+    let (t, a, b) = (Instant::now(), crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    for _ in 0..n {
+        app.agent_event(0, AgentEvent::RequestRetry("Retry after attempt 1".into()));
+        app.agent_event(1, AgentEvent::Notice("service warning".into()));
+    }
+    let (elapsed, a, b) = (t.elapsed().as_nanos(), crate::ALLOCS.load(Relaxed) - a, crate::ALLOC_BYTES.load(Relaxed) - b);
+    println!("{n} pairs: {elapsed} ns, {a} allocations, {b} B");
+}
+
+#[test]
 fn actionable_notices_after_a_tool_stay_outside_the_tern_fold() {
     for (kind, topic, text, detail, label) in [
         (Kind::Info, "failed", "Turn failed", "Service unavailable", "Retry"),

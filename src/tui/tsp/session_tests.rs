@@ -139,6 +139,45 @@ fn hidden_tern_session_skips_rendering_and_catches_up_when_shown() {
 }
 
 #[test]
+fn a_done_shot_received_while_hidden_is_loaded_when_tern_returns() {
+    use std::io::Write as _;
+    let mut shot = tempfile::NamedTempFile::new().unwrap();
+    // The fake terminal records the blob and does not decode its image.
+    shot.write_all(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x40\0\0\0\x20").unwrap();
+    let mut app = conversation();
+    let output = run_with_member_event(
+        &mut app,
+        false,
+        vec![
+            serde_json::json!({"ev":"resize","sf":"s1","cols":100,"visible":false}),
+            serde_json::json!({"ev":"edit","sf":"s1","id":EDITOR,"from":0,"to":0,"text":"draft while hidden","cursor":18,"len":0}),
+            serde_json::json!({"ev":"visible","sf":"another","visible":true}),
+            serde_json::json!({"ev":"focus","sf":"s1","id":EDITOR}),
+            serde_json::json!("\u{7}"),
+            serde_json::json!({"ev":"visible","sf":"s1","visible":false}),
+            serde_json::json!({"ev":"visible","sf":"s1","visible":true}),
+            serde_json::json!({"ev":"visible","sf":"s1","visible":true}),
+        ],
+        Some((
+            6,
+            Ev::Post(crate::runtime::hub::Posted {
+                id: 7,
+                author: "collab".into(),
+                kind: "done".into(),
+                body: format!("@alice finished task 90\nshot: {}", shot.path().display()),
+                mentions: Vec::new(),
+                about: Default::default(),
+            }),
+        )),
+    );
+    let path = shot.path().to_str().unwrap();
+    let preview: Vec<_> = output.iter().map(|frame| frame.contains(path)).collect();
+    assert!(preview[..8].iter().all(|shown| !shown), "{preview:?}");
+    assert!(preview[8], "{preview:?}");
+    assert!(!preview[9], "{preview:?}");
+}
+
+#[test]
 fn unanswered_tray_and_tape_actions_show_one_local_notice() {
     let mut app = conversation();
     let entries = app.entries.len();

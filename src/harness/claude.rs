@@ -300,6 +300,9 @@ fn process_events(name: String, mcp: Option<std::path::PathBuf>, env: Option<std
                         refused |= session_env::too_long(*is_error, text);
                     }
                 }
+                // Background tasks have their own task IDs. These IDs only
+                // match command start failures reported during the turn.
+                AgentEvent::TurnEnd { .. } => bash.clear(),
                 _ => {}
             }
         }
@@ -885,6 +888,36 @@ mod tests {
         let mut again = process_events("ann".into(), None, None);
         again(call("t1", "Bash"));
         assert_eq!(notices(again(result("t1", refused))), 1);
+    }
+
+    #[test]
+    fn a_claude_turn_end_forgets_unanswered_bash_ids() {
+        let mut events = process_events("ann".into(), None, None);
+        let call = |id: &str| json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{}}]}});
+        let error = "Could not start /usr/bin/zsh: the command line plus environment exceed the OS exec argument limit (E2BIG).";
+        let result = |id: &str| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":true,"content":error}]}});
+        events(call("stale"));
+        assert!(events(json!({"type":"result","is_error":true})).iter().any(|e| matches!(e, AgentEvent::TurnEnd { .. })));
+        assert!(!events(result("stale")).iter().any(|e| matches!(e, AgentEvent::Notice(_))));
+        events(call("current"));
+        assert!(events(result("current")).iter().any(|e| matches!(e, AgentEvent::Notice(_))));
+    }
+
+    #[test]
+    #[ignore]
+    fn bash_turn_end_cost() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let n: u32 = std::env::var("N").unwrap().parse().unwrap();
+        let call = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"stale","name":"Bash","input":{}}]}});
+        let end = json!({"type":"result","is_error":true});
+        let mut events = process_events("ann".into(), None, None);
+        let (t, a, b) = (std::time::Instant::now(), crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+        for _ in 0..n {
+            std::hint::black_box(events(call.clone()));
+            std::hint::black_box(events(end.clone()));
+        }
+        let (elapsed, a, b) = (t.elapsed().as_nanos(), crate::ALLOCS.load(Relaxed) - a, crate::ALLOC_BYTES.load(Relaxed) - b);
+        println!("{n} turns: {elapsed} ns, {a} allocations, {b} B");
     }
 
     /// Per Bash call and its result, two lines of the process: member_events
