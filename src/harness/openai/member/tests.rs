@@ -1478,7 +1478,7 @@ fn native_question_runs_through_openai_in_plan_and_auto() {
         let stop = AtomicBool::new(false);
         let set = Settings { model: "gpt-test", effort: None, mode, window: None };
         let mut events = Vec::new();
-        assert!(turn(&mut own, Some("ask for a choice"), &set, &mut items, &answers, &stop, &mut |e| events.push(e)));
+        assert!(turn(&mut own, (Some("ask for a choice"), None), &set, &mut items, &answers, &stop, &mut |e| events.push(e)));
         assert!(!events.iter().any(|e| matches!(e, AgentEvent::Ask { .. })));
         let opening = listener.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(opening.mentions, ["robin"]);
@@ -1486,7 +1486,11 @@ fn native_question_runs_through_openai_in_plan_and_auto() {
         assert!(hub.answer_question(opening.id, "robin", Some(&chosen), true).unwrap());
         let outcome = listener.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(outcome.mentions, ["ann"]);
-        assert!(turn(&mut own, Some(&outcome.body), &set, &mut items, &answers, &stop, &mut |_| {}));
+        let wake = crate::runtime::hub::QuestionWake::new(&hub, "ann", vec![outcome.id]);
+        assert!(turn(&mut own, (Some(&outcome.body), Some(&wake)), &set, &mut items, &answers, &stop, &mut |_| {}));
+        assert!(hub.read(Session::question_deliveries).unwrap().is_empty());
+        assert!(!turn(&mut own, (Some(&outcome.body), Some(&wake)), &set, &mut items, &answers, &stop, &mut |_| {}));
+        assert_eq!(items.iter().filter(|i| i.get().contains("literal here")).count(), 1);
         let http = http.lock().unwrap();
         let requests: Vec<Value> = http.iter().map(|r| serde_json::from_str(r["_raw"].as_str().unwrap()).unwrap()).collect();
         assert_eq!(requests.len(), 3);

@@ -514,20 +514,43 @@ impl Member<'_> {
     /// to; tells `emit` what happens, the turn's end last. False: a write
     /// to the store failed, and `items` holds items the store does not.
     /// Read them again from the store before the next request.
+    #[cfg(test)]
     pub fn turn(&mut self, text: &str, set: &Settings, items: &mut Vec<Box<RawValue>>, emit: &mut dyn FnMut(AgentEvent)) -> bool {
+        self.turn_with_wake(text, None, set, items, emit)
+    }
+
+    pub(super) fn turn_with_wake(
+        &mut self,
+        text: &str,
+        wake: Option<&crate::runtime::hub::QuestionWake>,
+        set: &Settings,
+        items: &mut Vec<Box<RawValue>>,
+        emit: &mut dyn FnMut(AgentEvent),
+    ) -> bool {
         let text = attachment_hint(text, self.specs);
         let user = item(&serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}));
         // Authentication can stop before the first request. Keep the user
         // item before that wait, including when a compaction comes first.
-        if let Err(e) = self.store.items_add(&self.session, std::slice::from_ref(&user)) {
-            emit(AgentEvent::TurnEnd {
-                is_error: true,
-                cost: None,
-                window: 0,
-                error: format!("collab cannot keep the conversation: {e}"),
-                retry: TurnRetry::Never,
-            });
-            return true;
+        let kept = match wake {
+            Some(wake) => wake.keep_native(&self.session, &user),
+            None => self.store.items_add(&self.session, std::slice::from_ref(&user)).map(|()| true),
+        };
+        match kept {
+            Ok(true) => {}
+            Ok(false) => {
+                emit(AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: String::new(), retry: TurnRetry::Never });
+                return true;
+            }
+            Err(e) => {
+                emit(AgentEvent::TurnEnd {
+                    is_error: true,
+                    cost: None,
+                    window: 0,
+                    error: format!("collab cannot keep the conversation: {e}"),
+                    retry: TurnRetry::Never,
+                });
+                return true;
+            }
         }
         if let Err(e) = self.web_check() {
             items.push(user);

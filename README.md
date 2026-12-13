@@ -307,6 +307,12 @@ even after a restart. A reply wakes only the member who asked. Existing
 Claude Code and OpenAI conversations keep their tool lists. Use
 `/clear @name` to start a new conversation with `ask`.
 
+On restart, Collab sends answers it knows it has not handed off. If a
+Claude Code or Antigravity write may have started, Collab reports the
+answer number instead of sending it again. The verified boundary is a
+write and flush to the local process, or a saved conversation item for
+local OpenAI. Neither confirms that the provider processed the answer.
+
 `query` can read these tables: `messages`, `tasks`, `polls`, `metrics`,
 `turns`, `openai_requests`, `openai_spend_summary`,
 `openai_session_summary` and `renames`.

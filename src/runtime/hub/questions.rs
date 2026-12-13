@@ -26,6 +26,55 @@ pub(crate) struct QuestionCall {
     pub(crate) stop: Arc<AtomicBool>,
 }
 
+/// A wake with one or more saved question outcomes. Sending it to a worker
+/// is not delivery. Only that worker knows when a transport write begins.
+pub struct QuestionWake {
+    call: QuestionCall,
+    ids: Vec<i64>,
+}
+
+impl QuestionWake {
+    pub(crate) fn new(hub: &Arc<Hub>, member: &str, ids: Vec<i64>) -> Self {
+        Self { call: hub.question_call(member), ids }
+    }
+
+    fn stopped(&self) -> bool {
+        self.call.stop.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn write_local(&self, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+        if !self.begin().map_err(std::io::Error::other)? {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "question wake was cancelled"));
+        }
+        write()?;
+        self.written().map_err(std::io::Error::other)
+    }
+
+    pub(crate) fn begin(&self) -> stoolap::Result<bool> {
+        let hub = &self.call.hub;
+        let Some(st) = hub.lock_until(&hub.state, || self.stopped()) else { return Ok(false) };
+        if self.stopped() || hub.is_stopping() {
+            return Ok(false);
+        }
+        st.session.question_write_begin(&self.ids)
+    }
+
+    pub(crate) fn written(&self) -> stoolap::Result<()> {
+        let hub = &self.call.hub;
+        let Some(st) = hub.lock_until(&hub.state, || false) else { return Ok(()) };
+        st.session.question_write_done(&self.ids)
+    }
+
+    pub(crate) fn keep_native(&self, session: &str, item: &serde_json::value::RawValue) -> stoolap::Result<bool> {
+        let hub = &self.call.hub;
+        let Some(st) = hub.lock_until(&hub.state, || self.stopped()) else { return Ok(false) };
+        if self.stopped() || hub.is_stopping() {
+            return Ok(false);
+        }
+        st.session.keep_question_wake(session, item, &self.ids)
+    }
+}
+
 impl Drop for QuestionCall {
     fn drop(&mut self) {
         self.hub.question_calls.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, flag)| !Arc::ptr_eq(flag, &self.stop));
@@ -79,18 +128,38 @@ impl Hub {
 
     pub(crate) fn close_member_question(&self, name: &str, person: &str) -> Result<bool, String> {
         let Some(st) = self.lock_until(&self.state, || false) else { return Ok(false) };
+        st.session.cancel_question_deliveries(name).map_err(|e| e.to_string())?;
         let id = st.session.pending_question_id(name).map_err(|e| e.to_string())?;
         drop(st);
         id.map_or(Ok(false), |id| self.answer_question(id, person, None, false))
     }
 
+    pub(crate) fn report_uncertain_question_delivery(&self, answer: i64, member: &str) -> stoolap::Result<()> {
+        let Some(st) = self.lock_until(&self.state, || false) else { return Ok(()) };
+        let body = format!(
+            "Delivery of answer #{answer} to @{member} is uncertain. Collab did not send it again. If @{member} did not use it, mention @{member} with the answer."
+        );
+        if st.session.question_write_uncertain(answer, st.next_msg, &body)? {
+            let about = About { step: Some(questions::UNCERTAIN.into()), ..About::default() };
+            self.publish_locked(st, SYSTEM, "ask", &body, None, None, &about, false);
+        }
+        Ok(())
+    }
+
     fn settle_question(&self, st: MutexGuard<'_, State>, card: i64, person: &str, body: &str, about: &About, wake: Option<&str>) -> stoolap::Result<bool> {
-        if !st.session.settle_question(card, st.next_msg, person, body, about)? {
+        if !st.session.settle_tracked_question(card, st.next_msg, person, body, about)? {
             return Ok(false);
         }
         self.publish_locked(st, person, "ask", body, None, wake, about, false);
         Ok(true)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn saved_test_answer(hub: &Hub, member: &str) -> i64 {
+    let Ask::Sent(card) = hub.open_question(member, &tests::input(), || false).unwrap() else { panic!("question not sent") };
+    assert!(hub.answer_question(card, "robin", Some(&[Answer { selected: vec![0], other: String::new() }]), true).unwrap());
+    card + 1
 }
 
 #[cfg(test)]
@@ -107,7 +176,7 @@ mod tests {
         hub
     }
 
-    fn input() -> [Question; 1] {
+    pub(super) fn input() -> [Question; 1] {
         [Question {
             header: "Format".into(),
             question: "Which format?".into(),

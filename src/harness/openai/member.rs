@@ -125,6 +125,7 @@ enum Cmd {
     Send {
         seq: u64,
         text: String,
+        wake: Option<crate::runtime::hub::QuestionWake>,
         model: Option<String>,
         effort: Option<String>,
         /// The person whose next message it guesses after the turn.
@@ -896,12 +897,12 @@ fn run(
             return;
         }
         // a send's text, or none for /compact
-        let (seq, text, model, effort, suggest) = match cmd {
-            Cmd::Send { seq, text, model, effort, suggest } => {
+        let (seq, text, wake, model, effort, suggest) = match cmd {
+            Cmd::Send { seq, text, wake, model, effort, suggest } => {
                 hint.store(false, Ordering::SeqCst);
-                (seq, Some(text), model, effort, suggest)
+                (seq, Some(text), wake, model, effort, suggest)
             }
-            Cmd::Compact { seq } => (seq, None, None, None, None),
+            Cmd::Compact { seq } => (seq, None, None, None, None, None),
             Cmd::Model(m) => {
                 own.model = m;
                 continue;
@@ -938,7 +939,7 @@ fn run(
         let (window, default_effort) = windows(model, own.login.route());
         let set = Settings { model, effort: effort.as_deref().or(default_effort), mode: &mode, window };
         let done = catch_unwind(AssertUnwindSafe(|| {
-            let ended = turn(&mut own, text.as_deref(), &set, &mut items, answers, stop, emit);
+            let ended = turn(&mut own, (text.as_deref(), wake.as_ref()), &set, &mut items, answers, stop, emit);
             if let Some(human) = suggest.as_deref().filter(|_| ended) {
                 guess(&mut own, human, &set, &mut items, hint, emit);
             }
@@ -1002,7 +1003,7 @@ fn offer_mcp(own: &mut Own, items: &[Box<RawValue>], stop: &AtomicBool, emit: &m
 #[allow(clippy::too_many_arguments)]
 fn turn(
     own: &mut Own,
-    text: Option<&str>,
+    (text, wake): (Option<&str>, Option<&crate::runtime::hub::QuestionWake>),
     set: &Settings,
     items: &mut Vec<Box<RawValue>>,
     answers: &Receiver<Answered>,
@@ -1083,7 +1084,7 @@ fn turn(
     }
     match (text, kept) {
         (Some(_), Err(error)) => hold(AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error, retry: TurnRetry::Never }),
-        (Some(text), Ok(())) => synced = m.turn(text, set, items, &mut hold),
+        (Some(text), Ok(())) => synced = m.turn_with_wake(text, wake, set, items, &mut hold),
         (None, _) => {
             let error = m.compact(set, items, false, &mut hold).err().unwrap_or_default();
             hold(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: None, window: 0, error, retry: m.retry });
@@ -1212,10 +1213,8 @@ impl OpenAi {
     fn tell(&self, cmd: Cmd) -> io::Result<()> {
         self.cmds.as_ref().and_then(|c| c.send(cmd).ok()).ok_or_else(|| io::Error::other("the member has ended"))
     }
-}
 
-impl Harness for OpenAi {
-    fn send(&mut self, text: &str, turn: &Turn) -> io::Result<()> {
+    fn queue_turn(&mut self, text: &str, turn: &Turn, wake: Option<crate::runtime::hub::QuestionWake>) -> io::Result<()> {
         self.sent += 1;
         // a guess still asked is of no use now
         self.hint.store(true, Ordering::SeqCst);
@@ -1225,10 +1224,21 @@ impl Harness for OpenAi {
         self.tell(Cmd::Send {
             seq: self.sent,
             text: text.to_owned(),
+            wake,
             model: turn.model.map(str::to_owned),
             effort: turn.effort.map(str::to_owned),
             suggest: turn.suggest.map(str::to_owned),
         })
+    }
+}
+
+impl Harness for OpenAi {
+    fn send(&mut self, text: &str, turn: &Turn) -> io::Result<()> {
+        self.queue_turn(text, turn, None)
+    }
+
+    fn send_question(&mut self, text: &str, turn: &Turn, wake: crate::runtime::hub::QuestionWake) -> io::Result<()> {
+        self.queue_turn(text, turn, Some(wake))
     }
 
     fn compact(&mut self) -> io::Result<()> {

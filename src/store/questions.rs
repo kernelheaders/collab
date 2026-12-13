@@ -21,11 +21,11 @@ use super::{About, INSERT_MESSAGE, Session};
 pub(crate) const OPEN: &str = "ask.open";
 pub(crate) const ANSWER: &str = "ask.answer";
 pub(crate) const CLOSED: &str = "ask.closed";
-pub(super) const UNCERTAIN: &str = "ask.uncertain";
+pub(crate) const UNCERTAIN: &str = "ask.uncertain";
 
 /// One answer that has not reached its local delivery boundary.
 #[derive(Debug, PartialEq, Eq)]
-pub struct QuestionDelivery {
+pub(crate) struct QuestionDelivery {
     pub id: i64,
     pub member: String,
     pub author: String,
@@ -133,7 +133,7 @@ pub(crate) fn answer_text(card: &PendingQuestion, answers: &[Answer]) -> Result<
 impl Session {
     /// One-time upgrade from read cursors. Creating the table and backfilling
     /// it in one transaction makes even an empty table a migration marker.
-    pub fn init_question_deliveries(&self) -> stoolap::Result<()> {
+    pub(crate) fn init_question_deliveries(&self) -> stoolap::Result<()> {
         // The transaction API does not accept DDL.
         let db = self.db.clone();
         db.execute("BEGIN", ())?;
@@ -154,7 +154,7 @@ impl Session {
         made.map(drop)
     }
 
-    pub fn question_deliveries(&self) -> stoolap::Result<Vec<QuestionDelivery>> {
+    pub(crate) fn question_deliveries(&self) -> stoolap::Result<Vec<QuestionDelivery>> {
         self.db
             .query(DELIVERIES, ())?
             .map(|row| {
@@ -166,7 +166,7 @@ impl Session {
 
     /// Claim a batch just before its first transport write. If any answer
     /// was cleared or taken already, do not send this batch.
-    pub fn question_write_begin(&self, ids: &[i64]) -> stoolap::Result<bool> {
+    pub(crate) fn question_write_begin(&self, ids: &[i64]) -> stoolap::Result<bool> {
         let mut tx = self.db.begin()?;
         for &id in ids {
             if tx.execute("UPDATE ask_delivery SET writing = TRUE WHERE answer_id = $1 AND writing = FALSE", (id,))? != 1 {
@@ -177,7 +177,7 @@ impl Session {
         Ok(true)
     }
 
-    pub fn question_write_done(&self, ids: &[i64]) -> stoolap::Result<()> {
+    pub(crate) fn question_write_done(&self, ids: &[i64]) -> stoolap::Result<()> {
         let mut tx = self.db.begin()?;
         for &id in ids {
             tx.execute(COMPLETE_WRITE, (id,))?;
@@ -186,7 +186,7 @@ impl Session {
     }
 
     /// Publish this notice only when the same transaction retired the delivery.
-    pub fn question_write_uncertain(&self, answer: i64, id: i64, body: &str) -> stoolap::Result<bool> {
+    pub(crate) fn question_write_uncertain(&self, answer: i64, id: i64, body: &str) -> stoolap::Result<bool> {
         let mut tx = self.db.begin()?;
         if tx.execute(COMPLETE_WRITE, (answer,))? != 1 {
             return Ok(false);
@@ -198,7 +198,7 @@ impl Session {
 
     /// Clear unsent answers for a conversation that no longer exists.
     /// Keep uncertain writes so the user can still learn about them.
-    pub fn cancel_question_deliveries(&self, member: &str) -> stoolap::Result<()> {
+    pub(crate) fn cancel_question_deliveries(&self, member: &str) -> stoolap::Result<()> {
         self.db
             .execute(
                 "DELETE FROM ask_delivery WHERE writing = FALSE AND answer_id IN (SELECT id FROM messages WHERE step = $1 AND whom = $2)",
@@ -209,7 +209,7 @@ impl Session {
 
     /// Accept a wake into the native conversation without recording another
     /// user item if an answer was already accepted or cancelled.
-    pub fn keep_question_wake(&self, session: &str, item: &serde_json::value::RawValue, ids: &[i64]) -> stoolap::Result<bool> {
+    pub(crate) fn keep_question_wake(&self, session: &str, item: &serde_json::value::RawValue, ids: &[i64]) -> stoolap::Result<bool> {
         let mut tx = self.db.begin()?;
         for &id in ids {
             if tx.execute(COMPLETE_PENDING, (id,))? != 1 {
@@ -221,6 +221,7 @@ impl Session {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(crate) fn unread_question_answers(&self) -> stoolap::Result<Vec<(String, i64, String)>> {
         self.db
             .query(
@@ -268,12 +269,13 @@ impl Session {
         tx.commit()
     }
 
+    #[cfg(test)]
     pub(crate) fn settle_question(&self, card: i64, id: i64, person: &str, body: &str, about: &About) -> stoolap::Result<bool> {
         self.settle_question_inner(card, id, person, body, about, false)
     }
 
     /// Settle the card and track its answer wake in the same transaction.
-    pub fn settle_tracked_question(&self, card: i64, id: i64, person: &str, body: &str, about: &About) -> stoolap::Result<bool> {
+    pub(crate) fn settle_tracked_question(&self, card: i64, id: i64, person: &str, body: &str, about: &About) -> stoolap::Result<bool> {
         self.settle_question_inner(card, id, person, body, about, true)
     }
 

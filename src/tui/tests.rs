@@ -4835,6 +4835,10 @@ impl crate::harness::Harness for Suggests {
         self.0.lock().unwrap().push(turn.suggest.map(str::to_owned));
         Ok(())
     }
+    fn send_question(&mut self, text: &str, turn: &crate::harness::Turn, wake: crate::runtime::hub::QuestionWake) -> std::io::Result<()> {
+        assert!(text.contains("The user answered question #"));
+        wake.write_local(|| self.send(text, turn))
+    }
     fn compact(&mut self) -> std::io::Result<()> {
         Ok(())
     }
@@ -4856,6 +4860,32 @@ impl crate::harness::Harness for Suggests {
     fn kill(&mut self) {}
     fn wait(&mut self) -> bool {
         true
+    }
+}
+
+#[test]
+fn direct_and_queued_answers_ignore_the_ordinary_read_cursor() {
+    use crate::runtime::hub::saved_test_answer;
+    for queued in [false, true] {
+        let mut app = App::offline(&["ann", "bob"]);
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        app.agents[0].run_on(Box::new(Suggests(sent.clone())));
+        app.agents[0].status = if queued { Status::Working } else { Status::Idle };
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.hub.set_listener(tx);
+        let slot = app.hub.join("ann").unwrap();
+        let id = saved_test_answer(&app.hub, "ann");
+        let _opening = rx.try_recv().unwrap();
+        app.hub.set_seen(slot, id);
+        app.posted(rx.try_recv().unwrap());
+        if queued {
+            assert!(sent.lock().unwrap().is_empty());
+            app.agents[0].status = Status::Idle;
+            app.flush_member(0);
+        }
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert!(app.agents[1].queue.is_empty());
+        assert!(app.hub.read(|s| s.question_deliveries()).unwrap().is_empty());
     }
 }
 

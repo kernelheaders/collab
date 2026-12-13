@@ -24,8 +24,13 @@ mod tests;
 /// returns the last id read. When they are too many to read whole, it is a
 /// catch-up.
 pub(super) fn news(session: &Session, name: &str, members: &[String], since: i64, out: &mut String) -> stoolap::Result<i64> {
+    news_inner(session, name, members, since, false, out)
+}
+
+fn news_inner(session: &Session, name: &str, members: &[String], since: i64, automatic: bool, out: &mut String) -> stoolap::Result<i64> {
     let start = out.len();
-    let (mut last, n) = session.read_since(since, READ_LIMIT, |id, author, kind, body| {
+    let wake = automatic.then_some(name);
+    let (mut last, n) = session.news_since(since, READ_LIMIT, wake, |id, author, kind, body| {
         if let Some(body) = told(name, author, kind, body) {
             if aside(name, members, author, kind, &body) {
                 aside_line(out, id, author, kind, &body);
@@ -37,8 +42,7 @@ pub(super) fn news(session: &Session, name: &str, members: &[String], since: i64
     if n == READ_LIMIT || out.len() - start > READ_BYTES {
         out.truncate(start);
         let mut msgs = Vec::new();
-        session.messages_after(since, i64::MAX, &mut msgs)?;
-        last = msgs.last().map_or(last, |m| m.id);
+        last = session.news_after(since, wake, &mut msgs)?;
         msgs.retain_mut(|m| match told(name, &m.author, &m.kind, &m.body) {
             None => false,
             Some(Cow::Borrowed(_)) => true,
@@ -90,7 +94,7 @@ pub fn read_for(hub: &Hub, name: &str, codex: bool) -> Option<String> {
     let since = hub.seen_at(slot);
     let mut news = String::new();
     let members = hub.members();
-    let last = hub.read(|s| self::news(s, name, &members, since, &mut news)).ok()?;
+    let last = hub.read(|s| news_inner(s, name, &members, since, true, &mut news)).ok()?;
     let mut out = String::new();
     digest(hub, slot, codex, &news, &mut out).ok()?;
     hub.set_seen(slot, last);

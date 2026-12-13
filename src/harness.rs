@@ -650,6 +650,11 @@ pub enum Answer<'a> {
 pub trait Harness: Send {
     /// A message of the group's or the person's, as a turn.
     fn send(&mut self, text: &str, turn: &Turn) -> io::Result<()>;
+    /// A turn that carries saved answers. Queued transports must implement
+    /// their own boundary; the default must not treat a queue as a write.
+    fn send_question(&mut self, _text: &str, _turn: &Turn, _wake: crate::runtime::hub::QuestionWake) -> io::Result<()> {
+        Err(io::Error::other("this member cannot deliver question answers"))
+    }
     /// Compacts its conversation, a turn of its own.
     fn compact(&mut self) -> io::Result<()>;
     /// Stops the turn running.

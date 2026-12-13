@@ -32,6 +32,9 @@ use crate::store::{Measured, OpenPoll, Session};
 mod plan_delegation;
 mod polls;
 mod questions;
+pub use questions::QuestionWake;
+#[cfg(test)]
+pub(crate) use questions::saved_test_answer;
 mod report;
 mod review;
 
@@ -270,6 +273,7 @@ pub const BOARD_UNCHANGED: &str = "(unchanged since your last read)\n";
 
 impl Hub {
     pub fn new(session: Session) -> stoolap::Result<Hub> {
+        session.init_question_deliveries()?;
         let (msg, task, poll) = session.last_ids()?;
         let open_polls = session.poll_cards()?;
         let (mut approved, mut done_at) = (Vec::new(), Vec::new());

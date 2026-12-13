@@ -45,7 +45,7 @@ mod schema;
 mod tasks;
 pub(crate) use openai_migration::backup::BACKUP;
 pub(crate) use plan_delegation::PLAN_MEMBER;
-pub use questions::QuestionDelivery;
+pub(crate) use questions::QuestionDelivery;
 pub use report::{ReportBatch, ReportTask};
 #[cfg(test)]
 use schema::SCHEMA;
@@ -262,6 +262,7 @@ pub struct Session {
     insert_msg: Statement,
     delete_msg: Statement,
     read_msgs: Statement,
+    wake_msgs: Statement,
     older_msgs: Statement,
     recent_msgs: Statement,
     last_msg: Statement,
@@ -510,6 +511,7 @@ impl Session {
             insert_msg: db.prepare(INSERT_MESSAGE)?,
             delete_msg: db.prepare("DELETE FROM messages WHERE id = $1 AND author = $2")?,
             read_msgs: db.prepare("SELECT id, author, kind, body FROM messages WHERE id > $1 ORDER BY id LIMIT $2")?,
+            wake_msgs: db.prepare("SELECT id, author, kind, body, step, whom FROM messages WHERE id > $1 ORDER BY id LIMIT $2")?,
             older_msgs: db.prepare("SELECT id, author, kind, body FROM messages WHERE id < $1 ORDER BY id DESC LIMIT $2")?,
             recent_msgs: db.prepare("SELECT id, author, kind, body, at, actor, task, sha, step, whom FROM messages WHERE kind <> 'join' AND kind <> 'leave' ORDER BY id DESC LIMIT $1")?,
             last_msg: db.prepare("SELECT MAX(id) FROM messages")?,
@@ -1086,13 +1088,25 @@ impl Session {
 
     /// Gives `each` the messages after `since` (id, author, kind, body), at
     /// most `limit`. Returns the last id read and how many were read.
-    pub fn read_since(&self, since: i64, limit: i64, mut each: impl FnMut(i64, &str, &str, &str)) -> Result<(i64, i64)> {
-        let mut rows = self.read_msgs.query((since, limit))?;
+    pub fn read_since(&self, since: i64, limit: i64, each: impl FnMut(i64, &str, &str, &str)) -> Result<(i64, i64)> {
+        self.news_since(since, limit, None, each)
+    }
+
+    pub(crate) fn news_since(&self, since: i64, limit: i64, wake: Option<&str>, mut each: impl FnMut(i64, &str, &str, &str)) -> Result<(i64, i64)> {
+        let mut rows = match wake {
+            Some(_) => self.wake_msgs.query((since, limit))?,
+            None => self.read_msgs.query((since, limit))?,
+        };
         let (mut last, mut n) = (since, 0);
         while rows.advance() {
             let r = rows.current_row();
             last = int(r, 0);
             n += 1;
+            // A targeted answer goes in its own tracked wake, not in an
+            // unrelated turn's automatic digest or a later automatic retry.
+            if wake.is_some_and(|name| text(r, 4) == questions::ANSWER && text(r, 5) == name) {
+                continue;
+            }
             each(last, text(r, 1), text(r, 2), text(r, 3));
         }
         if let Some(e) = rows.error() {
@@ -1103,8 +1117,14 @@ impl Session {
 
     /// Appends the first `limit` messages after `since`, oldest first, to `out`.
     pub fn messages_after(&self, since: i64, limit: i64, out: &mut Vec<Msg>) -> Result<()> {
-        let rows = self.read_msgs.query((since, limit))?;
-        msgs(rows, out)
+        msgs(self.read_msgs.query((since, limit))?, out)
+    }
+
+    pub(crate) fn news_after(&self, since: i64, wake: Option<&str>, out: &mut Vec<Msg>) -> Result<i64> {
+        let (last, _) = self.news_since(since, i64::MAX, wake, |id, author, kind, body| {
+            out.push(Msg { id, author: author.to_owned(), kind: kind.to_owned(), body: body.to_owned() });
+        })?;
+        Ok(last)
     }
 
     /// How many messages the group has, from Stoolap's row count.

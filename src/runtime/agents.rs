@@ -735,6 +735,20 @@ impl Agent {
     /// its process if need be), else when its turn ends. A message's wake
     /// that starts the process waits for its collab server (`joining`).
     pub fn tell(&mut self, about: i64, text: String, paths: &Paths, opts: &Options, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Result<()> {
+        self.tell_wake(about, text, paths, opts, ix, tx, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tell_wake(
+        &mut self,
+        about: i64,
+        text: String,
+        paths: &Paths,
+        opts: &Options,
+        ix: usize,
+        tx: &Sender<(usize, AgentEvent)>,
+        wake: Option<super::hub::QuestionWake>,
+    ) -> io::Result<()> {
         match self.status {
             Status::Working | Status::Asking => {
                 self.queue.push((about, text));
@@ -762,7 +776,7 @@ impl Agent {
             Status::Idle => {
                 self.remember_antigravity_plan(paths);
                 let suggest = self.asker(|id| id == about, 0);
-                self.send_user(&text, suggest)
+                self.send_user_inner(&text, suggest, wake)
             }
         }
     }
@@ -794,6 +808,10 @@ impl Agent {
     /// A message's wake goes with the member's read (`read`, None when it
     /// cannot be had), as `woken` makes it.
     pub fn flush(&mut self, seen: i64, read: impl FnOnce() -> Option<String>) -> io::Result<()> {
+        self.flush_wakes(seen, read, None)
+    }
+
+    pub(crate) fn flush_wakes(&mut self, seen: i64, read: impl FnOnce() -> Option<String>, hub: Option<&Arc<super::hub::Hub>>) -> io::Result<()> {
         if self.status != Status::Idle || self.joining.is_some() || self.limited {
             return Ok(());
         }
@@ -807,16 +825,20 @@ impl Agent {
         let mut fresh = std::mem::take(&mut self.queue);
         let suggest = self.asker(|id| fresh.iter().any(|(q, _)| *q == id), seen);
         // 0: collab's own word, about no message, always goes
-        fresh.retain(|(id, _)| *id == 0 || *id > seen);
+        fresh.retain(|(id, text)| *id == 0 || *id > seen || is_question_reply(*id, text));
         if fresh.is_empty() {
             return Ok(());
         }
+        let wake = hub.and_then(|hub| {
+            let ids: Vec<_> = fresh.iter().filter(|(id, text)| is_question_reply(*id, text)).map(|(id, _)| *id).collect();
+            (!ids.is_empty()).then(|| super::hub::QuestionWake::new(hub, &self.name, ids))
+        });
         let due = std::mem::take(&mut self.read_due);
         let text = match (due || fresh.iter().any(|(id, _)| *id > 0)).then(read).flatten() {
             Some(r) => woken(&fresh, &r),
             None => fresh.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n") + if due { READ_FIRST } else { "" },
         };
-        self.send_user(&text, suggest)
+        self.send_user_inner(&text, suggest, wake)
     }
 
     /// When what it shows it does began: a compaction's start, else its
@@ -922,6 +944,10 @@ impl Agent {
     /// Sends `text` as its next turn; `suggest`, the person whose post it
     /// carries, makes that turn end with a guess at their next message.
     fn send_user(&mut self, text: &str, suggest: Option<String>) -> io::Result<()> {
+        self.send_user_inner(text, suggest, None)
+    }
+
+    fn send_user_inner(&mut self, text: &str, suggest: Option<String>, wake: Option<super::hub::QuestionWake>) -> io::Result<()> {
         let briefed;
         let text = if self.brief_due {
             briefed = format!("{}\n\n{text}", self.brief_note);
@@ -930,7 +956,11 @@ impl Agent {
             text
         };
         let turn = harness::Turn { model: self.model.as_deref(), effort: self.effort.as_deref(), planning: self.planning, suggest: suggest.as_deref() };
-        running(&mut self.proc)?.send(text, &turn)?;
+        let proc = running(&mut self.proc)?;
+        match wake {
+            Some(wake) => proc.send_question(text, &turn, wake)?,
+            None => proc.send(text, &turn)?,
+        }
         self.brief_due = false;
         self.works();
         (self.doing, self.doing_since) = (None, None);
@@ -1325,6 +1355,10 @@ pub const FOR_PLAN: &str = "everyone, for you to plan";
 /// message.
 pub const PLAN_IT: &str = "\n\nPlan it and add its tasks; the writer claims them.";
 pub(crate) const QUESTION_REPLY: &str = " replied to your question";
+
+pub(crate) fn is_question_reply(id: i64, text: &str) -> bool {
+    id > 0 && text.starts_with("[collab] #") && text.split_once(":\n").is_some_and(|(head, _)| head.ends_with(QUESTION_REPLY))
+}
 
 /// What a member is told with its read: each message's wake ("[collab] #7
 /// @ann wrote to you:\nbody\n\nCall `read` first…", `items` about message 7)

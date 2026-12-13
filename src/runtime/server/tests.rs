@@ -91,11 +91,13 @@ fn native_question_mcp_returns_before_the_user_and_recovers_across_restart() {
     // Restart between the human's commit and the member's read.
     let (hub, server) = start(&paths).unwrap();
     assert!(hub.read(Session::pending_questions).unwrap().is_empty());
-    let saved = hub.read(Session::unread_question_answers).unwrap();
-    assert_eq!(saved.iter().filter(|(name, id, body)| name == "alice" && *id == answer.id && *body == answer.body).count(), 1);
+    let saved = hub.read(Session::question_deliveries).unwrap();
+    assert_eq!(saved.iter().filter(|d| d.member == "alice" && d.id == answer.id && d.body == answer.body && !d.writing).count(), 1);
     let _client = connect("alice", "managed ask");
-    assert!(read_for(&hub, "alice", false).unwrap().contains(&answer.body));
+    hub.post("robin", "say", "An unrelated update.").unwrap();
     assert!(!read_for(&hub, "alice", false).unwrap().contains(&answer.body));
+    assert!(hub.seen("alice") > answer.id);
+    assert_eq!(hub.read(Session::question_deliveries).unwrap(), saved);
     server.close().unwrap();
 }
 

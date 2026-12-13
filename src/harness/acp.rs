@@ -100,7 +100,7 @@ enum Input {
 }
 
 enum Prompt {
-    Text(String),
+    Text(String, Option<crate::runtime::hub::QuestionWake>),
     Compact,
 }
 
@@ -158,6 +158,14 @@ impl Client {
         self.tx.send(input).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "ACP agent has exited"))
     }
 
+    fn queue_prompt(&mut self, text: &str, turn: &Turn, wake: Option<crate::runtime::hub::QuestionWake>) -> io::Result<()> {
+        // The worker waits for the setting before it releases this prompt.
+        if turn.planning && !self.planning {
+            self.set_mode("plan")?;
+        }
+        self.queue(Input::Prompt(Prompt::Text(text.into(), wake)))
+    }
+
     fn config(&self, id: Option<&str>, value: Option<&str>) -> io::Result<()> {
         match (id, value) {
             (Some(id), value) => self.queue(Input::Setting(Setting::Config(id.into(), value.map(str::to_owned)))),
@@ -169,11 +177,11 @@ impl Client {
 
 impl Harness for Client {
     fn send(&mut self, text: &str, turn: &Turn) -> io::Result<()> {
-        // The worker waits for the setting before it releases this prompt.
-        if turn.planning && !self.planning {
-            self.set_mode("plan")?;
-        }
-        self.queue(Input::Prompt(Prompt::Text(text.into())))
+        self.queue_prompt(text, turn, None)
+    }
+
+    fn send_question(&mut self, text: &str, turn: &Turn, wake: crate::runtime::hub::QuestionWake) -> io::Result<()> {
+        self.queue_prompt(text, turn, Some(wake))
     }
 
     fn compact(&mut self) -> io::Result<()> {
@@ -261,7 +269,7 @@ fn run_child(
                     Some((notices, ix, events)) => write_frame(&mut stdin, frame, Some(notices), |text| {
                         let _ = events.send((*ix, AgentEvent::McpNotice(text)));
                     }),
-                    None => write_json(&mut stdin, &frame.value),
+                    None => write_frame(&mut stdin, frame, None, |_| {}),
                 };
                 if sent.is_err() {
                     let _ = tx.send(Input::Eof);
@@ -286,15 +294,16 @@ fn run_child(
 struct Outgoing {
     value: Value,
     user_prompt: bool,
+    wake: Option<crate::runtime::hub::QuestionWake>,
 }
 
 fn write_frame(mut writer: impl Write, mut frame: Outgoing, notices: Option<&mut AcpNotices>, mut report: impl FnMut(String)) -> io::Result<()> {
-    let Some(notices) = notices.filter(|_| frame.user_prompt) else { return write_json(writer, &frame.value) };
+    let Some(notices) = notices.filter(|_| frame.user_prompt) else { return write_outgoing(writer, frame) };
     let pending = match notices.pending() {
         Ok(pending) => pending,
         Err(e) => {
             crate::log!("collab: could not read MCP notices: {e}");
-            return write_json(writer, &frame.value);
+            return write_outgoing(writer, frame);
         }
     };
     if !pending.is_empty() {
@@ -307,7 +316,7 @@ fn write_frame(mut writer: impl Write, mut frame: Outgoing, notices: Option<&mut
             return Err(io::Error::other("ACP user prompt has no text"));
         }
     }
-    write_json(&mut writer, &frame.value)?;
+    write_outgoing(&mut writer, frame)?;
     for (id, note) in pending {
         if let Err(e) = notices.delivered(&id) {
             crate::log!("collab: could not mark an MCP notice sent: {e}");
@@ -315,6 +324,13 @@ fn write_frame(mut writer: impl Write, mut frame: Outgoing, notices: Option<&mut
         report(note);
     }
     Ok(())
+}
+
+fn write_outgoing(mut writer: impl Write, frame: Outgoing) -> io::Result<()> {
+    let Some(wake) = frame.wake else { return write_json(writer, &frame.value) };
+    let mut line = serde_json::to_vec(&frame.value)?;
+    line.push(b'\n');
+    wake.write_local(|| writer.write_all(&line).and_then(|()| writer.flush()))
 }
 
 fn write_json(mut writer: impl Write, value: &Value) -> io::Result<()> {
@@ -464,29 +480,29 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
                 if let Some(setting) = settings.pop_front() {
                     self.setting(setting)?;
                 } else if let Some(prompt) = self.prompt.take() {
-                    let (kind, text) = match prompt {
-                        Prompt::Text(mut text) => {
+                    let (kind, text, wake) = match prompt {
+                        Prompt::Text(mut text, wake) => {
                             if !self.denials.is_empty() {
                                 let reasons = std::mem::take(&mut self.denials).join("\n");
                                 text = format!("[collab] Permission denied in the last turn:\n{reasons}\n\n{text}");
                             }
-                            (Request::Prompt, text)
+                            (Request::Prompt, text, wake)
                         }
-                        Prompt::Compact if self.can_compact => (Request::Compact, "/compact".into()),
+                        Prompt::Compact if self.can_compact => (Request::Compact, "/compact".into(), None),
                         Prompt::Compact => {
                             (self.emit)(AgentEvent::CompactUnavailable);
                             continue;
                         }
                     };
                     self.turn = true;
-                    self.prompt(kind, text)?;
+                    self.prompt(kind, text, wake)?;
                 }
             }
         }
     }
 
     fn send(&self, frame: Value) -> io::Result<()> {
-        self.write(Outgoing { value: frame, user_prompt: false })
+        self.write(Outgoing { value: frame, user_prompt: false, wake: None })
     }
 
     fn write(&self, frame: Outgoing) -> io::Result<()> {
@@ -494,14 +510,18 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
     }
 
     fn request(&mut self, kind: Request, method: &str, params: Value) -> io::Result<()> {
+        self.request_with_wake(kind, method, params, None)
+    }
+
+    fn request_with_wake(&mut self, kind: Request, method: &str, params: Value, wake: Option<crate::runtime::hub::QuestionWake>) -> io::Result<()> {
         self.next += 1;
         let user_prompt = kind == Request::Prompt;
         self.requests.insert(self.next, kind);
-        self.write(Outgoing { value: json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}), user_prompt })
+        self.write(Outgoing { value: json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}), user_prompt, wake })
     }
 
-    fn prompt(&mut self, kind: Request, text: String) -> io::Result<()> {
-        self.request(kind, "session/prompt", json!({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}))
+    fn prompt(&mut self, kind: Request, text: String, wake: Option<crate::runtime::hub::QuestionWake>) -> io::Result<()> {
+        self.request_with_wake(kind, "session/prompt", json!({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}), wake)
     }
 
     fn setting(&mut self, setting: Setting) -> io::Result<()> {
@@ -604,7 +624,7 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
                 if let Some(probe) = &self.probe {
                     let text = probe.prompt.clone();
                     self.deadline = Some(Instant::now() + OPEN_TIMEOUT);
-                    self.prompt(Request::Probe, text)?;
+                    self.prompt(Request::Probe, text, None)?;
                 } else {
                     self.opened(None);
                 }

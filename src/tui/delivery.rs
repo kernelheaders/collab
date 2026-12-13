@@ -1030,11 +1030,19 @@ impl App {
     }
 
     pub(super) fn recover_question_answers(&mut self, told: &mut Vec<(String, i64, String)>) {
-        match self.hub.read(|s| s.unread_question_answers()) {
+        // The saved delivery, not the restart's queue or read cursor, owns
+        // this wake. In particular a held wake cannot replay an uncertain write.
+        told.retain(|(_, id, text)| !agents::is_question_reply(*id, text));
+        match self.hub.read(|s| s.question_deliveries()) {
             Ok(answers) => {
-                for (member, id, body) in answers {
-                    if !told.iter().any(|(name, about, _)| *name == member && *about == id) {
-                        told.push((member, id, format!("[collab] #{id} @{}{}:\n{body}{}", self.opts.human, agents::QUESTION_REPLY, agents::READ_FIRST)));
+                for answer in answers {
+                    let crate::store::QuestionDelivery { id, member, author, body, writing } = answer;
+                    if writing {
+                        if let Err(e) = self.hub.report_uncertain_question_delivery(id, &member) {
+                            self.error(format!("could not report delivery of answer #{id}: {e}"));
+                        }
+                    } else {
+                        told.push((member, id, format!("[collab] #{id} @{author}{}:\n{body}{}", agents::QUESTION_REPLY, agents::READ_FIRST)));
                     }
                 }
             }
@@ -1253,6 +1261,7 @@ impl App {
         }
         // an idle member's wake goes now, with its read
         let now = a.status == Status::Idle && a.joining.is_none() && !a.limited;
+        let wake = (now && agents::is_question_reply(about, &text)).then(|| crate::runtime::hub::QuestionWake::new(&self.hub, &a.name, vec![about]));
         let text = match ((about > 0 || a.read_due) && now).then(|| server::read_for(&self.hub, &a.name, a.harness.features().diff_by_command)).flatten() {
             Some(read) => agents::woken(&[(about, text)], &read),
             None if now && std::mem::take(&mut a.read_due) => text + agents::READ_FIRST,
@@ -1263,7 +1272,7 @@ impl App {
         }
         let waited = a.joining;
         let starting = matches!(a.status, Status::NotStarted | Status::Exited);
-        if let Err(e) = a.tell(about, text, &self.paths, &self.opts, i, &self.delivery.agent_tx) {
+        if let Err(e) = a.tell_wake(about, text, &self.paths, &self.opts, i, &self.delivery.agent_tx, wake) {
             if let Some(&blocked) = e.get_ref().and_then(|e| e.downcast_ref::<crate::trust::Blocked>()) {
                 self.project_settings(i, Some(blocked));
             } else {

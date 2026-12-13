@@ -552,6 +552,7 @@ impl App {
         self.hub.stop_question_calls(std::slice::from_ref(&self.agents[i].name));
         self.withdraw_asks(i);
         self.agents[i].remove();
+        self.held.retain(|(member, id, text)| member != name || !agents::is_question_reply(*id, text));
         if let Err(e) = self.hub.close_member_question(name, &self.opts.human) {
             self.error(format!("could not close @{name}'s question: {e}"));
         }

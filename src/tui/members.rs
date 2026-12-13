@@ -55,12 +55,14 @@ impl App {
     /// Starts member `i` on a new conversation, or once its turn ends.
     pub(super) fn clear_member(&mut self, i: usize) {
         let name = self.agents[i].name.clone();
-        if !self.agents[i].clear() {
-            return self.info(format!("@{name} starts a new conversation once its turn ends"));
-        }
         self.hub.stop_question_calls(std::slice::from_ref(&name));
+        self.agents[i].queue.retain(|(id, text)| !agents::is_question_reply(*id, text));
+        self.held.retain(|(member, id, text)| member != &name || !agents::is_question_reply(*id, text));
         if let Err(e) = self.hub.close_member_question(&name, &self.opts.human) {
             self.error(format!("could not close @{name}'s question: {e}"));
+        }
+        if !self.agents[i].clear() {
+            return self.info(format!("@{name} starts a new conversation once its turn ends"));
         }
         if let Err(e) = self.hub.write(|s| s.forget_session(&name)) {
             self.error(format!("could not forget @{name}'s session: {e}"));
@@ -114,7 +116,7 @@ impl App {
         let seen = self.hub.seen(&name);
         let hub = &self.hub;
         let idle = a.status == Status::Idle;
-        let sent = self.agents[i].flush(seen, || server::read_for(hub, &name, by_command));
+        let sent = self.agents[i].flush_wakes(seen, || server::read_for(hub, &name, by_command), Some(hub));
         if self.agents[i].since.is_some() && !self.surface.unseen_failures.is_empty() {
             self.surface.unseen_failures.remove(&i);
         }

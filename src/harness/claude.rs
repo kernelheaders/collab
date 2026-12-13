@@ -538,23 +538,37 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// What follows a line's write, told whether it was written.
 type After = Box<dyn FnOnce(bool) + Send>;
+type Line = (Vec<u8>, Option<After>, Option<crate::runtime::hub::QuestionWake>);
 
 /// Claude Code's stdin, written on a thread of its own and in order: a
 /// process that reads no more input holds no screen.
 struct Writer {
-    lines: Sender<(Vec<u8>, Option<After>)>,
+    lines: Sender<Line>,
     /// A write failed: the process reads no more, and no later line goes.
     broken: Arc<AtomicBool>,
 }
 
 impl Writer {
     fn new(mut stdin: ChildStdin) -> io::Result<Writer> {
-        let (lines, queued) = std::sync::mpsc::channel::<(Vec<u8>, Option<After>)>();
+        let (lines, queued) = std::sync::mpsc::channel::<Line>();
         let broken = Arc::new(AtomicBool::new(false));
         let failed = broken.clone();
         thread::Builder::new().name("claude stdin".into()).spawn(move || {
-            for (line, after) in queued {
-                let wrote = !failed.load(Ordering::Relaxed) && stdin.write_all(&line).and_then(|()| stdin.flush()).is_ok();
+            for (line, after, wake) in queued {
+                let wrote = !failed.load(Ordering::Relaxed) && {
+                    let mut write = || stdin.write_all(&line).and_then(|()| stdin.flush());
+                    match &wake {
+                        Some(wake) => wake.write_local(write),
+                        None => write(),
+                    }
+                    .is_ok()
+                };
+                if !wrote && wake.is_some() {
+                    // The UI is waiting for a turn; EOF lets it end a wake
+                    // that never reached the program.
+                    failed.store(true, Ordering::Relaxed);
+                    break;
+                }
                 failed.fetch_or(!wrote, Ordering::Relaxed);
                 if let Some(after) = after {
                     after(wrote);
@@ -577,13 +591,17 @@ impl Claude {
     /// Queues `msg`; `after` runs once its write ends. Err when the process
     /// is killed or a write before failed.
     fn queue(&mut self, msg: &Value, after: Option<After>) -> io::Result<()> {
+        self.queue_line(msg, after, None)
+    }
+
+    fn queue_line(&mut self, msg: &Value, after: Option<After>, wake: Option<crate::runtime::hub::QuestionWake>) -> io::Result<()> {
         let Some(stdin) = &self.stdin else { return Err(io::Error::other("not running")) };
         if stdin.broken.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Claude Code reads no more input"));
         }
         let mut line = serde_json::to_vec(msg)?;
         line.push(b'\n');
-        stdin.lines.send((line, after)).map_err(|_| io::Error::other("not running"))
+        stdin.lines.send((line, after, wake)).map_err(|_| io::Error::other("not running"))
     }
 }
 
@@ -885,6 +903,10 @@ impl Harness for Claude {
         self.write(&user(text))
     }
 
+    fn send_question(&mut self, text: &str, _: &Turn, wake: crate::runtime::hub::QuestionWake) -> io::Result<()> {
+        self.queue_line(&user(text), None, Some(wake))
+    }
+
     /// Claude Code's command, alone in its message: the brief waits.
     fn compact(&mut self) -> io::Result<()> {
         self.write(&user(COMPACT))
@@ -986,7 +1008,7 @@ impl Harness for Claude {
     fn written(&mut self, then: After) {
         match &self.stdin {
             Some(stdin) => {
-                if let Err(std::sync::mpsc::SendError((_, Some(then)))) = stdin.lines.send((Vec::new(), Some(then))) {
+                if let Err(std::sync::mpsc::SendError((_, Some(then), _))) = stdin.lines.send((Vec::new(), Some(then), None)) {
                     then(false)
                 }
             }
@@ -1516,6 +1538,43 @@ mod tests {
         let mut claude = Claude::new(child, stdin, "claude-written").unwrap();
         broken(&mut claude);
         assert!(!said(&mut claude));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_question_wake_retires_only_after_its_line_is_written() {
+        use crate::runtime::hub::{Hub, QuestionWake, saved_test_answer};
+        use crate::store::{Session, init_schema};
+        let db = stoolap::Database::open_in_memory().unwrap();
+        init_schema(&db).unwrap();
+        let hub = Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
+        let id = saved_test_answer(&hub, "ann");
+        let turn = Turn { model: None, effort: None, planning: false, suggest: None };
+        let spawn = || {
+            let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let stdout = child.stdout.take().unwrap();
+            (Claude::new(child, stdin, "ann").unwrap(), stdout)
+        };
+        let (mut stopped, output) = spawn();
+        let wake = QuestionWake::new(&hub, "ann", vec![id]);
+        hub.read(|_| {
+            stopped.send_question("not sent yet", &turn, wake).unwrap();
+            hub.stop_question_calls(&["ann".into()]);
+        });
+        assert!(stopped.wait());
+        assert!(std::io::read_to_string(output).unwrap().is_empty());
+        assert!(!hub.read(Session::question_deliveries).unwrap()[0].writing);
+
+        let (mut resumed, output) = spawn();
+        resumed.send_question("saved answer", &turn, QuestionWake::new(&hub, "ann", vec![id])).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        resumed.written(Box::new(move |wrote| tx.send(wrote).unwrap()));
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert!(hub.read(Session::question_deliveries).unwrap().is_empty());
+        resumed.stdin = None;
+        assert!(resumed.wait());
+        assert_eq!(serde_json::from_str::<Value>(&std::io::read_to_string(output).unwrap()).unwrap(), user("saved answer"));
     }
 
     /// A fake `claude`: `auth status` answers `json` after `wait` seconds.

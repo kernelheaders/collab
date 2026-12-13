@@ -417,7 +417,68 @@ mod tests {
             assert!(closure.mentions.is_empty());
             app.posted(closure);
             assert!(app.questions.is_empty());
-            assert!(app.hub.read(|s| s.unread_question_answers()).unwrap().is_empty());
+            assert!(app.hub.read(|s| s.question_deliveries()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn restart_recovers_the_unsent_answer_and_reports_uncertainty_once() {
+        use crate::runtime::hub::{Hub, QuestionWake, saved_test_answer};
+        use crate::store::{Session, init_schema};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let dsn = format!("file://{}", dir.path().join("db").display());
+        let db = stoolap::Database::open(&dsn).unwrap();
+        init_schema(&db).unwrap();
+        let hub = Arc::new(Hub::new(Session::new(db.clone()).unwrap()).unwrap());
+        hub.write(|s| s.join("ann")).unwrap();
+        let unsent = saved_test_answer(&hub, "ann");
+        let uncertain = saved_test_answer(&hub, "ann");
+        let wake = QuestionWake::new(&hub, "ann", vec![uncertain]);
+        assert!(wake.begin().unwrap());
+        hub.write(|s| s.set_seen("ann", uncertain)).unwrap();
+        drop((hub, wake));
+        db.close().unwrap();
+
+        for first in [true, false] {
+            let db = stoolap::Database::open(&dsn).unwrap();
+            let mut app = App::offline(&["ann"]);
+            app.hub = Arc::new(Hub::new(Session::new(db.clone()).unwrap()).unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.hub.set_listener(tx);
+            let mut told = vec![("ann".into(), uncertain, format!("[collab] #{uncertain} @robin{}:\nold queued copy", agents::QUESTION_REPLY))];
+            app.recover_question_answers(&mut told);
+            assert_eq!(told.len(), 1);
+            assert_eq!((&*told[0].0, told[0].1), ("ann", unsent));
+            assert!(told[0].2.contains("The user answered question"));
+            if first {
+                let post = rx.try_recv().unwrap();
+                assert!(post.mentions.is_empty());
+                assert!(post.body.starts_with(&format!("Delivery of answer #{uncertain} to @ann is uncertain.")));
+                assert!(post.body.ends_with("mention @ann with the answer."));
+            }
+            assert!(rx.try_recv().is_err());
+            drop(app);
+            db.close().unwrap();
+        }
+    }
+
+    #[test]
+    fn clear_and_remove_discard_held_answer_wakes() {
+        use crate::runtime::hub::saved_test_answer;
+        for (command, busy) in [("/clear @ann", false), ("/clear @ann", true), ("/kill @ann", false)] {
+            let mut app = App::offline(&["ann"]);
+            let id = saved_test_answer(&app.hub, "ann");
+            app.held.push(("ann".into(), id, format!("[collab] #{id} @robin{}:\nanswer", agents::QUESTION_REPLY)));
+            if busy {
+                app.agents[0].status = Status::Working;
+            }
+            app.submit(command);
+            if busy {
+                assert!(app.agents[0].clear_due);
+            }
+            assert!(app.held.is_empty());
+            assert!(app.hub.read(|s| s.question_deliveries()).unwrap().is_empty());
         }
     }
 
