@@ -21,8 +21,12 @@ pub(super) fn closed(data: &Path, name: Option<&str>, cwd: &Path, tool: &str, in
         && let Some(at) = read.map(|p| cwd.join(p))
     {
         let creds = credentials(data);
-        if credential(&creds, &at, tool == "Grep") || real(&at, 0).is_some_and(|r| credential(&creds, &r, tool == "Grep")) {
+        let reaches = |deep| credential(&creds, &at, deep) || real(&at, 0).is_some_and(|r| credential(&creds, &r, deep));
+        if reaches(false) {
             return Some(CREDENTIALS.into());
+        }
+        if tool == "Grep" && reaches(true) {
+            return Some(format!("Grep reads {HOLDS_CREDENTIALS}"));
         }
     }
     let paths = match tool {
@@ -170,6 +174,10 @@ pub(super) fn private_settings(data: &Path, at: &Path) -> Option<PrivateSettings
 }
 
 pub(super) const CREDENTIALS: &str = "Only the person can read collab's credentials. Ask the person for what you need from them.";
+
+/// The end of the refusal of a recursive read whose directory holds a
+/// credential: that member searches, so it names a smaller directory
+pub(super) const HOLDS_CREDENTIALS: &str = "a directory that holds collab's credentials. Only the person can read them. Name a directory below it.";
 
 /// The names `credentials` are kept under: the members' env files in the
 /// data, then the OpenAI key, the sign-in and the MCP servers' settings

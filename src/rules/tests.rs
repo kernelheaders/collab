@@ -1309,6 +1309,13 @@ fn collab_s_credentials_are_read_by_no_member_call() {
     ] {
         assert!(reason("Bash", json!({"command": c})).is_some(), "{c}");
     }
+    // a search over a directory that holds one is told to name a smaller one
+    let held = "reads a directory that holds collab's credentials. Only the person can read them. Name a directory below it.";
+    assert_eq!(reason("Bash", json!({"command": format!("grep -r x {all}")})), Some(format!("Command 1 (grep) {held}")));
+    assert_eq!(reason("Grep", json!({"path": all, "pattern": "x"})), Some(format!("Grep {held}")));
+    let direct = "Only the person can read collab's credentials. Ask the person for what you need from them.";
+    assert_eq!(reason("Bash", json!({"command": format!("grep -r x {key}")})), Some(format!("Command 1 (grep): {direct}")));
+    assert_eq!(reason("Grep", json!({"path": key, "pattern": "x"})).as_deref(), Some(direct));
     // names are no credentials, and a glob reaches only what it matches
     let up = home.parent().unwrap().display().to_string();
     for c in [

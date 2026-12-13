@@ -40,8 +40,8 @@ pub use loop_guard::{LOOP, call_key, keep_loop};
 pub use paths::asked;
 pub(crate) use paths::in_tree;
 use paths::{
-    ASK_HINT, CREDENTIAL_NAMES, CREDENTIALS, closed, collab_name, credential, credential_glob, credentials, lexical, mcp_settings_message, own_tree, patched,
-    person_file, private_settings, resolve, shut, under,
+    ASK_HINT, CREDENTIAL_NAMES, CREDENTIALS, HOLDS_CREDENTIALS, closed, collab_name, credential, credential_glob, credentials, lexical, mcp_settings_message,
+    own_tree, patched, person_file, private_settings, resolve, shut, under,
 };
 use shell::{Word, read_group, shell_words, shell_words_with_patches, simple_group_source, starts};
 
@@ -139,7 +139,10 @@ pub(crate) fn read_exception(command: &str, mode: &str) -> Option<String> {
         let start = command_at(&args);
         // PATH=tools cat, LD_PRELOAD=x ls: no read, set before it or alone
         if let Some(key) = args[..start].iter().filter_map(|a| a.split_once('=')).map(|(key, _)| key).find(|key| loads_code(key)) {
-            return Some(format!("{key} is not a read: it can make a program load another"));
+            return Some(match key {
+                "PATH" => "PATH changes which program runs: this is not a read".into(),
+                _ => format!("{key} can load other code into the program: this is not a read"),
+            });
         }
         let Some(first) = args.get(start) else {
             let keys = || args.iter().filter_map(|a| a.split_once('=')).map(|(key, _)| key);
@@ -717,7 +720,7 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         unknown && t.split(['/', '\\']).any(|part| part == ".." || collab_name(part))
     };
     let unplaced = |step: usize, name: &str, t: &str| {
-        format!("Command {step} ({name}) writes to {t}. Collab cannot resolve that path, and it can reach collab's files. Name the path without a variable")
+        format!("Command {step} ({name}) writes to {t}. Collab cannot resolve that path, and it can reach collab's files. Write the path without a variable.")
     };
     let ours = |at: &Path| {
         let at = lexical(at);
@@ -817,7 +820,7 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         // name printed or listed reads none
         let deep = recursive(name, rest);
         let names = matches!(name, "echo" | "printf" | "ls" | "stat" | "test" | "[" | "realpath" | "readlink" | "basename" | "dirname" | "du" | "find" | "cd");
-        let reaches = |t: &str| match t.find(['*', '?', '[']) {
+        let reaches = |t: &str, deep: bool| match t.find(['*', '?', '[']) {
             None => at(&here, t, &vars).is_some_and(|p| credential(creds(), &p, deep)),
             // a glob reaches only what it matches
             Some(g) => {
@@ -826,7 +829,13 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
                 at(&here, &t[..cut], &vars).is_some_and(|dir| credential_glob(creds(), &dir, pattern, deep))
             }
         };
-        if (!names || deep) && args.iter().copied().flat_map(paths).filter(|t| !t.starts_with('-') && (deep || named(inside, t))).any(reaches) {
+        if (!names || deep)
+            && let Some(t) = args.iter().copied().flat_map(paths).filter(|t| !t.starts_with('-') && (deep || named(inside, t))).find(|t| reaches(t, deep))
+        {
+            // a search over a directory that holds one wants a smaller directory
+            if deep && !reaches(t, false) {
+                return Some(format!("Command {step} ({name}) reads {HOLDS_CREDENTIALS}"));
+            }
             return Some(format!("Command {step} ({name}): {CREDENTIALS}"));
         }
         let effect = read_option(name, prefix, rest)
