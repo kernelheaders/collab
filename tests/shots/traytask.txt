@@ -38,4 +38,4 @@ settle 1
 shot narrow
 size 900 700
 settle 1
-shot semih
+shot robin

@@ -776,9 +776,9 @@ fn a_compacted_member_is_told_what_it_holds_and_owes() {
     // With a read, omit only collab's final instruction, not a quote in a task or message.
     let board = note.strip_suffix(agents::COMPACTED_READ).unwrap();
     let message = "User text: Call `read` for the group's news, then go on.";
-    let read = format!("New messages:\n#7 semih [say] {message}");
-    let wake = (7, format!("[collab] #7 @semih wrote to {}:\n{message}{}{}", agents::FOR_PLAN, agents::PLAN_IT, agents::READ_FIRST));
-    let prefix = format!("[collab] #7 @semih wrote to {}.{}\n\n", agents::FOR_PLAN, agents::PLAN_IT);
+    let read = format!("New messages:\n#7 robin [say] {message}");
+    let wake = (7, format!("[collab] #7 @robin wrote to {}:\n{message}{}{}", agents::FOR_PLAN, agents::PLAN_IT, agents::READ_FIRST));
+    let prefix = format!("[collab] #7 @robin wrote to {}.{}\n\n", agents::FOR_PLAN, agents::PLAN_IT);
     let supplied = format!("\n\nYour read, done for you (no need to call read now):\n{read}");
     assert_eq!(agents::woken(&[wake.clone(), (0, note.clone())], &read), format!("{prefix}{board}{supplied}"));
     let board_with_quote = board.replacen("a test for tabs", message, 1);
@@ -866,8 +866,8 @@ fn close_confirmation_leaves_queued_posts_and_composer_alone() {
     app.agents[0].status = Status::Working;
     app.sent.push("an earlier message".into());
     let body = "@alice wait, not that";
-    let id = app.hub.post("semih", "say", body).unwrap();
-    app.posted(Posted { id, author: "semih".into(), kind: "say".into(), body: body.into(), mentions: vec!["alice".into()], about: Default::default() });
+    let id = app.hub.post("robin", "say", body).unwrap();
+    app.posted(Posted { id, author: "robin".into(), kind: "say".into(), body: body.into(), mentions: vec!["alice".into()], about: Default::default() });
     assert!(app.cancellable(id));
     let key = |code, modifiers| Ev::Key(KeyEvent::new(code, modifiers));
     app.handle(key(KeyCode::Char('d'), KeyModifiers::CONTROL));
@@ -3258,7 +3258,7 @@ fn a_codex_member_s_plan_mode_call_makes_its_next_turn_a_plan_mode_one() {
 fn antigravity_starts_a_plan_from_the_marker_and_keeps_it_after_stop() {
     for stopped in [false, true] {
         let mut app = App::offline(&["alice"]);
-        app.hub.set_person("semih");
+        app.hub.set_person("robin");
         app.agents[0].harness = harness::Kind::Antigravity;
         app.agents[0].status = Status::Working;
         app.paused = true; // keep the next wake for inspection
@@ -3334,7 +3334,7 @@ fn a_restart_between_the_plan_mode_call_and_the_plan_post_keeps_plan_mode() {
 #[test]
 fn a_plan_mode_exit_is_a_plan_post_and_the_persons_approval_ends_plan_mode() {
     let mut app = App::offline(&["alice", "bob"]);
-    app.hub.set_person("semih");
+    app.hub.set_person("robin");
     // no plan in it: refused, and no plan mode held for it
     let input = serde_json::json!({ "plan": " " });
     app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null });
@@ -3383,7 +3383,7 @@ fn a_plan_mode_exit_is_a_plan_post_and_the_persons_approval_ends_plan_mode() {
 #[test]
 fn review_answers_a_plan_waiting_for_the_person_and_its_notice_opens_it() {
     let mut app = App::offline(&["alice", "bob"]);
-    app.hub.set_person("semih");
+    app.hub.set_person("robin");
     let input = serde_json::json!({ "plan": "1. split the parser" });
     app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null });
     let last = app.hub.write(|s| s.last_ids()).unwrap().0;
@@ -3392,7 +3392,7 @@ fn review_answers_a_plan_waiting_for_the_person_and_its_notice_opens_it() {
     let plan = app.entry("alice", None, Kind::Post { to_me: false }, "[plan] 1. split the parser".into(), "1. split the parser".into());
     app.entries[plan].post = id;
     app.review.formal_plans.insert(id, true);
-    let text = format!("[review] @semih re://{id} alice's plan #{id} waits for your approval: Approve on it, Review to note its rows");
+    let text = format!("[review] @robin re://{id} alice's plan #{id} waits for your approval: Approve on it, Review to note its rows");
     let notice = app.entry("alice", None, Kind::Post { to_me: true }, text.clone(), text);
     assert_eq!(app.approval_plan(&app.entries[notice]), Some(plan));
     // it answers the plan, so Ctrl+R on it in My messages opens it too
@@ -4255,8 +4255,8 @@ fn a_plan_read_in_my_messages_is_reviewed_with_ctrl_r() {
             id,
             author: "bob".into(),
             kind: kind.into(),
-            body: format!("@semih the {kind}\n\n1. the lexer"),
-            mentions: vec!["semih".into()],
+            body: format!("@robin the {kind}\n\n1. the lexer"),
+            mentions: vec!["robin".into()],
             about: Default::default(),
         });
     }
@@ -4298,8 +4298,8 @@ fn the_wheel_scrolls_a_conversation_in_my_messages_as_pgup_and_pgdn_do() {
         id: 1,
         author: "bob".into(),
         kind: "question".into(),
-        body: format!("@semih {body}"),
-        mentions: vec!["semih".into()],
+        body: format!("@robin {body}"),
+        mentions: vec!["robin".into()],
         about: Default::default(),
     });
     app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
@@ -4328,11 +4328,11 @@ fn my_messages_opens_on_ctrl_p_and_a_conversation_is_read_and_answered_there() {
         author: "bob".into(),
         kind: "question".into(),
         body: body.into(),
-        mentions: vec!["semih".into()],
+        mentions: vec!["robin".into()],
         about: Default::default(),
     };
-    app.posted(post(1, "@semih first?"));
-    app.posted(post(2, "@semih second?"));
+    app.posted(post(1, "@robin first?"));
+    app.posted(post(2, "@robin second?"));
     let key = |app: &mut App, code: KeyCode, m: KeyModifiers| app.key(KeyEvent::new(code, m));
     key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
     assert!(matches!(app.panel, Some((Panel::Inbox, 0))));
@@ -4371,7 +4371,7 @@ fn my_messages_opens_on_ctrl_p_and_a_conversation_is_read_and_answered_there() {
     // an answer to the person's post is to them without their @name;
     // one to another's is not
     let mine = 10;
-    app.posted(Posted { author: "semih".into(), kind: "say".into(), mentions: Vec::new(), ..post(mine, "how does it look?") });
+    app.posted(Posted { author: "robin".into(), kind: "say".into(), mentions: Vec::new(), ..post(mine, "how does it look?") });
     let answer = |id: i64, to: i64| Posted { mentions: Vec::new(), ..post(id, &format!("re://{to} it reads well")) };
     app.posted(answer(mine + 1, mine));
     app.posted(answer(mine + 2, 1));
@@ -4664,10 +4664,10 @@ fn the_tape_draws_each_lane_in_time_and_a_member_s_name_opens_its_stream() {
 fn the_queue_shows_over_the_composer_and_alt_up_takes_the_newest_back() {
     let mut app = App::offline(&["alice", "bob"]);
     app.agents[0].status = Status::Working;
-    let id = app.hub.post("semih", "say", "@alice wait, not that").unwrap();
+    let id = app.hub.post("robin", "say", "@alice wait, not that").unwrap();
     let body = "@alice wait, not that";
-    app.posted(Posted { id, author: "semih".into(), kind: "say".into(), body: body.into(), mentions: vec!["alice".into()], about: Default::default() });
-    app.held.push(("bob".into(), id, format!("[collab] #{id} @semih wrote to you:\n{body}")));
+    app.posted(Posted { id, author: "robin".into(), kind: "say".into(), body: body.into(), mentions: vec!["alice".into()], about: Default::default() });
+    app.held.push(("bob".into(), id, format!("[collab] #{id} @robin wrote to you:\n{body}")));
     let text: Vec<String> = app.queue_lines(100).iter().map(|l| l.0.to_string()).collect();
     assert_eq!(text, [" ↳ @alice wait, not that  waits for @alice @bob   steer   Alt+↑ edit "]);
     // more than one suggestion: each, newest first, Tab takes them one by one
@@ -4707,8 +4707,8 @@ fn only_the_person_s_post_asks_for_a_suggestion_after_the_turn() {
     };
     app.posted(post(1, "bob", "alice"));
     assert!(app.agents[0].asked.is_empty());
-    app.posted(post(2, "semih", "bob"));
-    assert_eq!(app.agents[1].asked, [(2, "semih".to_owned())]);
+    app.posted(post(2, "robin", "bob"));
+    assert_eq!(app.agents[1].asked, [(2, "robin".to_owned())]);
     assert!(app.agents[0].asked.is_empty());
 }
 
@@ -4984,7 +4984,7 @@ fn the_turn_that_carries_the_person_s_post_is_the_one_that_guesses() {
     app.agents[0].run_on(Box::new(Suggests(turns.clone())));
     app.agents[0].status = Status::Idle;
     app.pause(true);
-    for (id, author) in [(1, "bob"), (2, "semih")] {
+    for (id, author) in [(1, "bob"), (2, "robin")] {
         app.posted(Posted {
             id,
             author: author.into(),
@@ -4999,7 +4999,7 @@ fn the_turn_that_carries_the_person_s_post_is_the_one_that_guesses() {
     assert_eq!(*turns.lock().unwrap(), [None]);
     app.agents[0].status = Status::Idle;
     app.agents[0].flush(0, || None).unwrap();
-    assert_eq!(*turns.lock().unwrap(), [None, Some("semih".to_owned())]);
+    assert_eq!(*turns.lock().unwrap(), [None, Some("robin".to_owned())]);
     assert!(app.agents[0].asked.is_empty());
 }
 
@@ -5019,8 +5019,8 @@ fn the_dock_says_who_works_and_no_toast_says_again_what_came() {
         id: 1,
         author: "alice".into(),
         kind: "say".into(),
-        body: "@semih ok?".into(),
-        mentions: vec!["semih".into()],
+        body: "@robin ok?".into(),
+        mentions: vec!["robin".into()],
         about: About::default(),
     });
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
@@ -5029,7 +5029,7 @@ fn the_dock_says_who_works_and_no_toast_says_again_what_came() {
         buffer_text(term.backend().buffer(), false)
     };
     let text = draw(&app);
-    assert!(text.contains("@semih ok?") && !text.contains("@alice wrote to you"), "{text}");
+    assert!(text.contains("@robin ok?") && !text.contains("@alice wrote to you"), "{text}");
     // a permission ask as Claude Code's: its call, then
     // the answers numbered, ❯ on the first
     let ask = |app: &mut App, command: &str| {
@@ -5107,17 +5107,17 @@ fn a_post_for_the_user_waits_until_seen() {
     // a full head: "for you" ends the post's last line, not cut at the edge
     {
         let mut a = App::offline(&["ann"]);
-        let body = "@semih re #: No: with the last byte read, the end is the file's length already. The clamp goes, and its test turns into one for a file with no newline.";
-        a.posted(Posted { id: 9, author: "ann".into(), kind: "answer".into(), body: body.into(), mentions: vec!["semih".into()], about: Default::default() });
+        let body = "@robin re #: No: with the last byte read, the end is the file's length already. The clamp goes, and its test turns into one for a file with no newline.";
+        a.posted(Posted { id: 9, author: "ann".into(), kind: "answer".into(), body: body.into(), mentions: vec!["robin".into()], about: Default::default() });
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 4)).unwrap();
         term.draw(|f| a.draw_stream(f, f.area())).unwrap();
         let text = buffer_text(term.backend().buffer(), false);
         let rows: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
         assert!(rows[0].ends_with("already. The") && rows[1].ends_with("newline.  for you"), "{text}");
     }
-    app.posted(post(1, "semih"));
+    app.posted(post(1, "robin"));
     app.posted(post(2, "carol"));
-    app.posted(post(3, "semih"));
+    app.posted(post(3, "robin"));
     assert_eq!(app.unread, [0, 2]);
     let (lines, _) = app.render_entry(&app.entries[0], false, false, 6, 80);
     let mark = lines[0].spans[2].style;
@@ -5130,7 +5130,7 @@ fn a_post_for_the_user_waits_until_seen() {
     app.select(1);
     app.select(1);
     assert!(app.unread.is_empty());
-    app.posted(post(4, "semih"));
+    app.posted(post(4, "robin"));
     // answering reads everything
     app.input.insert_str("@bob yes");
     app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -5297,7 +5297,7 @@ fn at_lists_the_members_and_tab_completes() {
 fn hash_lists_tasks_and_pull_requests_and_tab_writes_them() {
     let mut app = app();
     let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
-    app.hub.add_task("Release notes", "semih", None, &[], i64::MAX, &mut String::new()).unwrap();
+    app.hub.add_task("Release notes", "robin", None, &[], i64::MAX, &mut String::new()).unwrap();
     app.gh_refs.borrow_mut().refs =
         vec![refs::GhRef { kind: "PR", number: 1364, state: "merged".into(), title: "Read a key row".into(), author: "ann".into(), updated: 0 }];
     app.input.insert_str("see #");
@@ -5555,7 +5555,7 @@ fn widths_count_cells_and_a_long_path_keeps_its_file_name() {
 fn a_plan_post_opens_to_note_its_rows_and_answer_in_one_post() {
     let mut app = app();
     let body = "Two parts:\n\n1. the lexer\n2. the parser";
-    let plan = app.entry("bob", None, Kind::Post { to_me: true }, format!("[plan] @semih {body}"), body.into());
+    let plan = app.entry("bob", None, Kind::Post { to_me: true }, format!("[plan] @robin {body}"), body.into());
     app.entries[plan].post = 7;
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     let mut draw = |app: &mut App| {
@@ -6312,7 +6312,7 @@ fn a_panel_scrolls_no_further_than_its_last_line() {
     let mut app = app();
     // twelve tasks whose titles wrap: more than the screen holds
     for n in 1..=12 {
-        app.hub.add_task(&format!("number {n} {}", "word ".repeat(40)), "semih", None, &[], i64::MAX, &mut String::new()).unwrap();
+        app.hub.add_task(&format!("number {n} {}", "word ".repeat(40)), "robin", None, &[], i64::MAX, &mut String::new()).unwrap();
     }
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     let mut draw = |app: &mut App| {
@@ -6360,7 +6360,7 @@ fn a_turn_ending_with_no_task_under_way_compacts_a_big_context() {
         app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_000_000, error: String::new(), retry: Never });
     };
     let mut t = String::new();
-    app.hub.add_task("parser", "semih", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("parser", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.hub.write(|s| s.claim(1, "alice", &mut t)).unwrap();
     // a task under way: its context stays whole
     end(&mut app, 150_000);
@@ -6515,7 +6515,7 @@ fn an_idle_member_is_compacted_before_its_cache_ends_and_a_stale_prompt_at_its_t
     assert_eq!(tried(&app), 0);
     // with a task under way it stays whole, as at a turn's end
     let mut t = String::new();
-    app.hub.add_task("parser", "semih", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("parser", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.hub.write(|s| s.claim(1, "alice", &mut t)).unwrap();
     app.handle(Ev::Idle("alice".into(), at));
     assert_eq!(tried(&app), 0);
@@ -6680,7 +6680,7 @@ fn a_wake_held_over_a_restart_goes_if_its_member_read_past_it() {
 fn after_a_restart_every_member_goes_on() {
     let mut app = App::offline(&["alice", "bob"]);
     let mut t = String::new();
-    app.hub.add_task("parser", "semih", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("parser", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.hub.write(|s| s.claim(1, "alice", &mut t)).unwrap();
     // what they are told is kept, as while a restart waits
     app.waiting = true;
@@ -6689,7 +6689,7 @@ fn after_a_restart_every_member_goes_on() {
     let told: Vec<&str> = app.held.iter().map(|(n, ..)| n.as_str()).collect();
     assert_eq!(told, ["alice"]);
     // after a restart the rest go on too, when something was said and a goal is kept
-    let id = app.hub.post("semih", "say", "Goal: collab on Windows").unwrap();
+    let id = app.hub.post("robin", "say", "Goal: collab on Windows").unwrap();
     app.submit(&format!("/keep {id}"));
     app.held.clear();
     app.resume_held(Some("bob"), &[]);
@@ -6710,12 +6710,12 @@ fn after_a_restart_one_with_nothing_goes_toward_what_the_person_keeps() {
     let mut app = App::offline(&["alice"]);
     app.waiting = true;
     let said = |app: &App| app.held.iter().map(|(.., t)| t.clone()).collect::<String>();
-    app.hub.post("semih", "say", "hello").unwrap();
+    app.hub.post("robin", "say", "hello").unwrap();
     app.resume_held(Some(""), &[]);
     // an empty board and no goal kept: nothing to go on with, so no wake
     assert!(app.held.is_empty(), "{}", said(&app));
     // the person keeps a goal: the wake names it, and no work of its own
-    let id = app.hub.post("semih", "say", "Goal: collab on Windows\nfirst the paths").unwrap();
+    let id = app.hub.post("robin", "say", "Goal: collab on Windows\nfirst the paths").unwrap();
     app.submit(&format!("/keep {id}"));
     app.held.clear();
     app.resume_held(Some(""), &[]);
@@ -6734,7 +6734,7 @@ fn after_a_restart_as_many_go_on_as_there_is_work_for() {
     app.resume_held(Some(""), &[]);
     assert!(told(&app).is_empty());
     // nothing open and no goal kept, though something was said: still no one
-    let id = app.hub.post("semih", "say", "Goal: collab on Windows").unwrap();
+    let id = app.hub.post("robin", "say", "Goal: collab on Windows").unwrap();
     app.resume_held(Some(""), &[]);
     assert!(told(&app).is_empty());
     // a goal kept: one goes on, to open its next step
@@ -6744,9 +6744,9 @@ fn after_a_restart_as_many_go_on_as_there_is_work_for() {
     assert_eq!(told(&app), ["alice"]);
     // two open tasks to take; the larger one is done through its part
     let mut t = String::new();
-    app.hub.add_task("tern", "semih", None, &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("logo", "semih", Some(1), &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("fmt", "semih", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("tern", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("logo", "robin", Some(1), &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("fmt", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.held.clear();
     app.resume_held(Some(""), &[]);
     assert_eq!(told(&app), ["alice", "bob"]);
@@ -6757,7 +6757,7 @@ fn a_review_whose_check_runs_again_wakes_its_reviewer_by_the_pass() {
     let mut app = App::offline(&["alice", "bob"]);
     app.waiting = true;
     let mut t = String::new();
-    app.hub.add_task("parser", "semih", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("parser", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.hub.write(|s| s.claim(1, "alice", &mut t)).unwrap();
     app.hub.write(|s| s.done(1, "alice", Some("x"), Some("bob"), &mut t)).unwrap();
     app.resume_held(Some(""), &[]);
@@ -6801,8 +6801,8 @@ fn a_start_shows_the_posts_from_before_then_a_rule() {
     // a first start: nothing before, no rule, so the intro is said
     assert!(!app.replay());
     assert_eq!(app.entries.len(), first);
-    app.hub.post("semih", "say", "hello").unwrap();
-    app.hub.post("alice", "question", "@semih tabs?").unwrap();
+    app.hub.post("robin", "say", "hello").unwrap();
+    app.hub.post("alice", "question", "@robin tabs?").unwrap();
     app.hub.notice_to("ready", "@alice marked collab/alice ready to merge into master", None, About::default()).unwrap();
     app.hub.notice_to("leave", "@alice left", None, About::default()).unwrap();
     assert!(app.replay());
@@ -6811,7 +6811,7 @@ fn a_start_shows_the_posts_from_before_then_a_rule() {
         shown,
         [
             ("hello", ""),
-            ("[question] @semih tabs?", ""),
+            ("[question] @robin tabs?", ""),
             ("@alice marked collab/alice ready to merge into master", "ready"),
             ("collab started again", "restarted")
         ]
@@ -6872,8 +6872,8 @@ fn a_restart_keeps_what_is_unread_unread() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::offline(&["alice"]);
     app.paths.data = dir.path().to_path_buf();
-    let read = app.entry("alice", None, Kind::Post { to_me: true }, "[answer] @semih read".into(), String::new());
-    let unread = app.entry("alice", None, Kind::Post { to_me: true }, "[answer] @semih not yet".into(), String::new());
+    let read = app.entry("alice", None, Kind::Post { to_me: true }, "[answer] @robin read".into(), String::new());
+    let unread = app.entry("alice", None, Kind::Post { to_me: true }, "[answer] @robin not yet".into(), String::new());
     app.unread = vec![unread];
     assert_ne!(read, unread);
     app.keep().unwrap();
@@ -6881,7 +6881,7 @@ fn a_restart_keeps_what_is_unread_unread() {
     next.paths.data = dir.path().to_path_buf();
     next.replay();
     let shown: Vec<&str> = next.unread.iter().map(|&i| next.entries[i].text.as_str()).collect();
-    assert_eq!(shown, ["[answer] @semih not yet"]);
+    assert_eq!(shown, ["[answer] @robin not yet"]);
 }
 
 #[test]
@@ -7080,7 +7080,7 @@ fn a_cleared_stream_stays_cleared_after_a_restart() {
     // the next start: the welcome, not the posts from before the clear
     let mut next = App::offline(&["alice"]);
     next.paths.data = dir.path().to_path_buf();
-    next.hub.post("semih", "say", "hello").unwrap();
+    next.hub.post("robin", "say", "hello").unwrap();
     let first = next.entries.len();
     assert!(!next.replay());
     assert_eq!(next.entries.len(), first);
@@ -7174,7 +7174,7 @@ fn a_kept_post_loses_the_old_line_of_whom_it_reached() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::offline(&["alice"]);
     app.paths.data = dir.path().to_path_buf();
-    let ix = app.entry("semih", None, Kind::Mine, "look\n→ next: this\n→ after their turn: @alice".into(), String::new());
+    let ix = app.entry("robin", None, Kind::Mine, "look\n→ next: this\n→ after their turn: @alice".into(), String::new());
     app.entries[ix].post = 1;
     app.keep().unwrap();
     // the next start shows it as written: the post's own "→" line stays
@@ -7200,7 +7200,7 @@ fn a_post_has_no_line_of_whom_it_reached_and_a_done_task_says_what_it_took() {
     };
     // to a member at work it waits, as the dock's queue row says: no
     // line under it says so again
-    app.posted(post(1, "semih", "say", "@alice look", &["alice"]));
+    app.posted(post(1, "robin", "say", "@alice look", &["alice"]));
     assert!(!app.entries.last().unwrap().text.contains('→') && !app.delivery.reached.contains(&1), "{}", app.entries.last().unwrap().text);
     // a member's post without a mention wakes no one, and says nothing
     app.posted(post(2, "bob", "finding", "noted", &[]));
@@ -7467,7 +7467,7 @@ fn the_user_s_message_to_no_one_wakes_the_advisors_first() {
     let (tx, rx) = std::sync::mpsc::channel();
     app.hub.set_listener(tx);
     let say = |app: &mut App, body: &str| {
-        let id = app.hub.post("semih", "say", body).unwrap();
+        let id = app.hub.post("robin", "say", body).unwrap();
         let p = rx.try_recv().unwrap();
         assert_eq!(p.id, id);
         app.posted(p);
@@ -7494,7 +7494,7 @@ fn the_user_s_message_to_no_one_wakes_the_advisors_first() {
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(
         w[0].starts_with(&format!(
-            "bob: [collab] #{id} @semih wrote to everyone, for you to plan:\nadd a parser\n\nPlan it and add its tasks; the writer claims them.\n\nCall `read`"
+            "bob: [collab] #{id} @robin wrote to everyone, for you to plan:\nadd a parser\n\nPlan it and add its tasks; the writer claims them.\n\nCall `read`"
         )),
         "{w:?}"
     );
@@ -7505,7 +7505,7 @@ fn the_user_s_message_to_no_one_wakes_the_advisors_first() {
     assert_eq!(
         agents::woken(&[(id, text)], "the read"),
         format!(
-            "[collab] #{id} @semih wrote to everyone, for you to plan.\n\nPlan it and add its tasks; the writer claims them.\n\nYour read, done for you (no need to call read now):\nthe read"
+            "[collab] #{id} @robin wrote to everyone, for you to plan.\n\nPlan it and add its tasks; the writer claims them.\n\nYour read, done for you (no need to call read now):\nthe read"
         )
     );
     // a message that ends with the same words is not told to plan: only
@@ -7515,7 +7515,7 @@ fn the_user_s_message_to_no_one_wakes_the_advisors_first() {
     let w = woken(&mut app);
     assert!(w.len() == 1 && w[0].starts_with("alice: "), "{w:?}");
     let text = w[0].strip_prefix("alice: ").unwrap().to_owned();
-    assert_eq!(agents::woken(&[(id, text)], "r"), format!("[collab] #{id} @semih wrote to you.\n\nYour read, done for you (no need to call read now):\nr"));
+    assert_eq!(agents::woken(&[(id, text)], "r"), format!("[collab] #{id} @robin wrote to you.\n\nYour read, done for you (no need to call read now):\nr"));
     // two advisors: both
     app.hub.set_role("carol", Some(Role::Advisor));
     say(&mut app, "add a checker");
@@ -7564,16 +7564,16 @@ fn after_a_restart_the_user_s_message_to_no_one_wakes_the_advisor_alone() {
     // a restart holds the wakes; then the advisor idle, the others not started
     app.waiting = true;
     app.agents[2].status = Status::Idle;
-    let id = app.hub.post("semih", "say", "Bu test mesajıdır herkese gitti mi?").unwrap();
+    let id = app.hub.post("robin", "say", "Bu test mesajıdır herkese gitti mi?").unwrap();
     let p = rx.try_recv().unwrap();
     assert_eq!(p.mentions, ["all"], "the hub names it all");
     app.posted(p);
     let w: Vec<String> = app.held.drain(..).map(|(n, _, t)| format!("{n}: {t}")).collect();
     assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].starts_with(&format!("fable: [collab] #{id} @semih wrote to everyone, for you to plan:")) && w[0].contains("Plan it"), "{w:?}");
+    assert!(w[0].starts_with(&format!("fable: [collab] #{id} @robin wrote to everyone, for you to plan:")) && w[0].contains("Plan it"), "{w:?}");
     // an @all in a quote, or an @word that is no one, addresses no one too
     for body in ["what does `@all` do?", "ask @allison"] {
-        app.hub.post("semih", "say", body).unwrap();
+        app.hub.post("robin", "say", body).unwrap();
         app.posted(rx.try_recv().unwrap());
         let w: Vec<String> = app.held.drain(..).map(|(n, _, _)| n).collect();
         assert_eq!(w, ["fable"], "{body}");
@@ -7598,7 +7598,7 @@ fn user_post_cost() {
     for i in 0..n {
         let p = Posted {
             id: i64::from(i) + 1,
-            author: "semih".into(),
+            author: "robin".into(),
             kind: "say".into(),
             body: "add a parser".into(),
             // as the hub names a message to no one
@@ -7808,7 +7808,7 @@ fn the_rule_above_the_message_says_who_it_goes_to() {
 #[test]
 fn tern_hears_what_collab_waits_on() {
     let mut b = String::new();
-    for (s, want) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("@semih ü", "QHNlbWloIMO8")] {
+    for (s, want) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("@robin ü", "QHJvYmluIMO8")] {
         b.clear();
         base64(s, &mut b);
         assert_eq!(b, want);
@@ -7821,7 +7821,7 @@ fn tern_hears_what_collab_waits_on() {
     app.program_status(&mut out, &mut msg);
     assert_eq!(msg.text, "@alice working");
     assert!(out.starts_with("\x1b]7501;state=working:app=collab:msg="), "{out:?}");
-    let i = app.entry("luna", None, Kind::Post { to_me: true }, "[answer] @semih done".into(), "@semih done".into());
+    let i = app.entry("luna", None, Kind::Post { to_me: true }, "[answer] @robin done".into(), "@robin done".into());
     app.unread.push(i);
     app.program_status(&mut out, &mut msg);
     assert_eq!(msg.text, "@luna: done");
@@ -7935,9 +7935,9 @@ fn program_status_tells_the_newest_unread_message_plain() {
         msg.text.clone()
     };
     // the names, the answer's head and the marks go; the first line stays
-    assert_eq!(post(&mut app, "luna", 7, "@semih re #5 (\"the lexer\"): the **lexer** and `parse` pass\nmore"), "@luna: the lexer and parse pass");
+    assert_eq!(post(&mut app, "luna", 7, "@robin re #5 (\"the lexer\"): the **lexer** and `parse` pass\nmore"), "@luna: the lexer and parse pass");
     // the newest, and how many more
-    assert_eq!(post(&mut app, "sol", 8, "\n@semih @luna re://7 ## Done"), "@sol: Done (+1 more)");
+    assert_eq!(post(&mut app, "sol", 8, "\n@robin @luna re://7 ## Done"), "@sol: Done (+1 more)");
     // a long line is cut on a character, not a byte
     let long = "ğ".repeat(130);
     assert_eq!(post(&mut app, "alex", 9, &long), format!("@alex: {}… (+2 more)", "ğ".repeat(120)));
@@ -7965,8 +7965,8 @@ fn program_status_tells_the_first_line_that_says_something() {
         msg.text
     };
     // a line of names or of a reply's head alone: the answer is the next
-    assert_eq!(told("@semih\n\nLexer'ı bitirdim."), "@sol: Lexer'ı bitirdim.");
-    assert_eq!(told("@semih re #5 (\"testler geçiyor mu\"):\nEvet, hepsi geçiyor."), "@sol: Evet, hepsi geçiyor.");
+    assert_eq!(told("@robin\n\nLexer'ı bitirdim."), "@sol: Lexer'ı bitirdim.");
+    assert_eq!(told("@robin re #5 (\"testler geçiyor mu\"):\nEvet, hepsi geçiyor."), "@sol: Evet, hepsi geçiyor.");
     // a heading's marks go, a task's number stays
     assert_eq!(told("## Sonuç\nmore"), "@sol: Sonuç");
     assert_eq!(told("#1216 tamamlandı"), "@sol: #1216 tamamlandı");
@@ -7982,7 +7982,7 @@ fn program_status_cost() {
     let n = std::env::var("N").ok().and_then(|n| n.parse().ok()).unwrap_or(100_000u64);
     let mut app = app();
     for (id, body) in
-        [(7, "@semih the **lexer** is done"), (8, "@semih re #7 (\"the lexer\"): and `parse` too"), (9, "@semih **Done**: all 898 tests pass.\nMore.")]
+        [(7, "@robin the **lexer** is done"), (8, "@robin re #7 (\"the lexer\"): and `parse` too"), (9, "@robin **Done**: all 898 tests pass.\nMore.")]
     {
         let i = app.entry("luna", None, Kind::Post { to_me: true }, format!("[answer] {body}"), body.into());
         app.entries[i].post = id;
@@ -8393,7 +8393,7 @@ fn a_wake_to_a_member_started_for_it_waits_for_its_server() {
 #[test]
 fn keep_marks_a_message_a_standing_decision_and_again_takes_it_back() {
     let mut app = App::offline(&["alice"]);
-    let id = app.hub.post("semih", "say", "no sed").unwrap();
+    let id = app.hub.post("robin", "say", "no sed").unwrap();
     app.submit("/keep x");
     assert!(app.entries.last().is_some_and(|e| e.text.contains("the message's number")));
     app.submit(&format!("/keep #{id}"));
@@ -8406,8 +8406,8 @@ fn keep_marks_a_message_a_standing_decision_and_again_takes_it_back() {
     assert_eq!(
         keeps,
         [
-            format!("@semih keeps #{id} as a standing decision: every member's brief carries it from its next start"),
-            format!("@semih no longer keeps #{id} as a standing decision")
+            format!("@robin keeps #{id} as a standing decision: every member's brief carries it from its next start"),
+            format!("@robin no longer keeps #{id} as a standing decision")
         ]
     );
 }
@@ -8582,7 +8582,7 @@ fn a_members_restart_waits_for_every_turn_to_end() {
     let mut fails = App::offline(&["alice", "bob"]);
     fails.agents[0].status = Status::Working;
     fails.posted(ask(1));
-    fails.posted(Posted { id: 2, author: "semih".into(), kind: "say".into(), body: "hello".into(), mentions: Vec::new(), about: Default::default() });
+    fails.posted(Posted { id: 2, author: "robin".into(), kind: "say".into(), body: "hello".into(), mentions: Vec::new(), about: Default::default() });
     assert!(fails.waiting && fails.held.len() == 1);
     fails.asked = None;
     fails.building = true;
@@ -8616,8 +8616,8 @@ fn a_wake_reads_for_the_member_idle_now_busy_at_its_turn_end() {
     app.hub.join("alice");
     app.hub.join("bob");
     let say = |app: &mut App, body: &str, to: &str| {
-        let id = app.hub.post("semih", "say", body).unwrap();
-        app.posted(Posted { id, author: "semih".into(), kind: "say".into(), body: body.into(), mentions: vec![to.into()], about: Default::default() });
+        let id = app.hub.post("robin", "say", body).unwrap();
+        app.posted(Posted { id, author: "robin".into(), kind: "say".into(), body: body.into(), mentions: vec![to.into()], about: Default::default() });
         id
     };
     // idle alice: her wake goes now, with her read, which marks it read
@@ -8639,7 +8639,7 @@ fn a_waiting_restart_holds_new_turns_and_says_what_it_waits_for() {
     app.agents[1].status = Status::Idle;
     app.waiting = true;
     // the person writes to everyone: idle bob is not woken, it is held
-    app.posted(Posted { id: 7, author: "semih".into(), kind: "say".into(), body: "hello".into(), mentions: Vec::new(), about: Default::default() });
+    app.posted(Posted { id: 7, author: "robin".into(), kind: "say".into(), body: "hello".into(), mentions: Vec::new(), about: Default::default() });
     assert_eq!(app.held.iter().map(|(n, id, _)| (n.as_str(), *id)).collect::<Vec<_>>(), [("bob", 7)]);
     assert!(app.agents[1].status == Status::Idle);
     assert!(!app.entries.iter().any(|e| e.text.contains("could not reach")));
@@ -8670,7 +8670,7 @@ fn a_restart_held_too_long_by_a_turn_gives_up() {
     app.agents[1].status = Status::Idle;
     app.waiting = true;
     app.asked = Some("bob".into());
-    app.posted(Posted { id: 7, author: "semih".into(), kind: "say".into(), body: "hello".into(), mentions: Vec::new(), about: Default::default() });
+    app.posted(Posted { id: 7, author: "robin".into(), kind: "say".into(), body: "hello".into(), mentions: Vec::new(), about: Default::default() });
     assert_eq!(app.held.len(), 1);
     // alice asks the person, who is away: the restart waits on
     app.restart_if_idle();
@@ -8819,7 +8819,7 @@ fn a_scheduled_task_held_for_one_removed_waits_for_anyone() {
     // held() has no scheduled tasks, so the sweep missed them
     let mut app = App::offline(&["alice"]);
     let mut t = String::new();
-    app.hub.add_task_due("measure", "semih", None, &[], i64::MAX, Some((i64::MAX - 1, Some("carol"))), None, &mut t).unwrap();
+    app.hub.add_task_due("measure", "robin", None, &[], i64::MAX, Some((i64::MAX - 1, Some("carol"))), None, &mut t).unwrap();
     app.resume_held(None, &[]);
     let mut board = String::new();
     app.hub.board(&mut board).unwrap();
@@ -9399,8 +9399,8 @@ fn a_sign_out_stops_the_openai_members_and_keeps_what_comes_for_them() {
     app.submit("/logout codex");
     assert_eq!(last(&app), "codex: not signed in.");
     // the person's own message waits and opens the window
-    app.agents[0].asked.push((7, "semih".into()));
-    app.tell(0, 7, "[collab] #7 @semih wrote to you".into());
+    app.agents[0].asked.push((7, "robin".into()));
+    app.tell(0, 7, "[collab] #7 @robin wrote to you".into());
     assert!(app.sign_in.is_some());
     assert_eq!(app.held.len(), 2);
     // signed in again outside (`collab login codex`): with the next
@@ -10117,7 +10117,7 @@ fn clear_starts_the_members_on_new_conversations() {
         .write(|s| {
             for id in 1..=5 {
                 let due = (id == 4).then_some((i64::MAX, Some("bob")));
-                s.add_task_due(id, &format!("t{id}"), "semih", None, None, due)?;
+                s.add_task_due(id, &format!("t{id}"), "robin", None, None, due)?;
             }
             s.claim(2, "alice", &mut String::new())?;
             s.claim(3, "alice", &mut String::new())?;
@@ -10173,7 +10173,7 @@ fn clear_starts_the_members_on_new_conversations() {
     // open, claimed and scheduled dropped with why; the one in review and
     // the done one as they were
     let after = statuses(&app);
-    assert_eq!(after.matches("dropped | @semih cleared the board with /clear").count(), 3, "{after}");
+    assert_eq!(after.matches("dropped | @robin cleared the board with /clear").count(), 3, "{after}");
     assert!(after.contains("review | n") && after.contains("done | n"), "{after}");
     let mut board = String::new();
     app.hub.board(&mut board).unwrap();
@@ -10283,7 +10283,7 @@ fn a_renamed_member_keeps_its_task_and_conversation_under_its_new_name() {
     app.agents[0].session = Some("s-1".into());
     app.hub.write(|s| s.save_session("alice", "s-1", None)).unwrap();
     let mut body = String::new();
-    let id = app.hub.add_task("parse", "semih", None, &[], i64::MAX, &mut body).unwrap().unwrap();
+    let id = app.hub.add_task("parse", "robin", None, &[], i64::MAX, &mut body).unwrap().unwrap();
     app.hub.write(|s| s.claim(id, "alice", &mut String::new())).unwrap();
     let last = |app: &App| app.entries.last().unwrap().text.clone();
     // mid-turn, a taken name, a bad one: nothing changes
@@ -10291,7 +10291,7 @@ fn a_renamed_member_keeps_its_task_and_conversation_under_its_new_name() {
     app.submit("/rename @alice ann");
     assert!(last(&app).contains("is in a turn"), "{}", last(&app));
     app.agents[0].status = Status::Idle;
-    for bad in ["/rename @alice bob", "/rename @alice semih", "/rename @alice A!", "/rename @carol ann"] {
+    for bad in ["/rename @alice bob", "/rename @alice robin", "/rename @alice A!", "/rename @carol ann"] {
         app.submit(bad);
     }
     assert_eq!(app.agents[0].name, "alice");
@@ -10405,7 +10405,7 @@ fn a_rename_collab_stopped_in_is_finished_at_the_next_start() {
     paths.keep_picks([("alice", Some("opus"), Some("high")), ("bob", None, Some("low"))].into_iter()).unwrap();
     paths.keep_roles([("alice", "reviewer"), ("bob", "advisor")].into_iter()).unwrap();
     app.hub.write(|s| s.save_session("alice", "s-1", None)).unwrap();
-    let id = app.hub.add_task("parse", "semih", None, &[], i64::MAX, &mut String::new()).unwrap().unwrap();
+    let id = app.hub.add_task("parse", "robin", None, &[], i64::MAX, &mut String::new()).unwrap().unwrap();
     app.hub.write(|s| s.claim(id, "alice", &mut String::new())).unwrap();
     // nothing left: a start as before
     assert_eq!(finish_rename(&paths, &app.hub).unwrap(), None);

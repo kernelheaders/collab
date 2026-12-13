@@ -62,7 +62,7 @@ fn task_accept_stops_while_waiting_for_the_writer() {
 
 #[test]
 fn what_a_message_answers_and_the_tasks_it_names() {
-    assert_eq!(refs("@semih re #12 (\"x\"): see task 4 and Task 5"), (Some(12), vec![4, 5]));
+    assert_eq!(refs("@robin re #12 (\"x\"): see task 4 and Task 5"), (Some(12), vec![4, 5]));
     assert_eq!(refs("@alice added task 9 (part of 3): y (from #40)"), (Some(40), vec![9, 3]));
     // as a word of its own
     assert_eq!(refs("more #5, subtask 6"), (None, vec![]));
@@ -93,10 +93,10 @@ fn a_quoted_name_addresses_no_one() {
     };
     assert_eq!(unquoted("a `b` c \"d"), "a   c \"d");
     // a message that names bob only as an example
-    assert_eq!(to("@semih re #4556: kalıyor (\"@semih @bob re #4:\"), kime gittiğini"), ["semih"]);
+    assert_eq!(to("@robin re #4556: kalıyor (\"@robin @bob re #4:\"), kime gittiğini"), ["robin"]);
     assert_eq!(to("`@bob` and “@carol” and ```\n@alice\n``` cc @all"), ["all"]);
     // a reply's quote names its post's author, the reply goes to the person
-    assert_eq!(to("@semih re #4 (\"@bob said\"): ok"), ["semih"]);
+    assert_eq!(to("@robin re #4 (\"@bob said\"): ok"), ["robin"]);
     // a quote that never closes hides nothing
     assert_eq!(to("a 5\" screen, @bob?"), ["bob"]);
 }
@@ -104,9 +104,9 @@ fn a_quoted_name_addresses_no_one() {
 #[test]
 fn a_members_reply_names_its_post_and_wakes_its_author() {
     // GitHub #1: bob answers the person's post to him, as the person answers one
-    let r = reply("semih", 12, "@bob, can you look at @carol's lexer?\nmore", "bob", "done");
-    assert_eq!(r, "@semih re #12 (\"can you look at carol's lexer?\"): done");
-    assert_eq!(mentions(&unquoted(&r)), ["semih"]);
+    let r = reply("robin", 12, "@bob, can you look at @carol's lexer?\nmore", "bob", "done");
+    assert_eq!(r, "@robin re #12 (\"can you look at carol's lexer?\"): done");
+    assert_eq!(mentions(&unquoted(&r)), ["robin"]);
     // the quote is cut, and an @ the reply's own words write still wakes
     let r = reply("alice", 3, &"x".repeat(80), "bob", "ok, @carol too");
     assert!(r.starts_with(&format!("@alice re #3 (\"{}…\"): ok", "x".repeat(60))), "{r}");
@@ -119,10 +119,10 @@ fn a_reply_to_a_reply_quotes_its_own_words() {
     let first = reply("bob", 1, "hello there", "alice", "first words");
     assert_eq!(reply("alice", 2, &first, "bob", "next"), "@alice re #2 (\"first words\"): next");
     // one written before, its quote nested already
-    let old = "@alex re #1075 (\"re #1074 (\"re #1073 (\"re #1072 (\"re #1071 (\"re #1070 (\"claud…\"): Semih, PR is fine";
-    assert_eq!(reply("alex", 1076, old, "claude", "ok"), "@alex re #1076 (\"Semih, PR is fine\"): ok");
+    let old = "@alex re #1075 (\"re #1074 (\"re #1073 (\"re #1072 (\"re #1071 (\"re #1070 (\"claud…\"): Robin, PR is fine";
+    assert_eq!(reply("alex", 1076, old, "claude", "ok"), "@alex re #1076 (\"Robin, PR is fine\"): ok");
     // an answer's re://N and its @name go too
-    assert_eq!(reply("bob", 7, "re://6 @semih Evet, done", "alice", "ok"), "@bob re #7 (\"Evet, done\"): ok");
+    assert_eq!(reply("bob", 7, "re://6 @robin Evet, done", "alice", "ok"), "@bob re #7 (\"Evet, done\"): ok");
     // a post that is only a head is quoted as it is
     assert_eq!(reply("bob", 8, "re #3", "alice", "ok"), "@bob re #8 (\"re #3\"): ok");
 }
@@ -135,7 +135,7 @@ fn a_quoted_name_wakes_no_one() {
     let hub = Hub::new(Session::new(db).unwrap()).unwrap();
     hub.join("alice");
     hub.join("bob");
-    hub.post("alice", "answer", "@semih it keeps \"@semih @bob re #4:\"").unwrap();
+    hub.post("alice", "answer", "@robin it keeps \"@robin @bob re #4:\"").unwrap();
     assert!(hub.lock().agents.iter().all(|s| s.mentioned == 0));
     hub.post("alice", "answer", "@bob \"x\"").unwrap();
     assert!(hub.lock().agents.iter().any(|s| s.name == "bob" && s.mentioned > 0));
@@ -219,7 +219,7 @@ fn the_persons_word_to_a_killed_member_is_to_all() {
     hub.join("carol");
     // /kill carol: its slot stays, the roster drops it
     hub.set_roster(vec!["alice".into()]);
-    hub.post("semih", "say", "@carol's branch needs a rebase, who takes it?").unwrap();
+    hub.post("robin", "say", "@carol's branch needs a rebase, who takes it?").unwrap();
     assert!(hub.lock().agents.iter().any(|s| s.name == "alice" && s.mentioned > 0));
 }
 
@@ -252,7 +252,7 @@ fn a_scheduled_task_waits_off_the_board_then_wakes_its_owner() {
     hub.join("alice");
     hub.join("bob");
     let mut body = String::new();
-    let id = hub.add_task_due("measure the trial", "semih", None, &[], i64::MAX, Some((1000, Some("bob"))), None, &mut body).unwrap().unwrap();
+    let id = hub.add_task_due("measure the trial", "robin", None, &[], i64::MAX, Some((1000, Some("bob"))), None, &mut body).unwrap().unwrap();
     assert!(body.contains(", scheduled for ") && body.contains(" for @bob: measure the trial"), "{body}");
     let open = hub.add_task_due("look again", "alice", None, &[], i64::MAX, Some((2000, None)), None, &mut body).unwrap().unwrap();
     // a scheduled part keeps its parent from being finished
@@ -277,10 +277,10 @@ fn a_scheduled_task_waits_off_the_board_then_wakes_its_owner() {
     assert!(matches!(hub.write(|s| s.claim(id, "alice", &mut title)).unwrap(), Some(crate::store::Refusal::Held { .. })));
     // a wrong one is dropped before its time by its author or the
     // member it is held for, no one else
-    let wrong = hub.add_task_due("wrong time", "semih", None, &[], i64::MAX, Some((1000, Some("bob"))), None, &mut body).unwrap().unwrap();
-    let other = hub.add_task_due("wrong title", "semih", None, &[], i64::MAX, Some((1000, Some("bob"))), None, &mut body).unwrap().unwrap();
+    let wrong = hub.add_task_due("wrong time", "robin", None, &[], i64::MAX, Some((1000, Some("bob"))), None, &mut body).unwrap().unwrap();
+    let other = hub.add_task_due("wrong title", "robin", None, &[], i64::MAX, Some((1000, Some("bob"))), None, &mut body).unwrap().unwrap();
     assert!(hub.write(|s| s.drop_task(wrong, "alice", "no", &mut title)).unwrap().is_some());
-    assert!(hub.write(|s| s.drop_task(wrong, "semih", "wrong time", &mut title)).unwrap().is_none());
+    assert!(hub.write(|s| s.drop_task(wrong, "robin", "wrong time", &mut title)).unwrap().is_none());
     assert!(hub.write(|s| s.drop_task(other, "bob", "wrong title", &mut title)).unwrap().is_none());
     // at its time: claimed by bob, and bob alone woken
     assert_eq!(hub.fire_due(1500).unwrap(), 1);
@@ -317,7 +317,7 @@ fn a_scheduled_task_waits_off_the_board_then_wakes_its_owner() {
     let hub = Hub::new(Session::new(db).unwrap()).unwrap();
     hub.join("alice");
     hub.join("carol");
-    hub.add_task_due("look later", "semih", None, &[], i64::MAX, Some((10_000, None)), None, &mut body).unwrap().unwrap();
+    hub.add_task_due("look later", "robin", None, &[], i64::MAX, Some((10_000, None)), None, &mut body).unwrap().unwrap();
     assert_eq!(hub.fire_due(10_500).unwrap(), 1);
     assert!(hub.lock().agents.iter().all(|s| s.mentioned > 0));
 }
@@ -632,7 +632,7 @@ fn answers_to_a_question_to_all_hold_back_only_the_asker_s() {
     hub.post("dan", "answer", &format!("re #{one} the shots")).unwrap();
     assert!(post("ann", &format!("re #{one} the shots too"), one).is_none(), "an answer to a question to one member");
     // the person's word with no name wakes each, but asks no @all
-    let say = hub.post("semih", "say", "what slows you down?").unwrap();
+    let say = hub.post("robin", "say", "what slows you down?").unwrap();
     hub.post("dan", "answer", &format!("re #{say} the shots")).unwrap();
     assert!(post("ann", &format!("re #{say} the shots too"), say).is_none(), "an answer to the person's word without @all");
     // past `said`: as before, anything since holds it back

@@ -234,7 +234,7 @@ fn a_long_post_to_others_is_read_as_its_start() {
     let to_alice = g.hub.post("bob", "plan", &format!("@claude @alice the plan\n{long}")).unwrap();
     let to_all = g.hub.post("bob", "plan", &format!("@all the plan\n{long}")).unwrap();
     let to_none = g.hub.post("bob", "finding", &format!("the parser, @derive(Debug)\n{long}")).unwrap();
-    let said = g.hub.post("semih", "say", &format!("@claude look\n{long}")).unwrap();
+    let said = g.hub.post("robin", "say", &format!("@claude look\n{long}")).unwrap();
     let short = g.hub.post("bob", "answer", "@claude yes, the lexer").unwrap();
     let (t, _) = a.call("read", json!({}));
     // to others only and long: its first line, and how to read it whole
@@ -244,7 +244,7 @@ fn a_long_post_to_others_is_read_as_its_start() {
     assert!(t.contains(&format!("#{to_alice} bob [plan] @claude @alice the plan\n{long}\n")), "{t}");
     assert!(t.contains(&format!("#{to_all} bob [plan] @all the plan\n{long}\n")), "{t}");
     assert!(t.contains(&format!("#{to_none} bob [finding] the parser, @derive(Debug)\n{long}\n")), "{t}");
-    assert!(t.contains(&format!("#{said} semih [say] @claude look\n{long}\n")), "{t}");
+    assert!(t.contains(&format!("#{said} robin [say] @claude look\n{long}\n")), "{t}");
     assert!(t.contains(&format!("#{short} bob [answer] @claude yes, the lexer\n")), "{t}");
     let (t, _) = a.call("read", json!({"before": to_claude + 1}));
     assert!(t.contains(&format!("- a.rs:1 {long}")), "{t}");
@@ -266,10 +266,10 @@ fn a_long_gap_is_read_as_a_catch_up() {
             40 => ("say", format!("[image: shot.png] this one\nthe keys go lower {long}")),
             _ => ("finding", format!("{i} {long}")),
         };
-        let author = if kind == "say" { "semih" } else { "bob" };
+        let author = if kind == "say" { "robin" } else { "bob" };
         ids.push(g.hub.post(author, kind, &body).unwrap());
     }
-    g.hub.post("semih", "say", "keep going").unwrap();
+    g.hub.post("robin", "say", "keep going").unwrap();
     let (t, _) = a.call("read", json!({}));
     assert!(t.len() < 20 * 1024, "{}", t.len());
     assert!(t.contains("You missed"), "{t}");
@@ -277,9 +277,9 @@ fn a_long_gap_is_read_as_a_catch_up() {
     assert!(t.contains(&format!("#{} bob [review] @bob sent back task 3 by @alice (t): note\n- src/a.rs:1 the parser leaks {long}\n", ids[20])), "{t}");
     assert!(t.contains(&format!("#{} bob [plan] the plan…\n", ids[30])), "{t}");
     // so is the person's: the ask often comes after the first line
-    assert!(t.contains(&format!("#{} semih [say] [image: shot.png] this one\nthe keys go lower {long}\n", ids[40])), "{t}");
+    assert!(t.contains(&format!("#{} robin [say] [image: shot.png] this one\nthe keys go lower {long}\n", ids[40])), "{t}");
     assert!(!t.contains("nobody needs this"), "{t}");
-    assert!(t.contains("semih [say] keep going\n"), "{t}");
+    assert!(t.contains("robin [say] keep going\n"), "{t}");
     assert!(t.contains(&format!("#{} bob [finding] 199 {long}\n", ids[199])), "{t}");
 
     // the history is still there, a page at a time, and marks nothing read
@@ -302,7 +302,7 @@ fn a_new_members_first_catch_up_keeps_to_its_budget() {
     let mut said = Vec::new();
     for i in 0..7200 {
         match i % 8 {
-            0 => said.push(g.hub.post("semih", "say", &format!("ask {i} {long}")).unwrap()),
+            0 => said.push(g.hub.post("robin", "say", &format!("ask {i} {long}")).unwrap()),
             1 => drop(g.hub.post("bob", "finding", &format!("@all heads up {i} {long}")).unwrap()),
             2 => drop(g.hub.post("bob", "decision", &format!("decided {i}\n{long}")).unwrap()),
             _ => drop(g.hub.post("bob", "finding", &format!("{i} {long}")).unwrap()),
@@ -316,29 +316,29 @@ fn a_new_members_first_catch_up_keeps_to_its_budget() {
     let cut = t.lines().find(|l| l.starts_with("Lines of #1 to #")).unwrap_or_else(|| panic!("{t}"));
     let end: i64 = cut["Lines of #1 to #".len()..].split(' ').next().unwrap().parse().unwrap();
     assert!(cut.ends_with(&format!("`read` with before={} or `query` shows them.", end + 1)), "{cut}");
-    assert!(!t.contains(&format!("#{} semih [say] ask 0 ", said[0])), "{t}");
-    let kept = said.iter().filter(|id| t.contains(&format!("#{id} semih [say] "))).min().unwrap();
+    assert!(!t.contains(&format!("#{} robin [say] ask 0 ", said[0])), "{t}");
+    let kept = said.iter().filter(|id| t.contains(&format!("#{id} robin [say] "))).min().unwrap();
     assert!(*kept > end, "{kept} {end}");
     // the newest, 64 KiB long, comes as its first line and where to read
     // it whole: the catch-up stays in its budget
     let huge = format!("the last ask\n{}", "y".repeat(64 * 1024));
-    let last = g.hub.post("semih", "say", &huge).unwrap();
+    let last = g.hub.post("robin", "say", &huge).unwrap();
     let mut c = Client::join(&g, "carol");
     let (t, _) = c.call("read", json!({}));
     assert!(t.len() < 48 * 1024, "{}", t.len());
-    assert!(t.contains(&format!("#{last} semih [say] the last ask… (long: `read` before={} shows it whole)\n", last + 1)), "{t}");
+    assert!(t.contains(&format!("#{last} robin [say] the last ask… (long: `read` before={} shows it whole)\n", last + 1)), "{t}");
     let (t, _) = c.call("read", json!({"before": last + 1}));
-    assert!(t.contains(&format!("#{last} semih [say] {huge}\n")), "{}", t.len());
+    assert!(t.contains(&format!("#{last} robin [say] {huge}\n")), "{}", t.len());
 }
 
 #[test]
 fn a_member_searches_the_history_with_sql() {
     let g = group();
     let mut a = Client::join(&g, "alice");
-    g.hub.post("semih", "say", "the restart\nloses the history").unwrap();
+    g.hub.post("robin", "say", "the restart\nloses the history").unwrap();
     g.hub.post("bob", "finding", "nothing here").unwrap();
     let (t, err) = a.call("query", json!({"sql": "SELECT author, body FROM messages WHERE body ILIKE '%RESTART%';"}));
-    assert!(!err && t == "author | body\nsemih | the restart⏎loses the history", "{t}");
+    assert!(!err && t == "author | body\nrobin | the restart⏎loses the history", "{t}");
     // read only, one statement, and no votes while a poll may be open
     for sql in [
         "DELETE FROM messages",
@@ -449,15 +449,15 @@ fn a_decision_the_person_keeps_is_in_every_brief_after() {
     let g = group();
     let mut a = Client::join(&g, "alice");
     assert!(!a.brief.contains("Standing decisions"), "{}", a.brief);
-    let old = g.hub.post("semih", "say", "no sed on files, ever").unwrap();
-    let gone = g.hub.post("semih", "say", "no PR bodies").unwrap();
+    let old = g.hub.post("robin", "say", "no sed on files, ever").unwrap();
+    let gone = g.hub.post("robin", "say", "no PR bodies").unwrap();
     for id in [old, gone, gone] {
         assert!(g.hub.write(|s| s.toggle_kept(id)).unwrap().is_some());
     }
     assert_eq!(g.hub.write(|s| s.toggle_kept(999)).unwrap(), None);
     let b = Client::join(&g, "bob");
     // first: Claude Code cuts the instructions at INSTRUCTIONS_MAX chars
-    let kept = format!("Standing decisions the user keeps; they hold until the user says otherwise:\n#{old} semih [say] no sed on files, ever\n\nYou are @bob");
+    let kept = format!("Standing decisions the user keeps; they hold until the user says otherwise:\n#{old} robin [say] no sed on files, ever\n\nYou are @bob");
     assert!(b.brief.starts_with(&kept), "{}", b.brief);
     assert!(b.brief.chars().count() <= collab::runtime::mcp::INSTRUCTIONS_MAX, "{}", b.brief.chars().count());
     // with the board empty, the next step goes toward them, nothing invented (poll 18)
@@ -476,17 +476,17 @@ fn a_decision_the_person_keeps_is_in_every_brief_after() {
     assert_eq!(t, format!("id\n{old}"));
     // kept past the room: each cut to its first line, the rest counted, the brief whole
     for _ in 0..30 {
-        let id = g.hub.post("semih", "say", &"a long goal ".repeat(40)).unwrap();
+        let id = g.hub.post("robin", "say", &"a long goal ".repeat(40)).unwrap();
         g.hub.write(|s| s.toggle_kept(id)).unwrap();
     }
     // a member collab runs gets them with the whole room, its brief elsewhere
     let d = Client::managed(&g, "dave");
-    assert!(d.brief.starts_with("Standing decisions") && d.brief.contains(&format!("#{old} semih [say] no sed on files, ever\n")), "{}", d.brief);
+    assert!(d.brief.starts_with("Standing decisions") && d.brief.contains(&format!("#{old} robin [say] no sed on files, ever\n")), "{}", d.brief);
     assert!(d.brief.contains("goal a long goal a long"), "{}", d.brief);
     assert!(d.brief.chars().count() <= collab::runtime::mcp::INSTRUCTIONS_MAX, "{}", d.brief.chars().count());
     let c = Client::join(&g, "carol");
     assert!(c.brief.chars().count() <= collab::runtime::mcp::INSTRUCTIONS_MAX, "{}", c.brief.chars().count());
-    assert!(c.brief.contains(&format!("#{old} semih [say] no sed on files, ever\n")), "{}", c.brief);
+    assert!(c.brief.contains(&format!("#{old} robin [say] no sed on files, ever\n")), "{}", c.brief);
     assert!(c.brief.contains("goal a long g…\n") && c.brief.contains(" more kept: `query` messages WHERE kept shows them.\n\nYou are @carol"), "{}", c.brief);
     assert!(c.brief.ends_with(collab::runtime::mcp::joined_brief("carol").as_str()), "{}", c.brief);
 }
@@ -561,7 +561,7 @@ fn the_persons_word_to_no_member_ends_every_wait() {
     thread::sleep(Duration::from_millis(100));
     let start = Instant::now();
     // an @word that is no member's name leaves it to everyone
-    g.hub.post("semih", "say", "the build is broken, see @types/node").unwrap();
+    g.hub.post("robin", "say", "the build is broken, see @types/node").unwrap();
     for (c, id) in [&mut a, &mut b].into_iter().zip(ids) {
         let r = c.recv();
         assert_eq!(r["id"], id);
@@ -726,24 +726,24 @@ fn alone_a_finished_task_is_done() {
 fn alone_with_a_person_a_finished_task_waits_for_their_review() {
     let g = group();
     g.hub.set_roster(vec!["alice".into()]);
-    g.hub.set_person("semih");
+    g.hub.set_person("robin");
     let mut a = Client::join(&g, "alice");
     a.call("task", json!({"title": "fix the parser"}));
     a.call("claim", json!({"id": 1}));
     // not done as it is: the person reviews it, and is told how
     let (t, _) = a.call("done", json!({"id": 1, "note": "x"}));
-    assert_eq!(t, "finished task 1; @semih reviews it, you hear back when it is done");
+    assert_eq!(t, "finished task 1; @robin reviews it, you hear back when it is done");
     let (t, _) = a.call("query", json!({"sql": "SELECT status, reviewer FROM tasks WHERE id = 1"}));
-    assert!(t.contains("review | semih"), "{t}");
+    assert!(t.contains("review | robin"), "{t}");
     let (t, _) = a.call("query", json!({"sql": "SELECT body FROM messages WHERE kind = 'done'"}));
     assert!(
-        t.contains("@semih reviews it, as no other member can: Diff on its done notice shows the change; Approve or Send back there, or /review 1 ok|back"),
+        t.contains("@robin reviews it, as no other member can: Diff on its done notice shows the change; Approve or Send back there, or /review 1 ok|back"),
         "{t}"
     );
     // their /review approves it, as a member's review does
     let mut out = String::new();
-    assert!(collab::runtime::server::review(&g.hub, &g.paths.root, &g.paths.data, "semih", 1, true, "good", &[], &[], &[], None, &mut out).unwrap(), "{out}");
-    assert!(a.call("read", json!({})).0.contains("@semih approved task 1 by @alice"));
+    assert!(collab::runtime::server::review(&g.hub, &g.paths.root, &g.paths.data, "robin", 1, true, "good", &[], &[], &[], None, &mut out).unwrap(), "{out}");
+    assert!(a.call("read", json!({})).0.contains("@robin approved task 1 by @alice"));
     // a member here reviews, as before
     g.hub.set_roster(vec!["alice".into(), "bob".into()]);
     a.call("task", json!({"title": "fix the lexer"}));
@@ -928,7 +928,7 @@ fn a_plan_from_plan_mode_is_reviewed_then_waits_for_the_user() {
     // carol already holds a task, so bob, with nothing in hand, reviews
     c.call("task", json!({"title": "lexer"}));
     c.call("claim", json!({"id": 1}));
-    g.hub.set_person("semih");
+    g.hub.set_person("robin");
     let step = |id: i64| g.hub.write(|s| s.plan(id)).unwrap().map(|p| (p.1, p.2));
     let planning = || g.hub.write(|s| s.planning("alice")).unwrap();
     assert!(!planning());
@@ -961,7 +961,7 @@ fn a_plan_from_plan_mode_is_reviewed_then_waits_for_the_user() {
     assert!(t.contains(&format!("@bob approved plan #{id} by @alice: sound\n- nit: name the module\nIt waits for the user's approval")), "{t}");
     // no second post to the person: the plan itself reaches them
     let (t, _) = c.call("read", json!({}));
-    assert!(!t.contains("bob [review] @semih"), "{t}");
+    assert!(!t.contains("bob [review] @robin"), "{t}");
     let (t, err) = b.call("review", json!({"id": id, "plan": true, "approve": true, "note": "again"}));
     assert!(err && t == format!("plan #{id} is not to review now (plan.user)"), "{t}");
 
@@ -983,7 +983,7 @@ fn a_plan_from_plan_mode_is_reviewed_then_waits_for_the_user() {
 #[test]
 fn antigravity_mcp_submits_a_plan_for_an_advisor_and_the_user() {
     let g = group();
-    g.hub.set_person("semih");
+    g.hub.set_person("robin");
     let mut alice = Client::hello(&g.paths.sock, "alice", " acp");
     let mut bob = Client::managed(&g, "bob");
     let mut carol = Client::join(&g, "carol");
@@ -1235,7 +1235,7 @@ fn a_post_waits_until_the_poster_has_read_the_others() {
     let (t, err) = a.call("post", json!({"kind": "finding", "body": "the lexer is slow"}));
     assert!(!err && t.starts_with("posted #5") && t.contains("New in the group since your last read:") && t.contains("then I take the lexer"), "{t}");
     // the person's word to no one is to everyone: it holds hers back
-    g.hub.post("semih", "say", "stop, leave the lexer").unwrap();
+    g.hub.post("robin", "say", "stop, leave the lexer").unwrap();
     let (t, err) = a.call("post", json!({"kind": "plan", "body": "I rewrite the lexer"}));
     assert!(err && t.contains("stop, leave the lexer"), "{t}");
     b.call("read", json!({}));
@@ -1252,14 +1252,14 @@ fn a_post_waits_until_the_poster_has_read_the_others() {
     a.call("done", json!({"id": 1, "note": "x"}));
     assert!(!b.call("post", json!({"kind": "answer", "body": "fine"})).1);
     // a question to @all asks each: another's answer holds back no one's
-    let q = g.hub.post("semih", "say", "@all what slows you down?").unwrap();
+    let q = g.hub.post("robin", "say", "@all what slows you down?").unwrap();
     a.call("read", json!({}));
     b.call("read", json!({}));
     assert!(!b.call("post", json!({"kind": "answer", "body": "the shots", "reply_to": q})).1);
     let (t, err) = a.call("post", json!({"kind": "answer", "body": "the builds", "reply_to": q}));
     assert!(!err && t.contains("the shots"), "{t}");
     // the person's word with no @all wakes each, but one answer is enough
-    let one = g.hub.post("semih", "say", "what slows you down?").unwrap();
+    let one = g.hub.post("robin", "say", "what slows you down?").unwrap();
     a.call("read", json!({}));
     b.call("read", json!({}));
     assert!(!b.call("post", json!({"kind": "answer", "body": "the shots", "reply_to": one})).1);
@@ -2788,7 +2788,7 @@ fn a_larger_task_is_split_into_parts_and_finished_after_them() {
 #[test]
 fn a_task_whose_last_part_leaves_the_board_reports_to_the_person() {
     let g = group();
-    g.hub.set_person("semih");
+    g.hub.set_person("robin");
     let mut a = Client::join(&g, "alice");
     let mut b = Client::join(&g, "bob");
     a.call("task", json!({"title": "windows"}));
@@ -2807,7 +2807,7 @@ fn a_task_whose_last_part_leaves_the_board_reports_to_the_person() {
     a.call("drop", json!({"id": 3, "note": "not now"}));
     assert_eq!(
         reports(&mut a),
-        "body\n@semih task 1 (windows) has all its parts finished:⏎- 2 done: ci⏎- 3 dropped: release⏎\
+        "body\n@robin task 1 (windows) has all its parts finished:⏎- 2 done: ci⏎- 3 dropped: release⏎\
          @alice: tell the user what is left with reply_to on this message, then done 1 or add its next part."
     );
     // a task of no larger one reports nothing
@@ -2873,7 +2873,7 @@ fn a_poll_is_voted_blind_and_closes_with_every_reason() {
     assert!(!a.call("vote", json!({"id": 1, "option": "4", "reason": "x"})).0.starts_with("voted"));
     // which takes no vote without a why, the person's either
     let mut out = String::new();
-    assert!(!g.hub.vote(1, "semih", "3", " ", &mut out).unwrap() && out.contains("needs a why"), "{out}");
+    assert!(!g.hub.vote(1, "robin", "3", " ", &mut out).unwrap() && out.contains("needs a why"), "{out}");
     let (t, err) = a.call("vote", json!({"id": 1, "option": "No", "reason": "members already have the Agent tool"}));
     assert!(!err && t.contains("1 of 2 voters") && !t.contains("closed"), "{t}");
     let (t, err) = a.call("vote", json!({"id": 1, "option": "yes", "reason": "changed my mind"}));
@@ -2911,7 +2911,7 @@ fn a_poll_is_voted_blind_and_closes_with_every_reason() {
     assert!(t.contains("poll 3 closed: Merge now?\n- yes: 2"), "{t}");
     // with a person collab runs the members for, a poll waits on their
     // vote too
-    g.hub.set_person("semih");
+    g.hub.set_person("robin");
     a.call("poll", json!({"question": "Ship?", "options": ["yes", "no"]}));
     assert!(a.call("vote", json!({"id": 4, "option": "yes", "reason": "ready"})).0.contains("1 of 3"));
     b.call("read", json!({}));
@@ -2919,7 +2919,7 @@ fn a_poll_is_voted_blind_and_closes_with_every_reason() {
     let (t, _) = a.call("read", json!({}));
     assert!(t.contains("poll 4 (open, 2 of 3 voted)"), "{t}");
     let mut out = String::new();
-    assert!(g.hub.vote(4, "semih", "1", "", &mut out).unwrap() && out.contains("the poll is closed"), "{out}");
+    assert!(g.hub.vote(4, "robin", "1", "", &mut out).unwrap() && out.contains("the poll is closed"), "{out}");
 }
 
 #[test]
@@ -2956,7 +2956,7 @@ fn a_member_leaving_during_shutdown_does_not_close_a_poll() {
 fn say_from_a_child() {
     let Some(sock) = std::env::var_os("COLLAB_TEST_SAY") else { return };
     let mut s = ipc::connect(Path::new(&sock)).unwrap();
-    s.write_all(b"collab-cli semih say 2\nhi").unwrap();
+    s.write_all(b"collab-cli robin say 2\nhi").unwrap();
     let mut out = String::new();
     std::io::Read::read_to_string(&mut s, &mut out).unwrap();
     print!("ANSWER {out}");
@@ -2966,7 +2966,7 @@ fn say_from_a_child() {
 #[test]
 fn a_process_collab_started_cannot_say_as_the_person() {
     let g = group();
-    g.hub.set_person("semih");
+    g.hub.set_person("robin");
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["say_from_a_child", "--exact", "--nocapture", "--test-threads=1"])
         .env("COLLAB_TEST_SAY", &g.paths.sock)
@@ -2976,49 +2976,49 @@ fn a_process_collab_started_cannot_say_as_the_person() {
     let out = String::from_utf8_lossy(&child.stdout);
     assert!(out.contains("ANSWER error: a member cannot say as the person: use the post tool"), "{out}");
     // the person's own say, from a process collab did not start
-    assert_eq!(shim::ask(&g.paths, "semih", "say", "", "hi").unwrap(), "#1");
-    let said = shim::ask(&g.paths, "semih", "read", "", "").unwrap();
-    assert_eq!(said, "#1 semih [say] hi\n", "the member's say was not posted");
+    assert_eq!(shim::ask(&g.paths, "robin", "say", "", "hi").unwrap(), "#1");
+    let said = shim::ask(&g.paths, "robin", "read", "", "").unwrap();
+    assert_eq!(said, "#1 robin [say] hi\n", "the member's say was not posted");
 }
 
 #[test]
 fn the_person_works_with_the_group_from_the_shell() {
     let g = group();
     let mut a = Client::join(&g, "alice");
-    g.hub.set_person("semih");
+    g.hub.set_person("robin");
     // the shell's name counts only when collab does not run the members
     assert_eq!(shim::ask(&g.paths, "other", "say", "", "@alice the build\nis green\n").unwrap(), "#2");
-    a.read_until("#2 semih [say] @alice the build\nis green\n");
+    a.read_until("#2 robin [say] @alice the build\nis green\n");
     a.call("task", json!({"title": "Fix the parser"}));
-    assert_eq!(shim::ask(&g.paths, "semih", "read", "1", "").unwrap(), "#3 collab [task] @alice added task 1: Fix the parser\n");
-    assert!(shim::ask(&g.paths, "semih", "read", "", "").unwrap().starts_with("#1 collab [join] @alice joined\n#2 semih [say]"));
-    assert!(shim::ask(&g.paths, "semih", "tasks", "", "").unwrap().contains("task 1 (open) Fix the parser"));
+    assert_eq!(shim::ask(&g.paths, "robin", "read", "1", "").unwrap(), "#3 collab [task] @alice added task 1: Fix the parser\n");
+    assert!(shim::ask(&g.paths, "robin", "read", "", "").unwrap().starts_with("#1 collab [join] @alice joined\n#2 robin [say]"));
+    assert!(shim::ask(&g.paths, "robin", "tasks", "", "").unwrap().contains("task 1 (open) Fix the parser"));
     // `collab doctor`'s rows: a name and a count a line, nothing else
     let tables = shim::ask(&g.paths, "doctor", "tables", "", "").unwrap();
     assert!(tables.lines().any(|l| l == "messages 3") && tables.lines().any(|l| l == "tasks 1"), "{tables}");
     assert!(tables.lines().all(|l| l.split(' ').count() == 2 && l.rsplit_once(' ').unwrap().1.parse::<i64>().is_ok()), "{tables}");
     // the person is never a member: no join, not online
     g.hub.set_unread(&[2]);
-    let s = shim::ask(&g.paths, "semih", "status", "", "").unwrap();
-    assert!(s.contains("\nOnline: alice\n\nUnread for semih: 1\n#2 semih [say] @alice the build\nis green\n\nTasks:\ntask 1 (open) Fix the parser"), "{s}");
+    let s = shim::ask(&g.paths, "robin", "status", "", "").unwrap();
+    assert!(s.contains("\nOnline: alice\n\nUnread for robin: 1\n#2 robin [say] @alice the build\nis green\n\nTasks:\ntask 1 (open) Fix the parser"), "{s}");
     for (cmd, arg, body, why) in [("say", "", " \n", "nothing to say"), ("read", "0", "", "\"0\" is not a count"), ("hug", "", "", "no command \"hug\"")] {
-        let e = shim::ask(&g.paths, "semih", cmd, arg, body).unwrap_err();
+        let e = shim::ask(&g.paths, "robin", cmd, arg, body).unwrap_err();
         assert_eq!(e.to_string(), why);
     }
     // a say is read to its length, its writing not ended, as a named pipe
     // cannot end it; an older collab's, with no length, to its end
     let mut s = ipc::connect(&g.paths.sock).unwrap();
     ipc::read_timeout(&s, Some(Duration::from_secs(5))).unwrap();
-    s.write_all(b"collab-cli semih say 8\nhi\nthere").unwrap();
+    s.write_all(b"collab-cli robin say 8\nhi\nthere").unwrap();
     let mut out = String::new();
     std::io::Read::read_to_string(&mut s, &mut out).unwrap();
     assert_eq!(out, "#4");
-    a.read_until("#4 semih [say] hi\nthere\n");
+    a.read_until("#4 robin [say] hi\nthere\n");
     // a named pipe has no half close to end it with
     #[cfg(unix)]
     {
         let mut s = ipc::connect(&g.paths.sock).unwrap();
-        s.write_all(b"collab-cli semih say \nold").unwrap();
+        s.write_all(b"collab-cli robin say \nold").unwrap();
         ipc::shutdown_write(&s).unwrap();
         out.clear();
         std::io::Read::read_to_string(&mut s, &mut out).unwrap();
@@ -3085,7 +3085,7 @@ fn status_without_collab_reads_the_database() {
         let db = stoolap::Database::open(&paths.dsn).unwrap();
         collab::store::init_schema(&db).unwrap();
         let hub = Hub::new(collab::store::Session::new(db.clone()).unwrap()).unwrap();
-        hub.add_task("Fix the parser", "semih", None, &[], i64::MAX, &mut String::new()).unwrap();
+        hub.add_task("Fix the parser", "robin", None, &[], i64::MAX, &mut String::new()).unwrap();
         // its file lock goes now, not whenever the engine's last owner drops
         db.close().unwrap();
     }
@@ -3201,7 +3201,7 @@ fn the_person_says_to_collab_serve_from_a_shell_it_did_not_start() {
     let s = Served::new();
     let mut sock = ipc::connect(&s.sock).unwrap();
     ipc::read_timeout(&sock, Some(Duration::from_secs(5))).unwrap();
-    sock.write_all(b"collab-cli semih say 2\nhi").unwrap();
+    sock.write_all(b"collab-cli robin say 2\nhi").unwrap();
     let mut out = String::new();
     std::io::Read::read_to_string(&mut sock, &mut out).unwrap();
     assert_eq!(out, "#1");

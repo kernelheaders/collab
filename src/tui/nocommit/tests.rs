@@ -189,7 +189,7 @@ fn the_keys_and_both_front_ends_say_the_choice() {
 fn the_notice_wraps_its_explanation_at_the_brand_limit() {
     use super::super::setup::{BRAND_TEXT_WIDTH, BRAND_WIDTH};
     for missing in [Missing::Repository, Missing::Commit] {
-        let shown = Shown { root: Path::new("/home/semih/test"), missing, untracked: true, making: false, error: None };
+        let shown = Shown { root: Path::new("/home/robin/test"), missing, untracked: true, making: false, error: None };
         let sentences = [shown.lines(), vec![SHARED_NOTE]].concat();
         for s in &sentences {
             assert!(s.chars().count() <= 56, "{s}");

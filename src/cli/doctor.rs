@@ -841,7 +841,7 @@ mod tests {
         {
             let db = stoolap::Database::open(&paths.dsn).unwrap();
             crate::store::init_schema(&db).unwrap();
-            db.execute("INSERT INTO messages (id, author, kind, body) VALUES (1, 'semih', 'say', 'hi')", ()).unwrap();
+            db.execute("INSERT INTO messages (id, author, kind, body) VALUES (1, 'robin', 'say', 'hi')", ()).unwrap();
         }
         let r = rows(table_rows(&paths, false));
         assert_eq!(r.mark, Mark::Ok);

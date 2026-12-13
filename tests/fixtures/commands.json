@@ -6,7 +6,7 @@
       "--settings",
       "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"*\",\"hooks\":[{\"type\":\"command\",\"command\":\"'<exe>' hook '/w/.collab' 'ann'\"}]}]},\"skillListingMaxDescChars\":500,\"showThinkingSummaries\":true}",
       "--append-system-prompt",
-      "<brief>\n\ncollab: the user is @semih in the group; messages from collab start with [collab]. The user watches your conversation and the group's messages in one stream: end a turn with at most a short line, and never repeat what you posted to the group. Every member works in this same directory, so coordinate before editing a file another member may be editing.",
+      "<brief>\n\ncollab: the user is @robin in the group; messages from collab start with [collab]. The user watches your conversation and the group's messages in one stream: end a turn with at most a short line, and never repeat what you posted to the group. Every member works in this same directory, so coordinate before editing a file another member may be editing.",
       "--model",
       "opus",
       "--effort",
@@ -42,7 +42,7 @@
       "--settings",
       "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"*\",\"hooks\":[{\"type\":\"command\",\"command\":\"'<exe>' hook '/w/.collab' 'ann'\"}]}]},\"skillListingMaxDescChars\":500,\"showThinkingSummaries\":true}",
       "--append-system-prompt",
-      "<brief>\n\ncollab: the user is @semih in the group; messages from collab start with [collab]. The user watches your conversation and the group's messages in one stream: end a turn with at most a short line, and never repeat what you posted to the group. Every member works in this same directory, so coordinate before editing a file another member may be editing.",
+      "<brief>\n\ncollab: the user is @robin in the group; messages from collab start with [collab]. The user watches your conversation and the group's messages in one stream: end a turn with at most a short line, and never repeat what you posted to the group. Every member works in this same directory, so coordinate before editing a file another member may be editing.",
       "--model",
       "opus",
       "--effort",
@@ -83,7 +83,7 @@
       "--settings",
       "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"*\",\"hooks\":[{\"type\":\"command\",\"command\":\"'<exe>' hook '/w/.collab' 'ann'\"}]}]},\"skillListingMaxDescChars\":500,\"showThinkingSummaries\":true}",
       "--append-system-prompt",
-      "<brief>\n\ncollab: the user is @semih in the group; messages from collab start with [collab]. The user watches your conversation and the group's messages in one stream: end a turn with at most a short line, and never repeat what you posted to the group. Every member works in this same directory, so coordinate before editing a file another member may be editing.",
+      "<brief>\n\ncollab: the user is @robin in the group; messages from collab start with [collab]. The user watches your conversation and the group's messages in one stream: end a turn with at most a short line, and never repeat what you posted to the group. Every member works in this same directory, so coordinate before editing a file another member may be editing.",
       "--model",
       "opus",
       "--effort",
@@ -99,7 +99,7 @@
       "1",
       "--permission-mode",
       "dontAsk",
-      "[collab] A side question from @semih, asked aside while you work: answer it from what you already know, in a few lines, without any tool; it does not go into your conversation.\n\nwhy?"
+      "[collab] A side question from @robin, asked aside while you work: answer it from what you already know, in a few lines, without any tool; it does not go into your conversation.\n\nwhy?"
     ],
     "dir": "/w",
     "env": [

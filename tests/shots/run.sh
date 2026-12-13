@@ -28,7 +28,7 @@ Environment:
   SHOTS_DELAY       seconds between fake member events (default: 0.3)
   SIZE             viewport in pixels (default: 1200x700)
   SCALE            image scale (default: 1)
-  PERSON           user name in the scenario (default: login name)
+  PERSON           user name in the scenario (default: robin)
   STOOLAP          Stoolap executable for PREPARE=1 (default: stoolap)
 EOF
 }
@@ -118,9 +118,8 @@ for scenario do
   ui=
   [ "$UI" = terminal ] && ui="COLLAB_TSP=0 "
   # $PERSON names the person in place of the login name (the README's shots:
-  # PERSON=you); scenes that write to @semih leave it unset
-  person=
-  [ -n "$PERSON" ] && person="USER='$PERSON' "
+  # PERSON=you); the scenes write to @robin
+  person="USER='${PERSON:-robin}' "
   up="PATH='$SHOTS/bin':\$PATH ${person}${plays}$openai$ui$home '$COLLAB' up --members $members${MODEL:+ --model $MODEL}${MODE:+ --permission-mode $MODE}"
   {
     echo ready

@@ -1,6 +1,6 @@
 # the main checkout: two more commits, as merged tasks are, and a change
 # not committed
-c() { printf '%s\n' "$2" >> "$3"; git add "$3"; git -c user.name=semih -c user.email=s@example.invalid commit -q -m "$1"; }
+c() { printf '%s\n' "$2" >> "$3"; git add "$3"; git -c user.name=robin -c user.email=s@example.invalid commit -q -m "$1"; }
 c 'Lexer (ann #12, task 3): the EOF case ends the last token' 'Eof => self.finish(),' lexer.rs
 c 'Parser (bob #15, task 4): tabs count as one column' "'\\\\t' => col += 1," parser.rs
 printf 'draft\n' > notes.md

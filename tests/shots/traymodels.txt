@@ -32,7 +32,7 @@ settle 1
 shot narrow
 size 900 700
 settle 1
-shot semih
+shot robin
 size 1000 700
 settle 1
 move 889 492

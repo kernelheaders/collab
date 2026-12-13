@@ -43,7 +43,7 @@ impl App {
         Ok(App {
             hub,
             paths,
-            opts: Options { model: None, permission_mode: None, human: "semih".into(), resume: Vec::new(), name: None, hub: None },
+            opts: Options { model: None, permission_mode: None, human: "robin".into(), resume: Vec::new(), name: None, hub: None },
             agents: names.iter().map(|n| Agent::new(n, root.clone(), None, None)).collect(),
             entries: Vec::new(),
             tools: HashMap::new(),
@@ -162,14 +162,14 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
             std::fs::write(&file, "fn draw(&self) {\n    let rows = self.rows();\n    let h = rows.len().clamp(1, 8);\n    self.input(h);\n}\n")?;
             let edit = serde_json::json!({ "file_path": file, "old_string": "    let h = rows.len().clamp(3, 10);", "new_string": "    let h = rows.len().clamp(1, 8);" });
             app.agents[2].dir = dir.path().to_owned();
-            app.posted(post(1, "semih", "say", "How does the new screen look?"));
+            app.posted(post(1, "robin", "say", "How does the new screen look?"));
             app.posted(post(2, "claude", "decision", "**Wave 1**, in parallel:\n- **@alice** the tool rows\n- **@bob** the status line, `status_line`"));
             app.agent_event(2, call("e1", "Edit", edit));
             drop(dir);
             app.agent_event(2, done("e1", false, "ok"));
             app.agent_event(1, call("b1", "Bash", serde_json::json!({ "command": "cargo test" })));
             app.agent_event(1, done("b1", true, "Exit code 101\n   Compiling collab\nerror[E0425]: cannot find value `rows` in this scope"));
-            app.posted(post(3, "bob", "review", "@semih task 31 is ready: `/merge @bob`. The message box starts at one line."));
+            app.posted(post(3, "bob", "review", "@robin task 31 is ready: `/merge @bob`. The message box starts at one line."));
             app.agent_event(1, call("b2", "Bash", serde_json::json!({ "command": "cargo test --release" })));
             app.agent_event(
                 0,
@@ -265,7 +265,7 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
         // no server and no MCP settings
         "mcp-ask" => {
             app.agents[1].harness = crate::harness::Kind::OpenAi;
-            app.posted(post(1, "semih", "say", "@alice find our retry policy"));
+            app.posted(post(1, "robin", "say", "@alice find our retry policy"));
             app.agent_event(
                 1,
                 AgentEvent::McpAsk {
@@ -283,7 +283,7 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
         // quoted, a space and an invisible character shown
         "mcp-ask-local" => {
             app.agents[1].harness = crate::harness::Kind::OpenAi;
-            app.posted(post(1, "semih", "say", "@alice count the open orders"));
+            app.posted(post(1, "robin", "say", "@alice count the open orders"));
             let args = ["--path", "/srv/data/team orders.db", "--read-only", "--max-rows", "50", "--allow-root", "/srv/data\u{200b}"].map(String::from);
             app.agent_event(
                 1,

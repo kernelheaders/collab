@@ -25,7 +25,7 @@ fn repository_trust_changes_project_settings_without_dropping_the_session() {
     for dir in [&root, &tree, &other] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let opts = Options { model: Some("opus".into()), permission_mode: None, human: "semih".into(), resume: Vec::new(), name: None, hub: None };
+    let opts = Options { model: Some("opus".into()), permission_mode: None, human: "robin".into(), resume: Vec::new(), name: None, hub: None };
     let ann = Agent::new("ann", tree.clone(), None, Some("session-a".into()));
     let bob = Agent::new("bob", other.clone(), None, Some("session-b".into()));
     let config = tree.join(".mcp.json");
@@ -96,7 +96,7 @@ fn the_codex_wrapper_starts_no_more() {
     paths.make_data().unwrap();
     let mut a = Agent::new("ann", dir.path().to_owned(), None, None);
     a.model = Some("openai/gpt-6.2-astra".into());
-    let opts = Options { model: None, permission_mode: None, human: "semih".into(), resume: Vec::new(), name: None, hub: None };
+    let opts = Options { model: None, permission_mode: None, human: "robin".into(), resume: Vec::new(), name: None, hub: None };
     let (tx, _rx) = std::sync::mpsc::channel();
     let Err(e) = Kind::Wrapper.start(&a.launch(&paths, &opts, "", None), 0, &tx) else { panic!("the wrapper started") };
     assert!(e.to_string().contains("collab no longer starts"), "{e}");
@@ -159,7 +159,7 @@ fn the_main_tree_is_made_at_head_and_moved_with_it() {
 fn a_joined_member_runs_in_the_root_and_changes_its_worktree_unasked() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::new(tmp.path().to_owned(), tmp.path().join("sock"));
-    let opts = Options { model: None, permission_mode: None, human: "semih".into(), resume: Vec::new(), name: None, hub: None };
+    let opts = Options { model: None, permission_mode: None, human: "robin".into(), resume: Vec::new(), name: None, hub: None };
     let a = Agent::new("ann", tmp.path().to_owned(), Some("o1".into()), None);
     let add_dir = |a: &Agent| {
         let (cmd, _) = a.claude(&paths, &opts, "--managed").unwrap();
@@ -169,7 +169,7 @@ fn a_joined_member_runs_in_the_root_and_changes_its_worktree_unasked() {
     };
     // no repository: it works in the root, as told
     assert_eq!(add_dir(&a), None);
-    assert!(a.place(&paths, "semih").contains("You work in the main checkout"));
+    assert!(a.place(&paths, "robin").contains("You work in the main checkout"));
     let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(tmp.path()).args(args).status().unwrap().success());
     git(&["init", "-q", "-b", "main"]);
     std::fs::write(tmp.path().join(".gitignore"), ".collab\n").unwrap();
@@ -177,7 +177,7 @@ fn a_joined_member_runs_in_the_root_and_changes_its_worktree_unasked() {
     // a repository: its own worktree, on collab/ann, added to what it may change
     let w = paths.data.join("worktrees").join("ann");
     assert_eq!(add_dir(&a), Some(w.to_string_lossy().into_owned()));
-    let place = a.place(&paths, "semih");
+    let place = a.place(&paths, "robin");
     assert!(place.contains(&format!("your worktree is {}", w.display())) && place.contains("on the branch collab/ann"), "{place}");
     assert!(place.contains("Before asking for review, rebase your branch on main and resolve any conflicts yourself"));
     assert!(place.contains("After approval, skip `ready` for a PR or a task with no commit. Skip it if collab announces a merge now or after checks."));
@@ -261,7 +261,7 @@ fn a_build_grown_past_the_limit_goes_at_a_restart() {
 fn a_side_question_forks_the_members_session_with_no_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::new(tmp.path().to_owned(), tmp.path().join("sock"));
-    let opts = Options { model: Some("opus".into()), permission_mode: None, human: "semih".into(), resume: Vec::new(), name: None, hub: None };
+    let opts = Options { model: Some("opus".into()), permission_mode: None, human: "robin".into(), resume: Vec::new(), name: None, hub: None };
     let mut a = Agent::new("ann", tmp.path().to_owned(), None, None);
     // no session yet: nothing to ask
     assert!(a.btw(&paths, &opts, "why?").unwrap().is_none());
@@ -284,7 +284,7 @@ fn a_side_question_forks_the_members_session_with_no_tools() {
     // the brief whole in the system prompt, not cut at 4096 as the
     // server's instructions are
     let system = &args[args.iter().position(|x| x == "--append-system-prompt").unwrap() + 1];
-    assert!(system.starts_with(&claude::brief("ann")) && system.contains("collab: the user is @semih"), "{system}");
+    assert!(system.starts_with(&claude::brief("ann")) && system.contains("collab: the user is @robin"), "{system}");
     // whose server joins nothing: the member's slot, tasks and reviews stay
     let mcp = &args[args.iter().position(|x| x == "--mcp-config").unwrap() + 1];
     assert!(mcp.contains(r#""--btw""#) && !mcp.contains("--managed"), "{mcp}");
@@ -348,7 +348,7 @@ fn a_resumed_session_that_began_with_another_prompt_is_stale_until_compacted() {
     a.prompt_check(&paths);
     assert!(!a.prompt_stale);
     // another model or effort is the same prompt
-    let opts = |m: &str| Options { model: Some(m.into()), permission_mode: None, human: "semih".into(), resume: Vec::new(), name: None, hub: None };
+    let opts = |m: &str| Options { model: Some(m.into()), permission_mode: None, human: "robin".into(), resume: Vec::new(), name: None, hub: None };
     let (cmd, first) = a.claude(&paths, &opts("opus"), "--managed").unwrap();
     a.effort = Some("low".into());
     assert_eq!(a.claude(&paths, &opts("sonnet"), "--managed").unwrap().1, first);
@@ -396,7 +396,7 @@ fn members_start_with_the_commands_they_did_before_the_split() {
     let tmp = tempfile::tempdir().unwrap();
     let root = crate::platform::paths::canonical(tmp.path()).unwrap();
     let paths = Paths::new(root.clone(), root.join("sock"));
-    let opts = Options { model: Some("opus".into()), permission_mode: None, human: "semih".into(), resume: Vec::new(), name: Some("g".into()), hub: None };
+    let opts = Options { model: Some("opus".into()), permission_mode: None, human: "robin".into(), resume: Vec::new(), name: Some("g".into()), hub: None };
     let mut a = Agent::new("ann", root.clone(), None, None);
     a.effort = Some("high".into());
     let exe = crate::platform::paths::exe().unwrap().to_string_lossy().into_owned();
@@ -415,7 +415,7 @@ fn members_start_with_the_commands_they_did_before_the_split() {
             .collect();
         json!({"args": args, "dir": cmd.get_current_dir(), "env": env})
     };
-    let place = a.place(&paths, "semih");
+    let place = a.place(&paths, "robin");
     let new = claude::member(&a.launch(&paths, &opts, &place, None)).unwrap().0;
     a.session = Some("s1".into());
     let rewound = claude::member(&a.launch(&paths, &opts, &place, Some("u1"))).unwrap().0;
@@ -434,7 +434,7 @@ fn members_start_with_the_commands_they_did_before_the_split() {
 fn a_side_question_carries_the_members_last_three() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::new(tmp.path().to_owned(), tmp.path().join("sock"));
-    let opts = Options { model: None, permission_mode: None, human: "semih".into(), resume: Vec::new(), name: None, hub: None };
+    let opts = Options { model: None, permission_mode: None, human: "robin".into(), resume: Vec::new(), name: None, hub: None };
     let mut a = Agent::new("ann", tmp.path().to_owned(), None, None);
     a.session = Some("s1".into());
     for n in 1..=4 {
@@ -492,7 +492,7 @@ fn reserved_permissions_stay_in_the_file_and_out_of_claude_rules() {
 
 #[test]
 fn a_member_whose_plan_waits_starts_in_plan_mode() {
-    let opts = Options { model: None, permission_mode: None, human: "semih".into(), resume: Vec::new(), name: None, hub: None };
+    let opts = Options { model: None, permission_mode: None, human: "robin".into(), resume: Vec::new(), name: None, hub: None };
     let mut a = Agent::new("alice", PathBuf::from("/x"), None, None);
     assert_eq!(a.mode(&opts), "auto");
     a.planning = true;

@@ -174,7 +174,7 @@ fn a_credential_transition_retries_after_reopen_and_after_rewind() {
         let store = Session::new(db.clone()).unwrap();
         store.save_session("ann", "s1", Some("origin")).unwrap();
         store.prompt_set("s1", BASE, Some(tools(true, false).get())).unwrap();
-        store.post(1, "semih", "say", "old rule", &crate::store::About::default()).unwrap();
+        store.post(1, "robin", "say", "old rule", &crate::store::About::default()).unwrap();
         store.toggle_kept(1).unwrap();
         let login = Box::new(super::super::api_key::ApiKey::parse("sk-test".into()).unwrap());
         let (mut n, events, work, go) = member_on(&url, Some("openai/gpt-test"), db, login);
@@ -211,7 +211,7 @@ fn a_credential_transition_retries_after_reopen_and_after_rewind() {
         assert_eq!(store.saved_session("ann").unwrap().unwrap().0, "s1");
         assert_eq!(store.request_route("s1").unwrap(), Some(auth::Route::Api));
         store.toggle_kept(1).unwrap();
-        store.post(906, "semih", "say", "Use apply_patch for edits.", &crate::store::About::default()).unwrap();
+        store.post(906, "robin", "say", "Use apply_patch for edits.", &crate::store::About::default()).unwrap();
         store.toggle_kept(906).unwrap();
     }
     ask(open(), "s1", "try again", true);
@@ -232,8 +232,8 @@ fn a_credential_transition_retries_after_reopen_and_after_rewind() {
     assert_ne!(rewound, forked);
     assert_eq!(store.request_route(&rewound).unwrap(), Some(auth::Route::Plan));
     let only_standing = |body: &Value| texts(body).into_iter().filter(|text| text.starts_with(crate::runtime::server::STANDING)).collect::<Vec<_>>();
-    let current = format!("{}#906 semih [say] Use apply_patch for edits.\n\n", crate::runtime::server::STANDING);
-    let old = format!("{}#1 semih [say] old rule\n\n", crate::runtime::server::STANDING);
+    let current = format!("{}#906 robin [say] Use apply_patch for edits.\n\n", crate::runtime::server::STANDING);
+    let old = format!("{}#1 robin [say] old rule\n\n", crate::runtime::server::STANDING);
     for (session, expected) in [("s1", &old), (resumed.as_str(), &current), (rewound.as_str(), &current)] {
         let mut items = Vec::new();
         store.items_of(session, &mut items).unwrap();
@@ -260,9 +260,9 @@ fn a_credential_transition_retries_after_reopen_and_after_rewind() {
 
 const NO_MODEL: Turn = Turn { model: None, effort: None, planning: false, suggest: None };
 
-/// A turn the person's post starts: its member guesses @semih's next
+/// A turn the person's post starts: its member guesses @robin's next
 /// message after it.
-const FROM_SEMIH: Turn = Turn { model: None, effort: None, planning: false, suggest: Some("semih") };
+const FROM_ROBIN: Turn = Turn { model: None, effort: None, planning: false, suggest: Some("robin") };
 
 /// The events up to the next turn's end, and the one after it within
 /// `after`, if any, each as label() names it.
@@ -293,8 +293,8 @@ fn texts(body: &Value) -> Vec<String> {
 #[test]
 fn a_new_attachment_names_the_image_tool_only_if_the_session_has_it() {
     use super::super::turn::tests::{answer, server};
-    let old = "#1 semih [say] See [image: /tmp/my shot.png (open it with Read)]";
-    let new = "#1 semih [say] See [image: /tmp/my shot.png (open it with view_image)]";
+    let old = "#1 robin [say] See [image: /tmp/my shot.png (open it with Read)]";
+    let new = "#1 robin [say] See [image: /tmp/my shot.png (open it with view_image)]";
     let old_user = item(&serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": old}]}));
     for (specs, expected) in [(None, old), (Some(tools(false, false)), old), (Some(tools(true, false)), new)] {
         let db = stoolap::Database::open_in_memory().unwrap();
@@ -305,7 +305,7 @@ fn a_new_attachment_names_the_image_tool_only_if_the_session_has_it() {
         let (url, got) = server(vec![Some(answer("ok")), Some(answer("continue")), Some(answer("ok"))]);
         let (mut n, events, _dir, go) = member_at(&url, Some("openai/gpt-test"), db.clone());
         drop(go);
-        n.send(old, &FROM_SEMIH).unwrap();
+        n.send(old, &FROM_ROBIN).unwrap();
         let (end, next) = turn_and_next(&events, Duration::from_secs(5));
         assert_eq!(end.last().map(String::as_str), Some("end: false "));
         assert_eq!(next.as_deref(), Some("suggestion: continue"));
@@ -328,7 +328,7 @@ fn a_new_attachment_names_the_image_tool_only_if_the_session_has_it() {
     }
 }
 
-/// After a turn @semih's post started, one request on the
+/// After a turn @robin's post started, one request on the
 /// conversation with the ask last guesses their next message: the
 /// same instructions, tools and cache key, no tool call. The
 /// conversation does not keep the ask: the next turn sends none.
@@ -340,7 +340,7 @@ fn a_turn_the_person_started_ends_with_a_guess_at_their_next_message() {
     let (url, got) = server(vec![Some(answer("The tests pass.")), Some(answer("  run clippy too\nand more")), Some(answer("ok"))]);
     let (mut n, events, _dir, go) = member_at(&url, Some("openai/gpt-test"), db.clone());
     drop(go);
-    n.send("check the tests", &FROM_SEMIH).unwrap();
+    n.send("check the tests", &FROM_ROBIN).unwrap();
     let (ended, next) = turn_and_next(&events, Duration::from_secs(5));
     assert_eq!(ended.last().map(String::as_str), Some("end: false "));
     assert_eq!(next.as_deref(), Some("suggestion: run clippy too"));
@@ -358,7 +358,7 @@ fn a_turn_the_person_started_ends_with_a_guess_at_their_next_message() {
     // the conversation, its answer, then the ask
     let mut asked = texts(guess);
     let ask = asked.pop().unwrap();
-    assert!(ask.contains("next message that @semih will probably send"), "{ask}");
+    assert!(ask.contains("next message that @robin will probably send"), "{ask}");
     let mut conversation = texts(main);
     conversation.push("The tests pass.".into());
     assert_eq!(asked, conversation);
@@ -549,12 +549,12 @@ fn a_send_or_stop_cuts_the_guess_and_a_long_or_failed_one_shows_nothing() {
     let (url, got) = server(answers);
     let (mut n, events, _dir, go) = member_at(&url, Some("openai/gpt-test"), db.clone());
     drop(go);
-    n.send("one", &FROM_SEMIH).unwrap();
+    n.send("one", &FROM_ROBIN).unwrap();
     turn_and_next(&events, Duration::ZERO);
     // the guess's stream is held open: the next send cuts it
     asked(&got, 2);
     let start = Instant::now();
-    n.send("two", &FROM_SEMIH).unwrap();
+    n.send("two", &FROM_ROBIN).unwrap();
     let (ended, next) = turn_and_next(&events, Duration::ZERO);
     assert!(ended.iter().all(|e| !e.starts_with("suggestion")), "{ended:?}");
     assert!(start.elapsed() < Duration::from_secs(5), "the guess was not cut");
@@ -575,12 +575,12 @@ fn a_send_or_stop_cuts_the_guess_and_a_long_or_failed_one_shows_nothing() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(events.try_recv().is_err(), "a guess showed");
-    n.send("three", &FROM_SEMIH).unwrap();
+    n.send("three", &FROM_ROBIN).unwrap();
     // a long guess shows nothing
     let (ended, next) = turn_and_next(&events, Duration::from_millis(500));
     assert!(ended.iter().chain(&next).all(|e| !e.starts_with("suggestion")), "{ended:?} {next:?}");
     // a refused one neither, and it is not sent again
-    n.send("four", &FROM_SEMIH).unwrap();
+    n.send("four", &FROM_ROBIN).unwrap();
     let (_, next) = turn_and_next(&events, Duration::from_millis(500));
     assert!(next.is_none(), "{next:?}");
     assert_eq!(got.lock().unwrap().len(), 8);
@@ -663,7 +663,7 @@ fn a_guess_never_asks_for_a_sign_in() {
     let (url, got) = server(vec![Some(answer("a")), Some(answer("b"))]);
     let (mut n, events, _dir, go) = member_on(&url, Some("openai/gpt-test"), db.clone(), Box::new(EndsAfterOne(0)));
     drop(go);
-    n.send("one", &FROM_SEMIH).unwrap();
+    n.send("one", &FROM_ROBIN).unwrap();
     let (ended, next) = turn_and_next(&events, Duration::from_millis(500));
     assert_eq!(ended.last().map(String::as_str), Some("end: false "));
     // no LoginNeeded, no suggestion: nothing after the turn's end
@@ -687,10 +687,10 @@ fn no_guess_once_the_plan_s_usage_is_low() {
     let (url, got) = server(vec![Some(answer("a")), Some(low), Some(answer("b"))]);
     let (mut n, events, _dir, go) = member_at(&url, Some("openai/gpt-test"), db);
     drop(go);
-    n.send("one", &FROM_SEMIH).unwrap();
+    n.send("one", &FROM_ROBIN).unwrap();
     turn_and_next(&events, Duration::from_millis(500));
     assert!(super::super::low(&url, None));
-    n.send("two", &FROM_SEMIH).unwrap();
+    n.send("two", &FROM_ROBIN).unwrap();
     let (_, next) = turn_and_next(&events, Duration::from_millis(500));
     assert!(next.is_none(), "{next:?}");
     assert_eq!(got.lock().unwrap().len(), 3);
@@ -739,7 +739,7 @@ fn no_guess_while_a_plan_window_is_at_80_percent() {
     let (mut n, events, _dir, go) = member_on(&url, Some("openai/gpt-test"), db, Box::new(Named(who.clone())));
     drop(go);
     let mut turn = |text: &str, wait: Duration| {
-        n.send(text, &FROM_SEMIH).unwrap();
+        n.send(text, &FROM_ROBIN).unwrap();
         turn_and_next(&events, wait).1
     };
     let short = Duration::from_millis(500);
@@ -1491,7 +1491,7 @@ fn a_read_cut_around_the_cursor_write_resumes_with_one_appended_output() {
         let store = Session::new(db.clone()).unwrap();
         let hub = Arc::new(crate::runtime::hub::Hub::new(Session::new(db.clone()).unwrap()).unwrap());
         let mut local = crate::runtime::server::Local::join(hub.clone(), &paths, "ann").unwrap();
-        let msg = hub.post("semih", "say", "a new note").unwrap();
+        let msg = hub.post("robin", "say", "a new note").unwrap();
         let call = item(&serde_json::json!({"type":"function_call","call_id":"c1","name":"read","arguments":"{}"}));
         store.items_add("s1", std::slice::from_ref(&call)).unwrap();
         let observed = kept_result.map(|keep| {

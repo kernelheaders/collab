@@ -742,7 +742,7 @@ fn tasks_on_disk(dir: &std::path::Path) -> (Database, Session, impl Fn(i64, u32)
     // not folded, as the fold stops at the first row past the cut
     request("bob", d(0, 2), 5);
     for (id, status, owner) in [(1, "claimed", "ann"), (2, "claimed", "ann"), (3, "review", "bob"), (4, "done", "ann")] {
-        db.execute("INSERT INTO tasks (id, title, status, owner, author) VALUES ($1, 't', $2, $3, 'semih')", (id, status, owner)).unwrap();
+        db.execute("INSERT INTO tasks (id, title, status, owner, author) VALUES ($1, 't', $2, $3, 'robin')", (id, status, owner)).unwrap();
     }
     let events = [
         (4, "claim", None, "ann", d(0, 1)),
@@ -883,7 +883,7 @@ fn only_an_unfinished_task_s_first_span_start_pins_the_cut() {
     assert_eq!(cut(&store, now).unwrap(), (now - chrono::Duration::days(KEEP_DAYS), None));
     // task 5, claimed on day 39 within PIN_DAYS, still holds the cut at
     // bob's turn end before it, and its spans read every row
-    db.execute("INSERT INTO tasks (id, title, status, owner, author) VALUES (5, 't', 'claimed', 'bob', 'semih')", ()).unwrap();
+    db.execute("INSERT INTO tasks (id, title, status, owner, author) VALUES (5, 't', 'claimed', 'bob', 'robin')", ()).unwrap();
     db.execute("INSERT INTO messages (id, author, kind, body, at, actor, task) VALUES (11, 'collab', 'claim', '', $1, 'bob', 5)", (d(39, 1),)).unwrap();
     assert_eq!(cut(&store, now).unwrap(), (d(39, 0), Some((5, d(39, 0)))));
     let whole = store.requests_between("bob", d(39, 0), now).unwrap();

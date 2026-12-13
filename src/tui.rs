@@ -1163,8 +1163,8 @@ fn now() -> String {
 }
 
 /// A message to a member in a line, for a list of them: its first line
-/// with words; a wake's "[collab] #3 @semih wrote to you:" head is
-/// "#3 @semih:" before the line under it.
+/// with words; a wake's "[collab] #3 @robin wrote to you:" head is
+/// "#3 @robin:" before the line under it.
 fn first_line(text: &str) -> String {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let first = lines.next().unwrap_or_default();

@@ -72,7 +72,7 @@ fn suggestions_show_the_newest_three_with_full_activation_text() {
 fn message_copy_fixture() {
     let mut app = App::offline(&["alice", "bob"]);
     app.tern = true;
-    app.entry("semih", None, Kind::Mine, "Person fixture".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "Person fixture".into(), String::new());
     app.entry("alice", None, Kind::Post { to_me: false }, "Group fixture".into(), String::new());
     let reply = app.entry("bob", None, Kind::Post { to_me: true }, "[answer] Reply fixture".into(), "Reply fixture".into());
     let folded = app.entry("bob", None, Kind::Text, "Folded fixture\n\nFull closing text".into(), String::new());
@@ -94,7 +94,7 @@ fn waiting_member_app() -> App {
     app.agents[0].harness = crate::harness::Kind::OpenAi;
     app.agents[0].status = Status::Working;
     app.agents[0].since = Some(Instant::now() - Duration::from_secs(21));
-    app.entry("semih", None, Kind::Mine, "@alice Review the test.".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "@alice Review the test.".into(), String::new());
     app
 }
 
@@ -519,7 +519,7 @@ fn retry_and_mcp_notices_between_tools_stay_visible_in_both_streams() {
         app.agent_event(0, AgentEvent::ToolUse { id: id.into(), name: "Edit".into(), input });
         app.agent_event(0, AgentEvent::ToolResult { id: id.into(), is_error: false, text: "OK".into() });
     };
-    app.entry("semih", None, Kind::Mine, "Update the fixtures".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "Update the fixtures".into(), String::new());
     call(&mut app, "t1", "first.txt");
     app.agent_event(0, AgentEvent::RequestRetry("Retry after attempt 1 (server_is_overloaded).".into()));
     call(&mut app, "t2", "second.txt");
@@ -1686,9 +1686,9 @@ fn the_board_lists_the_last_tasks_done_under_finished() {
     // A task done alone left the board, and no panel showed it
     let app = App::offline(&["alice"]);
     let mut t = String::new();
-    app.hub.add_task("Lexer: the EOF case", "semih", None, &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("Docs", "semih", None, &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("Docs: the panel", "semih", Some(2), &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Lexer: the EOF case", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Docs", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Docs: the panel", "robin", Some(2), &[], i64::MAX, &mut t).unwrap();
     for id in [1, 3] {
         app.hub.write(|s| s.claim(id, "alice", &mut t)).unwrap();
         app.hub.write(|s| s.done(id, "alice", Some("n"), None, &mut t)).unwrap();
@@ -1711,7 +1711,7 @@ fn help_opens_the_keys_panel() {
     let mut app = app();
     app.tern = true;
     // past the welcome, which has no Keys seg
-    app.entry("semih", None, Kind::Mine, "hi".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hi".into(), String::new());
     // a seg in the bar opens it too
     let bar = app.view().regions()[1].unwrap().child_nodes().iter().find(|n| n.kind() == "status").unwrap().to_json();
     assert!(bar["c"].as_array().unwrap().iter().any(|s| s["p"]["key"] == "keys" && s["p"]["text"] == "Help" && s["p"]["icon"] == "keyboard"));
@@ -1945,7 +1945,7 @@ fn spend_contexts_frame() {
 fn the_spend_seg_opens_what_the_group_spent() {
     let mut app = app();
     app.tern = true;
-    app.entry("semih", None, Kind::Mine, "hi".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hi".into(), String::new());
     let sheet = |app: &App| {
         let view = app.view();
         let mut o = view.regions()[2].expect("the layer").child_nodes()[0].to_json();
@@ -2071,7 +2071,7 @@ fn the_persons_posts_a_member_has_not_got_wait_in_the_queue() {
         mentions: Vec::new(),
         about: Default::default(),
     };
-    app.posted(post(7, "semih", "hello all\nsecond line"));
+    app.posted(post(7, "robin", "hello all\nsecond line"));
     // a member's post is no queue of the person's
     app.posted(crate::runtime::hub::Posted { mentions: vec!["alice".into()], ..post(8, "bob", "@alice look") });
     let q = queue(&app).expect("the queue");
@@ -2107,16 +2107,16 @@ fn the_persons_posts_a_member_has_not_got_wait_in_the_queue() {
 fn a_queued_post_cancelled_reaches_no_one_and_leaves_the_group() {
     let mut app = App::offline(&["alice", "bob"]);
     app.agents[0].status = Status::Working;
-    let id = app.hub.post("semih", "say", "@alice wait, not that").unwrap();
+    let id = app.hub.post("robin", "say", "@alice wait, not that").unwrap();
     app.posted(crate::runtime::hub::Posted {
         id,
-        author: "semih".into(),
+        author: "robin".into(),
         kind: "say".into(),
         body: "@alice wait, not that".into(),
         mentions: vec!["alice".into()],
         about: Default::default(),
     });
-    app.held.push(("bob".into(), id, format!("[collab] #{id} @semih wrote to you:\n@alice wait, not that")));
+    app.held.push(("bob".into(), id, format!("[collab] #{id} @robin wrote to you:\n@alice wait, not that")));
     let q = app.view().regions()[1]
         .unwrap()
         .child_nodes()
@@ -2143,10 +2143,10 @@ fn a_queued_post_cancelled_reaches_no_one_and_leaves_the_group() {
     assert!(recent.iter().all(|r| r.id != id));
     assert_eq!(app.input.text(), "@alice wait, not that");
     // Edit's click with a draft written meanwhile: back over it, nothing lost
-    let again = app.hub.post("semih", "say", "@alice once more").unwrap();
+    let again = app.hub.post("robin", "say", "@alice once more").unwrap();
     app.posted(crate::runtime::hub::Posted {
         id: again,
-        author: "semih".into(),
+        author: "robin".into(),
         kind: "say".into(),
         body: "@alice once more".into(),
         mentions: vec!["alice".into()],
@@ -2159,10 +2159,10 @@ fn a_queued_post_cancelled_reaches_no_one_and_leaves_the_group() {
     // one an idle member got at once, or one a member read, has no
     // Cancel and stays
     let cancel = |app: &App| app.view().regions()[1].unwrap().to_json().to_string().contains(r#""key":"edit""#);
-    let to_all = app.hub.post("semih", "say", "both of you").unwrap();
+    let to_all = app.hub.post("robin", "say", "both of you").unwrap();
     app.posted(crate::runtime::hub::Posted {
         id: to_all,
-        author: "semih".into(),
+        author: "robin".into(),
         kind: "say".into(),
         body: "both of you".into(),
         mentions: Vec::new(),
@@ -2173,10 +2173,10 @@ fn a_queued_post_cancelled_reaches_no_one_and_leaves_the_group() {
     app.unsend(to_all);
     assert_eq!(app.agents[0].queue.len(), 1);
     app.agents[0].queue.clear();
-    let read = app.hub.post("semih", "say", "@alice and this").unwrap();
+    let read = app.hub.post("robin", "say", "@alice and this").unwrap();
     app.posted(crate::runtime::hub::Posted {
         id: read,
-        author: "semih".into(),
+        author: "robin".into(),
         kind: "say".into(),
         body: "@alice and this".into(),
         mentions: vec!["alice".into()],
@@ -2185,7 +2185,7 @@ fn a_queued_post_cancelled_reaches_no_one_and_leaves_the_group() {
     assert!(cancel(&app));
     let slot = app.hub.join("alice").expect("a slot");
     app.hub.set_seen(slot, read);
-    app.held.push(("bob".into(), read, format!("[collab] #{read} @semih wrote to you:\n@alice and this")));
+    app.held.push(("bob".into(), read, format!("[collab] #{read} @robin wrote to you:\n@alice and this")));
     assert!(!cancel(&app));
 }
 
@@ -2300,7 +2300,7 @@ fn a_message_for_the_person_stands_out() {
         mentions: vec![to.into()],
         about: Default::default(),
     };
-    app.posted(post(1, "semih", "@semih which way?\nthe second line"));
+    app.posted(post(1, "robin", "@robin which way?\nthe second line"));
     app.posted(post(2, "carol", "@carol ok"));
     let view = app.view();
     let dock = view.regions()[1].unwrap();
@@ -2309,7 +2309,7 @@ fn a_message_for_the_person_stands_out() {
     let p = toast.props();
     assert_eq!(
         (&p["text"], &p["sub"], &p["tone"]),
-        (&serde_json::json!("@bob wrote to you"), &serde_json::json!("@semih which way?"), &serde_json::json!("info"))
+        (&serde_json::json!("@bob wrote to you"), &serde_json::json!("@robin which way?"), &serde_json::json!("info"))
     );
     // the message says it is for the person until read; the other does not
     let main = view.regions()[0].unwrap().to_json().to_string();
@@ -2337,7 +2337,7 @@ fn a_message_for_the_person_stands_out() {
     // its key is in its hover tip, not on the bar
     assert_eq!(seg["p"]["title"], "My Messages  Ctrl+P");
     // a click on it opens the person's inbox: the posts to it, newest first
-    app.posted(post(3, "semih", "@semih and this?"));
+    app.posted(post(3, "robin", "@robin and this?"));
     app.panel = Some((Panel::Inbox, 0));
     let view = app.view();
     let sheet = view.regions()[2].expect("the layer").child_nodes()[0].to_json();
@@ -2387,7 +2387,7 @@ fn a_message_for_the_person_stands_out() {
     assert!(!app.unread.contains(&newest) && app.unread.len() == 1);
     let sheet = app.view().regions()[2].unwrap().child_nodes()[0].to_json();
     let s = sheet.to_string();
-    for want in [r#""text":"← Back""#, r#""text":"Show in stream""#, r#""author":"@bob""#, "question", "@semih and this?"] {
+    for want in [r#""text":"← Back""#, r#""text":"Show in stream""#, r#""author":"@bob""#, "question", "@robin and this?"] {
         assert!(s.contains(want), "{want} missing: {s}");
     }
     // Back, Show in stream and the × in its head, at hand however long
@@ -2439,12 +2439,12 @@ fn a_message_for_the_person_stands_out() {
     // sent, the conversation stays open: the reply joins it, and so
     // does bob's answer to that, read as it comes; the draft still aside
     assert!(app.reading == Some(newest) && app.input.is_empty());
-    app.posted(crate::runtime::hub::Posted { author: "semih".into(), kind: "say".into(), ..post(4, "bob", &sent[0]) });
-    app.posted(post(5, "semih", "@semih re #4 carol agrees"));
+    app.posted(crate::runtime::hub::Posted { author: "robin".into(), kind: "say".into(), ..post(4, "bob", &sent[0]) });
+    app.posted(post(5, "robin", "@robin re #4 carol agrees"));
     assert_eq!(app.thread(newest), [newest, newest + 1, newest + 2]);
     assert!(!app.unread.contains(&(newest + 2)));
     let s = app.view().regions()[2].unwrap().child_nodes()[0].to_json().to_string();
-    for want in ["@semih and this?", r#""author":"you","side":"end""#, r#""text":"yes, @carol""#, "carol agrees"] {
+    for want in ["@robin and this?", r#""author":"you","side":"end""#, r#""text":"yes, @carol""#, "carol agrees"] {
         assert!(s.contains(want), "{want} missing: {s}");
     }
     // the reply without its head: the conversation says what it answers
@@ -2462,8 +2462,8 @@ fn a_message_for_the_person_stands_out() {
     // end is the last `"): ` within its reach, a reply's own stays
     let long = format!("@bob re #3 (\"{}…\"): {}f(\"x\"): ok", "q".repeat(60), "w".repeat(10));
     let heads =
-        ["@semih re #4547: yes", "@bob re #3 (\"a \"): b\"): yes", "@semih re #4 yes", "@semih @bob re #4: yes", "@semih yes", "@semih re #x: yes", &long];
-    let want = ["yes", "yes", "yes", "@semih @bob re #4: yes", "@semih yes", "@semih re #x: yes", &format!("{}f(\"x\"): ok", "w".repeat(10))];
+        ["@robin re #4547: yes", "@bob re #3 (\"a \"): b\"): yes", "@robin re #4 yes", "@robin @bob re #4: yes", "@robin yes", "@robin re #x: yes", &long];
+    let want = ["yes", "yes", "yes", "@robin @bob re #4: yes", "@robin yes", "@robin re #x: yes", &format!("{}f(\"x\"): ok", "w".repeat(10))];
     assert_eq!(heads.map(text::unheaded), want);
     // a post left unanswered gives the draft back too
     app.read(Some(newest));
@@ -2487,10 +2487,10 @@ fn tern_inbox_keeps_the_caret_on_its_reply() {
         author: "bob".into(),
         kind: "answer".into(),
         body: body.into(),
-        mentions: vec!["semih".into()],
+        mentions: vec!["robin".into()],
         about: Default::default(),
     };
-    app.posted(post(1, "@semih which way?"));
+    app.posted(post(1, "@robin which way?"));
     app.on_msg(Msg::Inbox);
     let i = app.inbox()[0].0;
     assert_eq!(app.tern_key(KeyEvent::from(KeyCode::Enter)).caret, Some(REPLY));
@@ -2502,7 +2502,7 @@ fn tern_inbox_keeps_the_caret_on_its_reply() {
     assert_eq!(app.input.text(), "either way");
 
     let before = Doc::from_view(app.view()).unwrap();
-    app.posted(post(2, "@semih re #1: any news?"));
+    app.posted(post(2, "@robin re #1: any news?"));
     let after = Doc::from_view(app.view()).unwrap();
     // A new post changes the thread, not the focused editor's identity.
     assert_eq!(app.replying().unwrap().post, 2);
@@ -2523,13 +2523,13 @@ fn my_messages_in_tern_opens_on_its_first_row_and_keys_walk_the_list() {
     let mut app = app();
     app.tern = true;
     for id in 1..=12 {
-        let body = format!("@semih question {id}?");
+        let body = format!("@robin question {id}?");
         app.posted(crate::runtime::hub::Posted {
             id,
             author: "bob".into(),
             kind: "question".into(),
             body,
-            mentions: vec!["semih".into()],
+            mentions: vec!["robin".into()],
             about: Default::default(),
         });
     }
@@ -2804,7 +2804,7 @@ fn rewind_goes_back_to_before_a_message_with_a_note_and_the_read_then() {
     app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     app.agents[0].status = Status::Working;
     app.hub.set_seen(0, 9);
-    app.tell(0, 0, "[collab] #3 @semih wrote to you:\nsecond".into());
+    app.tell(0, 0, "[collab] #3 @robin wrote to you:\nsecond".into());
     app.agent_event(0, AgentEvent::Reply("u3".into()));
     assert_eq!(app.agents[0].turns.iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["u2", ""]);
     // one still queued has no point yet
@@ -2816,7 +2816,7 @@ fn rewind_goes_back_to_before_a_message_with_a_note_and_the_read_then() {
     assert!(app.panel == Some((Panel::Rewind(0), 0)));
     let s = app.view().regions()[2].unwrap().child_nodes()[0].to_json().to_string();
     // a wake by what was said, not its head
-    let (second, first) = (s.find("· #3 @semih: second").expect("second"), s.find("· first").expect("first"));
+    let (second, first) = (s.find("· #3 @robin: second").expect("second"), s.find("· first").expect("first"));
     assert!(second < first, "{s}");
     // 2: before "first"; it is mid-turn, so the fork waits for its end
     app.submit("/rewind @alice 2");
@@ -3092,7 +3092,7 @@ fn tool_cards_shot() {
     use crate::runtime::agents::AgentEvent;
     let mut app = App::offline(&["alice", "bob"]);
     app.tern = true;
-    app.entry("semih", None, Kind::Mine, "Check both files.".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "Check both files.".into(), String::new());
     for i in 0..4 {
         let name = format!("change{i}");
         let input = serde_json::json!({ "file_path": format!("src/check{i}.rs"), "old_string": "let limit = 3;", "new_string": "let limit = 4;" });
@@ -3300,7 +3300,7 @@ fn cmd_a_selects_the_composers_text() {
 #[test]
 fn polls_and_news_use_the_same_window_as_native_tool_steps() {
     let mut app = app();
-    let poll = app.entry("semih", None, Kind::Mine, "@all poll 1: Sub-agents?".into(), String::new());
+    let poll = app.entry("robin", None, Kind::Mine, "@all poll 1: Sub-agents?".into(), String::new());
     let news = app.entry("collab", None, Kind::Notice, "merged collab/alice into main".into(), String::new());
     app.entries[news].topic = "merge".into();
     let call = |app: &mut App, n| {
@@ -3357,7 +3357,7 @@ fn an_open_poll_is_an_ask_box_until_the_person_votes() {
     // posts bury it
     let opened = crate::runtime::hub::Posted {
         id: 5,
-        author: "semih".into(),
+        author: "robin".into(),
         kind: "poll".into(),
         body: "@all poll 1: Sub-agents?\n1. yes\n2. no".into(),
         mentions: vec!["all".into()],
@@ -3464,7 +3464,7 @@ fn a_tasks_way_to_master_is_one_kind_of_step() {
             ("ready", "@claude marked collab/claude ready to merge into master: 1 commit(s), at 6543b7d Tern"),
             ("merge", "merged collab/claude into master (30c0307..6543b7d): 2 files changed"),
             ("claim", "@bob claimed task 164: a rail"),
-            ("task", "@alice added task 165 (part of 72): Tern (semih #1456): a rail"),
+            ("task", "@alice added task 165 (part of 72): Tern (robin #1456): a rail"),
             ("done", "@alice finished task 165 (a618874: the rail); @bob reviews it: look at the change, then call review with task 165 to approve it or send it back"),
             ("leave", "@alice left"),
             ("leave", "@bob left"),
@@ -3509,9 +3509,9 @@ fn a_tasks_way_to_master_is_one_kind_of_step() {
     // a quiet one, "@who · what": "(part of 72)" is not the task's title;
     // even a short one opens: only Tern knows where its line cuts
     assert_eq!(step(main, 3), (serde_json::json!(3), "@bob · claimed task 164: a rail".to_owned(), t, None));
-    assert_eq!(step(main, 4).1, "@alice · added task 165 (part of 72): Tern (semih #1456): a rail");
+    assert_eq!(step(main, 4).1, "@alice · added task 165 (part of 72): Tern (robin #1456): a rail");
     // a done, not yet reviewed, names its task by the title it was added with
-    assert_eq!(step(main, 5).1, "@alice · finished task 165 · Tern (semih #1456): a rail");
+    assert_eq!(step(main, 5).1, "@alice · finished task 165 · Tern (robin #1456): a rail");
     assert_eq!(step(main, 5).3.as_deref(), Some("collab.step.waits"));
     // a loud one opens to its note, without what collab tells the members;
     // a quiet one to its whole text
@@ -4204,7 +4204,7 @@ fn tern_member_event_cost() {
 fn tern_member_priority_fixture() {
     let app = if std::env::var_os("TRAY_QUEUED_FIXTURE").is_some() {
         let mut app = queued_tray();
-        app.entry("semih", None, Kind::Mine, "@working Check the tray order.".into(), String::new());
+        app.entry("robin", None, Kind::Mine, "@working Check the tray order.".into(), String::new());
         app
     } else {
         mixed_tray()
@@ -4230,7 +4230,7 @@ fn a_plan_is_noted_line_by_line_and_answered_in_one_post() {
     assert_eq!(plan_rows(body), ["Two parts:", "1. the lexer", "```\nfn lex()\n\n```", "2. the parser"]);
     let mut app = app();
     app.tern = true;
-    let plan = app.entry("bob", None, Kind::Post { to_me: true }, format!("[plan] @semih {body}"), body.into());
+    let plan = app.entry("bob", None, Kind::Post { to_me: true }, format!("[plan] @robin {body}"), body.into());
     app.entries[plan].post = 7;
     let finding = app.entry("bob", None, Kind::Post { to_me: false }, "[finding] x".into(), "x".into());
     app.entries[finding].post = 8;
@@ -4339,9 +4339,9 @@ fn a_plan_is_noted_line_by_line_and_answered_in_one_post() {
 fn a_plan_waiting_for_the_person_is_approved_from_its_notice_in_my_messages() {
     let mut app = app();
     app.tern = true;
-    let plan = app.entry("bob", None, Kind::Post { to_me: true }, "[plan] @semih 1. the lexer".into(), "1. the lexer".into());
+    let plan = app.entry("bob", None, Kind::Post { to_me: true }, "[plan] @robin 1. the lexer".into(), "1. the lexer".into());
     app.entries[plan].post = 7;
-    let text = "@semih re://7 bob's plan #7 waits for your approval: Approve on it, Review to note its rows";
+    let text = "@robin re://7 bob's plan #7 waits for your approval: Approve on it, Review to note its rows";
     let notice = app.entry("alice", None, Kind::Post { to_me: true }, format!("[review] {text}"), text.into());
     app.entries[notice].post = 8;
     // the notice has Approve and Review, as the plan's card has
@@ -4360,7 +4360,7 @@ fn a_plan_waiting_for_the_person_is_approved_from_its_notice_in_my_messages() {
     let mut recent = Vec::new();
     app.hub.write(|s| s.recent(1, &mut recent)).unwrap();
     assert_eq!(recent[0].body, "@bob re://7 approved.");
-    let mine = app.entry("semih", None, Kind::Mine, recent[0].body.clone(), recent[0].body.clone());
+    let mine = app.entry("robin", None, Kind::Mine, recent[0].body.clone(), recent[0].body.clone());
     app.entries[mine].post = 9;
     let c = card(&app, notice);
     assert!(!c.contains(r#""text":"Approve""#) && c.contains(r#""text":"Review""#), "{c}");
@@ -4408,7 +4408,7 @@ fn a_post_of_another_kind_heads_its_own_message() {
 #[test]
 fn only_a_plan_for_the_person_has_approve_and_review() {
     let mut app = app();
-    let mine = app.entry("semih", None, Kind::Mine, "split the parser?".into(), "split the parser?".into());
+    let mine = app.entry("robin", None, Kind::Mine, "split the parser?".into(), "split the parser?".into());
     app.entries[mine].post = 3;
     let mut plan = |who: &str, text: &str, post: i64| {
         let i = app.entry(who, None, Kind::Post { to_me: false }, format!("[plan] {text}"), text.into());
@@ -4418,9 +4418,9 @@ fn only_a_plan_for_the_person_has_approve_and_review() {
     // one among members, one that names the person, one that answers
     // theirs, one from plan mode that waits for them
     let (team, named, answer, waits) =
-        (plan("fable", "@opus fix 921 first", 4), plan("fable", "@semih two kinds", 5), plan("fable", "re://3 two parts", 6), plan("bob", "1. the lexer", 7));
+        (plan("fable", "@opus fix 921 first", 4), plan("fable", "@robin two kinds", 5), plan("fable", "re://3 two parts", 6), plan("bob", "1. the lexer", 7));
     // the person's name as an example in code names no one
-    let example = plan("fable", "@opus use `@semih` in the test", 8);
+    let example = plan("fable", "@opus use `@robin` in the test", 8);
     app.review.formal_plans.insert(7, true);
     let card = |app: &App, i| app.node(i, false, false).to_json().to_string();
     app.tern = true;
@@ -4442,7 +4442,7 @@ fn only_a_plan_for_the_person_has_approve_and_review() {
 fn a_plan_s_approve_and_review_have_a_gap_between_them() {
     let mut app = app();
     app.tern = true;
-    let plan = app.entry("bob", None, Kind::Post { to_me: true }, "[plan] @semih 1. the lexer".into(), "1. the lexer".into());
+    let plan = app.entry("bob", None, Kind::Post { to_me: true }, "[plan] @robin 1. the lexer".into(), "1. the lexer".into());
     app.entries[plan].post = 7;
     let card = app.node(plan, false, false).to_json();
     // the row that holds the two buttons: stuck together without a gap
@@ -4935,8 +4935,8 @@ fn ctrl_g_keeps_no_pick_an_empty_enter_would_open_unseen() {
         id: 1,
         author: "bob".into(),
         kind: "question".into(),
-        body: "@semih which way?".into(),
-        mentions: vec!["semih".into()],
+        body: "@robin which way?".into(),
+        mentions: vec!["robin".into()],
         about: Default::default(),
     });
     let ctrl_g = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
@@ -4975,7 +4975,7 @@ fn the_first_screen_is_a_welcome_until_something_is_said() {
     assert!(!main.contains("collab.welcome") && main.contains("/rename"), "{main}");
     let dock = app.view().regions()[1].unwrap().to_json().to_string();
     assert!(dock.contains("omp.tray") && dock.contains(r#""key":"unread""#) && dock.contains(r#""key":"keys""#), "{dock}");
-    app.entry("semih", None, Kind::Mine, "hello".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hello".into(), String::new());
     let main = app.view().regions()[0].unwrap().to_json().to_string();
     assert!(!main.contains("collab.welcome") && main.contains("hello"), "{main}");
     // /clear takes the stream back to it, and a post open in My messages goes with it
@@ -5091,7 +5091,7 @@ fn the_branch_seg_opens_the_commits_and_the_members_branches() {
     app.hub.set_ready("alice", "abc");
     // alice's task, in review by bob
     let mut t = String::new();
-    app.hub.add_task("Lexer: numbers", "semih", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Lexer: numbers", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.hub.write(|s| s.claim(1, "alice", &mut t)).unwrap();
     app.hub.write(|s| s.done(1, "alice", None, Some("bob"), &mut t)).unwrap();
     // the seg in the composer's bar opens it
@@ -5169,8 +5169,8 @@ fn the_branch_seg_opens_the_commits_and_the_members_branches() {
     assert!(!s.contains("2 more") && s.contains(r#""label":"c6""#), "{s}");
     // alice holds a second task, bob one while he reviews hers
     let mut t = String::new();
-    app.hub.add_task("Parser: tabs", "semih", None, &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("Docs: the lexer", "semih", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Parser: tabs", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Docs: the lexer", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.hub.write(|s| s.claim(2, "alice", &mut t)).unwrap();
     app.hub.write(|s| s.claim(3, "bob", &mut t)).unwrap();
     let s = sheet(&app);
@@ -5320,7 +5320,7 @@ fn tray_billing_shot() {
     let waiting = std::env::var_os("API_WAIT").is_some();
     let mut app = App::offline(&["astra", "bob"]);
     app.tern = true;
-    app.entry("semih", None, Kind::Mine, "Check the member card.".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "Check the member card.".into(), String::new());
     let a = &mut app.agents[0];
     a.harness = crate::harness::Kind::OpenAi;
     a.model = Some("openai/gpt-6.2-astra".into());
@@ -5375,7 +5375,7 @@ fn tray_model_motion_shot() {
     let narrow = std::env::var_os("NARROW").is_some();
     let mut app = App::offline(&names[..if narrow { 6 } else { 3 }]);
     app.tern = true;
-    app.entry("semih", None, Kind::Mine, "Model names at rest and in motion.".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "Model names at rest and in motion.".into(), String::new());
     let mut reply = String::new();
     for (i, a) in app.agents.iter_mut().enumerate() {
         a.model = Some(if i % 2 == 0 { "openai/gpt-6.2-astra" } else { "claude-opus-5-5" }.into());
@@ -5383,7 +5383,7 @@ fn tray_model_motion_shot() {
         a.status = Status::Working;
         a.context = 118_000;
         a.window = 272_000;
-        app.hub.add_task("Check the tray at both widths", "semih", None, &[], i64::MAX, &mut reply).unwrap();
+        app.hub.add_task("Check the tray at both widths", "robin", None, &[], i64::MAX, &mut reply).unwrap();
         app.hub.write(|s| s.claim(i as i64 + 1, &a.name, &mut reply)).unwrap();
     }
     let mut session = connect().expect("run in a Tern pane");
@@ -5491,7 +5491,7 @@ fn a_background_shell_is_a_job_card_in_the_tray() {
     use crate::runtime::agents::AgentEvent;
     let mut app = app();
     // past the welcome, which has no tray
-    app.entry("semih", None, Kind::Mine, "hi".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hi".into(), String::new());
     let tray = |app: &App| {
         let view = app.view();
         view.regions()[1].unwrap().child_nodes().iter().find(|n| n.props().get("role") == Some(&serde_json::json!("omp.tray"))).unwrap().to_json()
@@ -5543,7 +5543,7 @@ fn a_background_shell_is_a_job_card_in_the_tray() {
 fn a_background_subagent_is_a_job_card_in_the_tray() {
     use crate::runtime::agents::AgentEvent;
     let mut app = app();
-    app.entry("semih", None, Kind::Mine, "hi".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hi".into(), String::new());
     let tray = |app: &App| {
         let view = app.view();
         view.regions()[1].unwrap().child_nodes().iter().find(|n| n.props().get("role") == Some(&serde_json::json!("omp.tray"))).unwrap().to_json()
@@ -5605,7 +5605,7 @@ fn a_shell_waiting_on_a_ci_run_shows_its_jobs() {
     use crate::runtime::agents::AgentEvent;
     use crate::tui::ci::{Job as CiJob, State};
     let mut app = app();
-    app.entry("semih", None, Kind::Mine, "hi".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hi".into(), String::new());
     let tray = |app: &App| {
         let view = app.view();
         view.regions()[1].unwrap().child_nodes().iter().find(|n| n.props().get("role") == Some(&serde_json::json!("omp.tray"))).unwrap().to_json()
@@ -5644,7 +5644,7 @@ fn the_members_are_tern_tray_over_the_composer() {
     use crate::runtime::agents::AgentEvent;
     let mut app = app();
     // past the welcome, which has no tray
-    app.entry("semih", None, Kind::Mine, "hi".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hi".into(), String::new());
     let tray = |app: &App| {
         let view = app.view();
         let dock = view.regions()[1].unwrap().child_nodes().to_vec();
@@ -6088,7 +6088,7 @@ fn up_and_down_walk_what_the_person_sent() {
 fn pause_holds_what_members_are_sent_until_resume() {
     use crate::runtime::agents::{AgentEvent, Status};
     let mut app = app();
-    app.entry("semih", None, Kind::Mine, "hi".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hi".into(), String::new());
     let paused = |app: &App| {
         let view = app.view();
         let bar = view.regions()[1].unwrap().child_nodes().iter().find(|n| n.kind() == "status").unwrap().to_json();
@@ -6169,7 +6169,7 @@ fn ctrl_r_searches_what_the_person_sent() {
 fn a_new_build_stands_out_in_the_status_bar() {
     let mut app = app();
     // past the welcome, which has no inbox seg
-    app.entry("semih", None, Kind::Mine, "hi".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "hi".into(), String::new());
     app.review.stale = Some("New build: /restart");
     let seg = |app: &App| {
         let view = app.view();
@@ -6236,9 +6236,9 @@ fn a_notice_that_moves_the_work_is_a_card_easy_to_read() {
     let c = card(
         &mut app,
         "review",
-        "@bob approved task 85 by @alice (After a restart every member goes on (semih #700): one holding nothing is woken too): read af3fe4c (it is fine).",
+        "@bob approved task 85 by @alice (After a restart every member goes on (robin #700): one holding nothing is woken too): read af3fe4c (it is fine).",
     );
-    assert_eq!(c["c"][0]["p"]["spans"][0]["t"], "After a restart every member goes on (semih #700): one holding nothing is woken too");
+    assert_eq!(c["c"][0]["p"]["spans"][0]["t"], "After a restart every member goes on (robin #700): one holding nothing is woken too");
     assert_eq!(c["c"][1]["p"]["text"], "read af3fe4c (it is fine).");
     // and a note with them stays whole
     let c = card(
@@ -6358,7 +6358,7 @@ fn the_stream_is_drawn_as_messages_and_tool_cards() {
         "Bash cargo test · 5.1s → exit 101: error[E0425]".into(),
         "{}\n\n── result ──\nExit code 101\nCompiling\nerror[E0425]".into(),
     );
-    app.entry("semih", None, Kind::Mine, "@alice look".into(), String::new());
+    app.entry("robin", None, Kind::Mine, "@alice look".into(), String::new());
     app.input.set("hé".into());
     let view = app.view();
     let [Some(main), Some(dock), _] = view.regions() else { panic!("no main or dock") };
@@ -6375,7 +6375,7 @@ fn the_stream_is_drawn_as_messages_and_tool_cards() {
     assert_eq!((joins.kind(), &joins.props()["key"]), ("tool", &serde_json::json!(0)));
     assert_eq!(joins.props()["title"], "@carol, @dan joined");
     // one that went wrong stays a card, in its color, between steps
-    let n = app.entry("collab", None, Kind::Notice, "@bob sent back task 1 by @carol (Docs: the flow (semih #1)): a finding".into(), String::new());
+    let n = app.entry("collab", None, Kind::Notice, "@bob sent back task 1 by @carol (Docs: the flow (robin #1)): a finding".into(), String::new());
     app.entries[n].topic = "review".into();
     let n = app.entry("collab", None, Kind::Notice, "@dan left".into(), String::new());
     app.entries[n].topic = "leave".into();
@@ -6388,7 +6388,7 @@ fn the_stream_is_drawn_as_messages_and_tool_cards() {
     let p = toast.props();
     assert_eq!(
         (&p["text"], &p["sub"], &p["tone"]),
-        (&serde_json::json!("@bob sent back task 1 by @carol"), &serde_json::json!("Docs: the flow (semih #1)"), &serde_json::json!("error"))
+        (&serde_json::json!("@bob sent back task 1 by @carol"), &serde_json::json!("Docs: the flow (robin #1)"), &serde_json::json!("error"))
     );
     // every message can be copied; the latest reply keeps the button up
     let messages: Vec<&Node<Msg>> = view.regions()[0].unwrap().child_nodes().iter().filter(|n| n.kind() == "message").collect();
@@ -6456,13 +6456,13 @@ fn the_stream_is_drawn_as_messages_and_tool_cards() {
     assert!(list.props()["max"].is_object());
     // the members card says what each holds
     let mut t = String::new();
-    app.hub.add_task("Docs: the merge flow", "semih", None, &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("Docs: the panel", "semih", Some(1), &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("Docs: the poll", "semih", Some(1), &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("Fix the build", "semih", None, &[], i64::MAX, &mut t).unwrap();
-    app.hub.add_task("Docs: the tray", "semih", Some(1), &[], i64::MAX, &mut t).unwrap();
-    app.hub.write(|s| s.drop_task(2, "semih", "not needed", &mut t)).unwrap();
-    app.hub.add_task("Fix the docs", "semih", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Docs: the merge flow", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Docs: the panel", "robin", Some(1), &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Docs: the poll", "robin", Some(1), &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Fix the build", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    app.hub.add_task("Docs: the tray", "robin", Some(1), &[], i64::MAX, &mut t).unwrap();
+    app.hub.write(|s| s.drop_task(2, "robin", "not needed", &mut t)).unwrap();
+    app.hub.add_task("Fix the docs", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.hub.write(|s| s.claim(3, "alice", &mut t)).unwrap();
     // the board as a checklist: a task with parts is a phase, a part
     // that left the board still counts in its ring; newest first

@@ -179,7 +179,7 @@ mod live {
     /// The requests a run with `budget` may send. Err when no run is
     /// approved.
     fn most(budget: usize) -> Result<usize, String> {
-        (budget > 0).then_some(budget).ok_or_else(|| "no live run is approved: ask semih for a count, then set BUDGET".into())
+        (budget > 0).then_some(budget).ok_or_else(|| "no live run is approved: ask the person for a count, then set BUDGET".into())
     }
 
     /// The fields of each model in the models' answer that the record

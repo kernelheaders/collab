@@ -111,7 +111,7 @@ fn attachment_hint_leaves_prose_quotes_and_partial_markers_alone() {
     let specs = specs(&[], true, false);
     let untouched = "Use the words (open it with Read)] without a marker.\n\
                          > [image: /one.png (open it with Read)]\n\
-                         #1 semih [say] > [image: /two.png (open it with Read)]\n\
+                         #1 robin [say] > [image: /two.png (open it with Read)]\n\
                          The marker is `[image: /three.png (open it with Read)]`.\n\
                          [image:  (open it with Read)]\n\
                          [image: /four.png\n(open it with Read)]\n";
@@ -560,7 +560,7 @@ fn a_full_context_is_compacted_before_the_next_request() {
         Some(answer("ok")),
     ]);
     // a decision the user keeps comes back beside the summary
-    store.post(90_001, "semih", "say", "no sed", &store::About::default()).unwrap();
+    store.post(90_001, "robin", "say", "no sed", &store::About::default()).unwrap();
     store.toggle_kept(90_001).unwrap();
     let r = turn(&url, dir.path(), &store, "auto", &AtomicBool::new(false), |_| {});
     assert_eq!(end(&r.events), (false, ""));
@@ -584,7 +584,7 @@ fn a_full_context_is_compacted_before_the_next_request() {
     let after: Vec<&str> = reqs[2]["input"].as_array().unwrap().iter().map(|i| i["type"].as_str().unwrap()).collect();
     assert_eq!(after, ["message", "message", "message"]);
     assert_eq!(reqs[2]["input"][0]["content"][0]["text"], "hi");
-    assert_eq!(reqs[2]["input"][1]["content"][0]["text"], format!("{}#90001 semih [say] no sed\n\n", crate::runtime::server::STANDING));
+    assert_eq!(reqs[2]["input"][1]["content"][0]["text"], format!("{}#90001 robin [say] no sed\n\n", crate::runtime::server::STANDING));
     assert_eq!(reqs[2]["input"][2]["role"], "user");
     assert_eq!(reqs[2]["input"][2]["content"][0]["text"], format!("{SUMMARY}\nthe work so far"));
     assert_eq!(kept(&store), texts(&r.items));
@@ -1107,7 +1107,7 @@ fn a_compaction_keeps_the_latest_user_messages_that_fit() {
         // an earlier summary: the new one holds what it said
         user(&format!("{SUMMARY}\nold")),
         // the kept decisions: the compaction adds them anew
-        user(&format!("{}#1 semih [say] old rule\n", crate::runtime::server::STANDING)),
+        user(&format!("{}#1 robin [say] old rule\n", crate::runtime::server::STANDING)),
         raw(r#"{"type":"message","role":"assistant","content":[]}"#.into()),
         user(&big),
         raw(r#"{"type":"function_call_output","call_id":"c","output":"o"}"#.into()),

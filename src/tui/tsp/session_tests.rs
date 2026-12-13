@@ -97,8 +97,8 @@ fn hidden_tern_session_skips_rendering_and_catches_up_when_shown() {
         id: 1,
         author: "bob".into(),
         kind: "question".into(),
-        body: "@semih which way?".into(),
-        mentions: vec!["semih".into()],
+        body: "@robin which way?".into(),
+        mentions: vec!["robin".into()],
         about: Default::default(),
     });
     let output = run_with_member_event(

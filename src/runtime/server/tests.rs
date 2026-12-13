@@ -1314,11 +1314,11 @@ fn a_done_of_a_task_the_clear_dropped_says_why() {
     let (text, err) = ann.call("task", Some(&task), "c1", &go);
     assert!(!err, "{text}");
     let mut ids = Vec::new();
-    hub.write(|s| s.drop_unfinished("@semih cleared the board with /clear", &mut ids)).unwrap();
+    hub.write(|s| s.drop_unfinished("@robin cleared the board with /clear", &mut ids)).unwrap();
     assert_eq!(ids, [1]);
     let done = RawValue::from_string(r#"{"id":1,"note":"n","no_commit":true}"#.into()).unwrap();
     let (text, _) = ann.call("done", Some(&done), "c2", &go);
-    assert_eq!(text, "task 1 is dropped by @ann: @semih cleared the board with /clear");
+    assert_eq!(text, "task 1 is dropped by @ann: @robin cleared the board with /clear");
 }
 
 #[test]
