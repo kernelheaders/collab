@@ -2071,12 +2071,24 @@ mod check_queue {
             assert!(f.hub.write(|s| s.review(id, true, "approved")).unwrap());
             f.hub.set_done_at(id, &head).unwrap();
         }
-        f.hub.write(|s| s.add_accept(2, "$ touch started; until test -f \"$CARGO_TARGET_DIR/second\"; do sleep 0.02; done")).unwrap();
+        // The fixture can disappear on panic, before the check's own deadline.
+        let gate = |name| {
+            format!(
+                concat!(
+                    r#"echo $$ > "$CARGO_TARGET_DIR/carried-pass-{name}.pid"; touch started; tries=0; "#,
+                    r#"while [ "$tries" -lt 400 ] && [ -d "$CARGO_TARGET_DIR" ] && kill -0 {owner}; do "#,
+                    r#"test ! -f "$CARGO_TARGET_DIR/{name}" || exit 0; tries=$((tries + 1)); sleep 0.02; done; exit 1"#,
+                ),
+                name = name,
+                owner = std::process::id(),
+            )
+        };
+        f.hub.write(|s| s.add_accept(2, &format!("$ {}", gate("second")))).unwrap();
         let carry = |id, cmd| {
             let checks = Checks::Commands { project: cmd, accept: f.hub.write(|s| s.accept(id)).unwrap() };
             run_check(f.hub.clone(), root.clone().into(), f.paths.data.clone().into(), id, head.clone(), checks, "ann".into(), None, true);
         };
-        carry(1, Some("touch started; until test -f \"$CARGO_TARGET_DIR/first\"; do sleep 0.02; done".into()));
+        carry(1, Some(gate("first")));
         f.started(1, &head);
         carry(2, None);
         std::fs::write(target.join("first"), "").unwrap();
@@ -2093,6 +2105,10 @@ mod check_queue {
         let second = f.result();
         assert!(second.body.contains("task 2's check passed") && second.body.contains("merges @ann's branch now"), "{}", second.body);
         assert_eq!(f.hub.ready_at("ann").as_deref(), Some(head.as_str()));
+        for name in ["first", "second"] {
+            let pid = std::fs::read_to_string(target.join(format!("carried-pass-{name}.pid"))).unwrap();
+            wait_until(|| process_gone(pid.trim()));
+        }
     }
 
     #[test]
