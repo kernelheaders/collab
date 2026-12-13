@@ -320,6 +320,8 @@ pub struct Session {
     passed: Statement,
     shot_given: Statement,
     measured: Statement,
+    part_shots: Statement,
+    part_metrics: Statement,
     metric_add: Statement,
     metric_runs: Statement,
     metric_all: Statement,
@@ -633,6 +635,14 @@ impl Session {
             // a done notice names its shot on a line of its own
             shot_given: db.prepare("SELECT id FROM messages WHERE kind = 'done' AND task = $1 AND body LIKE $2 LIMIT 1")?,
             measured: db.prepare("SELECT id FROM metrics WHERE task = $1 AND author = $2 LIMIT 1")?,
+            part_shots: db.prepare(
+                "SELECT DISTINCT t.id FROM tasks t JOIN messages m ON m.task = t.id \
+                 WHERE t.parent = $1 AND t.status = 'done' AND m.kind = 'done' AND m.body LIKE $2 ORDER BY t.id",
+            )?,
+            part_metrics: db.prepare(
+                "SELECT DISTINCT t.id FROM tasks t JOIN metrics m ON m.task = t.id AND m.author = t.owner \
+                 WHERE t.parent = $1 AND t.status = 'done' ORDER BY t.id",
+            )?,
             metric_add: db.prepare("INSERT INTO metrics (task, author, name, value, unit, sha, note) VALUES ($1, $2, $3, $4, $5, $6, $7)")?,
             // a given-back part is collab's bookkeeping, no measurement:
             // neither the first nor the count of a member's own of the name

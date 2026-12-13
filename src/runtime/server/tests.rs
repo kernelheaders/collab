@@ -762,11 +762,7 @@ fn a_done_missing_its_marked_shot_or_metric_goes_back_and_an_unmarked_one_goes_o
         s.claim(2, "ann", &mut String::new()).map(|_| ())
     })
     .unwrap();
-    let why = |id, shot| refusal(&hub, id, "ann", shot, &hub.write(|s| s.accept(id)).unwrap()).unwrap();
-    assert_eq!(
-        why(1, false).unwrap(),
-        "task 1's accept asks for a shot (\"shot: the card in both front ends\"). Call done again with shot, a png in your worktree."
-    );
+    let why = |id, shot| done_evidence(&hub, id, "ann", shot, &hub.write(|s| s.accept(id)).unwrap()).unwrap().err();
     assert_eq!(
         why(1, true).unwrap(),
         "task 1's accept asks for a measurement (\"metric: frame time before and after\"). Record it with metric on task 1, then call done again."
@@ -777,10 +773,110 @@ fn a_done_missing_its_marked_shot_or_metric_goes_back_and_an_unmarked_one_goes_o
     hub.write(|s| s.add_metric(1, "ann", "frame_ms", 1.0, None, None, None).map(|_| ())).unwrap();
     assert_eq!(why(1, true), None);
     // a shot given on an earlier done of the task counts
-    assert!(why(1, false).is_some());
+    assert_eq!(
+        why(1, false).unwrap(),
+        "task 1's accept asks for a shot (\"shot: the card in both front ends\"). Call done again with shot, a png in your worktree."
+    );
     hub.notice_to("done", "@ann finished task 1 at 1a2b3c4 (n)\nshot: /d/shots/task-1-1.png", None, About::of("ann", Some(1), Some("done.check"))).unwrap();
     assert_eq!(why(1, false), None);
     assert_eq!(why(2, false), None);
+}
+
+#[test]
+fn a_done_refusal_lists_both_missing_evidence_types() {
+    let db = Database::open_in_memory().unwrap();
+    store::init_schema(&db).unwrap();
+    let hub = Hub::new(Session::new(db).unwrap()).unwrap();
+    let accept = "shot: before and after\nmetric: frame time";
+    let why = done_evidence(&hub, 1, "ann", false, accept).unwrap().err().unwrap();
+    assert_eq!(
+        why,
+        "task 1's accept asks for a shot (\"shot: before and after\") and a measurement (\"metric: frame time\"). \
+         Record it with metric on task 1, then call done again with shot, a png in your worktree."
+    );
+}
+
+#[test]
+fn a_parent_done_can_use_evidence_from_two_approved_parts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    assert!(git(root, &["init", "-q", "-b", "main"]).is_some());
+    let paths = Paths::new(root.to_owned(), root.join("sock"));
+    paths.make_data().unwrap();
+    let db = Database::open(&paths.dsn).unwrap();
+    store::init_schema(&db).unwrap();
+    let hub = Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
+    let mut carol = Local::join(hub.clone(), &paths, "carol").unwrap();
+    let _fable = Local::join(hub.clone(), &paths, "fable").unwrap();
+    let accept = "shot: before and after\nmetric: frame time";
+    hub.write(|s| {
+        s.add_task(1, "parent", "fable", None, Some(accept))?;
+        assert!(s.claim(1, "carol", &mut String::new())?.is_none());
+        for (id, title, owner) in [(2, "capture", "ann"), (3, "measure", "bob")] {
+            s.add_task(id, title, "fable", Some(1), None)?;
+            assert!(s.claim(id, owner, &mut String::new())?.is_none());
+            assert!(s.done_as(id, owner, None, Some("fable"), true, &mut String::new())?.is_none());
+            assert!(s.review(id, true, "checked")?);
+        }
+        s.add_metric(3, "ann", "frame_ms", 1.0, None, None, None).map(|_| ())
+    })
+    .unwrap();
+    hub.notice_to("done", "@ann finished task 2\nshot: /d/shots/task-2-1.png", None, About::of("ann", Some(2), Some("done.review"))).unwrap();
+    let go = AtomicBool::new(false);
+    let done = RawValue::from_string(r#"{"id":1,"note":"n","no_commit":true}"#.into()).unwrap();
+    let (text, err) = carol.call("done", Some(&done), "missing", &go);
+    assert!(err && text.contains("Record it with metric on task 1") && text.ends_with("\nEvidence: shot from task 2."), "{text}");
+
+    hub.write(|s| s.add_metric(3, "bob", "frame_ms", 1.0, None, None, None)).unwrap();
+    let own = done_evidence(&hub, 1, "carol", true, accept).unwrap().unwrap();
+    let mut sources = String::new();
+    own.write_sources(&mut sources);
+    assert_eq!(sources, "\nEvidence: metric from task 3.");
+
+    let (tx, posts) = mpsc::channel();
+    hub.set_listener(tx);
+    let (text, err) = carol.call("done", Some(&done), "done", &go);
+    assert!(!err, "{text}");
+    let post = posts.try_iter().find(|p| p.kind == "done" && p.about.task == Some(1)).unwrap();
+    assert_eq!(post.about.whom.as_deref(), Some("fable"));
+    assert!(post.body.ends_with("\nEvidence: shot from task 2, metric from task 3."), "{}", post.body);
+    assert!(!paths.data.join("shots").exists());
+}
+
+#[test]
+fn only_approved_direct_parts_supply_evidence() {
+    let db = Database::open_in_memory().unwrap();
+    store::init_schema(&db).unwrap();
+    let hub = Hub::new(Session::new(db).unwrap()).unwrap();
+    hub.write(|s| {
+        s.add_task(1, "parent", "fable", None, None)?;
+        s.add_task(2, "other parent", "fable", None, None)?;
+        for (id, parent) in [(3, 1), (4, 2), (5, 3), (6, 1), (7, 1), (8, 1)] {
+            s.add_task(id, "part", "fable", Some(parent), None)?;
+            assert!(s.claim(id, "ann", &mut String::new())?.is_none());
+            assert!(s.done(id, "ann", None, Some("fable"), &mut String::new())?.is_none());
+            assert!(s.review(id, id != 6 && id != 8, "checked")?);
+            s.add_metric(id, "ann", "frame_ms", 1.0, None, None, None)?;
+        }
+        // Task 3 was approved once but now waits for another review.
+        assert!(s.done(3, "ann", None, Some("fable"), &mut String::new())?.is_none());
+        assert!(s.drop_task(8, "ann", "not needed", &mut String::new())?.is_none());
+        Ok::<_, stoolap::Error>(())
+    })
+    .unwrap();
+    for id in 3..=8 {
+        let body = format!("@ann finished task {id}\nshot: /d/shots/task-{id}-1.png");
+        hub.notice_to("done", &body, None, About::of("ann", Some(id), Some("done.review"))).unwrap();
+    }
+    hub.check_start(7, "check");
+    for shot in [true, false] {
+        assert_eq!(hub.part_evidence(1, shot).unwrap(), None);
+        assert_eq!(hub.part_evidence(2, shot).unwrap(), Some(4));
+    }
+    hub.check_end(7, "check");
+    for shot in [true, false] {
+        assert_eq!(hub.part_evidence(1, shot).unwrap(), Some(7));
+    }
 }
 
 #[test]

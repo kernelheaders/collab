@@ -48,24 +48,56 @@ pub(super) fn task_checks(hub: &Hub, data: &Path, id: i64, project: bool) -> Opt
     }
 }
 
-/// Why `owner`'s done of task `id` goes back before its check and review
-/// spend a round on it, with what to do; None to go on. An accept line
-/// written "shot: …" wants a shot on this done or an earlier one, one
-/// written "metric: …" a metric of `owner`'s on the task. Lines without
-/// either prefix ask for nothing here.
-pub(super) fn refusal(hub: &Hub, id: i64, owner: &str, shot: bool, accept: &str) -> stoolap::Result<Option<String>> {
-    if let Some(l) = accept.lines().find(|l| l.starts_with("shot:"))
-        && !shot
-        && !hub.write(|s| s.shot_given(id))?
-    {
-        return Ok(Some(format!("task {id}'s accept asks for a shot (\"{l}\"). Call done again with shot, a png in your worktree.")));
+#[derive(Default)]
+pub(super) struct Evidence {
+    shot: Option<i64>,
+    metric: Option<i64>,
+}
+
+impl Evidence {
+    pub(super) fn write_sources(&self, out: &mut String) {
+        let _ = match (self.shot, self.metric) {
+            (Some(shot), Some(metric)) => write!(out, "\nEvidence: shot from task {shot}, metric from task {metric}."),
+            (Some(shot), None) => write!(out, "\nEvidence: shot from task {shot}."),
+            (None, Some(metric)) => write!(out, "\nEvidence: metric from task {metric}."),
+            (None, None) => Ok(()),
+        };
     }
-    if let Some(l) = accept.lines().find(|l| l.starts_with("metric:"))
-        && !hub.write(|s| s.measured(id, owner))?
-    {
-        return Ok(Some(format!("task {id}'s accept asks for a measurement (\"{l}\"). Record it with metric on task {id}, then call done again.")));
+}
+
+/// Check all evidence before a copy, check or review. Use an approved part
+/// only for evidence the task does not have itself.
+pub(super) fn done_evidence(hub: &Hub, id: i64, owner: &str, shot: bool, accept: &str) -> stoolap::Result<Result<Evidence, String>> {
+    let mut sources = Evidence::default();
+    let mut missing_shot = accept.lines().find(|l| l.starts_with("shot:"));
+    let mut missing_metric = accept.lines().find(|l| l.starts_with("metric:"));
+    if missing_shot.is_some() {
+        if shot || hub.write(|s| s.shot_given(id))? {
+            missing_shot = None;
+        } else if let Some(part) = hub.part_evidence(id, true)? {
+            sources.shot = Some(part);
+            missing_shot = None;
+        }
     }
-    Ok(None)
+    if missing_metric.is_some() {
+        if hub.write(|s| s.measured(id, owner))? {
+            missing_metric = None;
+        } else if let Some(part) = hub.part_evidence(id, false)? {
+            sources.metric = Some(part);
+            missing_metric = None;
+        }
+    }
+    let mut why = match (missing_shot, missing_metric) {
+        (Some(shot), Some(metric)) => format!(
+            "task {id}'s accept asks for a shot (\"{shot}\") and a measurement (\"{metric}\"). \
+             Record it with metric on task {id}, then call done again with shot, a png in your worktree."
+        ),
+        (Some(l), None) => format!("task {id}'s accept asks for a shot (\"{l}\"). Call done again with shot, a png in your worktree."),
+        (None, Some(l)) => format!("task {id}'s accept asks for a measurement (\"{l}\"). Record it with metric on task {id}, then call done again."),
+        (None, None) => return Ok(Ok(sources)),
+    };
+    sources.write_sources(&mut why);
+    Ok(Err(why))
 }
 
 /// Runs again the checks a restart cut short: a task in review whose done

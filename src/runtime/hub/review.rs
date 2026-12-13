@@ -146,6 +146,12 @@ impl Hub {
         self.lock().checking.iter().any(|c| c.id == id)
     }
 
+    pub(crate) fn part_evidence(&self, parent: i64, shot: bool) -> stoolap::Result<Option<i64>> {
+        let st = self.lock();
+        // A delivery without a reviewer can be done before its check passes.
+        st.session.part_evidence(parent, shot, |id| !st.checking.iter().any(|c| c.id == id))
+    }
+
     /// A running or queued check of the commit cannot be skipped by ready.
     pub(crate) fn checking_commit(&self, commit: &str) -> Option<i64> {
         self.lock().checking.iter().find(|c| c.commit == commit).map(|c| c.id)

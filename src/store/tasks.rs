@@ -94,6 +94,18 @@ impl Session {
         rows.error().map_or(Ok(any), Err)
     }
 
+    /// The first done child with the requested evidence that passes `eligible`.
+    pub fn part_evidence(&self, parent: i64, shot: bool, eligible: impl Fn(i64) -> bool) -> Result<Option<i64>> {
+        let mut rows = if shot { self.part_shots.query((parent, "%\nshot: %"))? } else { self.part_metrics.query((parent,))? };
+        while rows.advance() {
+            let id = int(rows.current_row(), 0);
+            if eligible(id) {
+                return Ok(Some(id));
+            }
+        }
+        rows.error().map_or(Ok(None), Err)
+    }
+
     /// Appends the open and claimed tasks to `out`; returns how many.
     pub fn board(&self, out: &mut String) -> Result<usize> {
         let mut rows = self.board.query(())?;

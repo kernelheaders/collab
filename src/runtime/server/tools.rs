@@ -409,12 +409,15 @@ impl Conn {
                 // what its accept asks for is missing: back before a copy, a
                 // check or a review spends anything on it
                 let accept = if claim { String::new() } else { self.hub.write(|s| s.accept(a.id)).map_err(db)? };
-                if !claim && let Some(why) = refusal(&self.hub, a.id, &self.name, shot.is_some(), &accept).map_err(db)? {
-                    let about = About::of(&self.name, Some(a.id), Some("done.refused"));
-                    self.hub.notice_to("refused", &format!("@{}'s done of task {} was refused: {why}", self.name, a.id), None, about).map_err(db)?;
-                    b.text.push_str(&why);
-                    return Ok(Some(false));
-                }
+                let evidence = match done_evidence(&self.hub, a.id, &self.name, shot.is_some(), &accept).map_err(db)? {
+                    Ok(evidence) => evidence,
+                    Err(why) => {
+                        let about = About::of(&self.name, Some(a.id), Some("done.refused"));
+                        self.hub.notice_to("refused", &format!("@{}'s done of task {} was refused: {why}", self.name, a.id), None, about).map_err(db)?;
+                        b.text.push_str(&why);
+                        return Ok(Some(false));
+                    }
+                };
                 let shot = match shot {
                     Some((s, from)) => {
                         // a copy, as the branch's file may change before the review
@@ -719,6 +722,7 @@ impl Conn {
                             if let Some(to) = &shot {
                                 let _ = write!(b.scratch, "\nshot: {}", to.display());
                             }
+                            evidence.write_sources(&mut b.scratch);
                             let wake = if checked { None } else { reviewer.as_deref() };
                             self.hub.notice_to("done", &b.scratch, wake, about).map_err(db)?;
                         }
