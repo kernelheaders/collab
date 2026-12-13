@@ -1154,9 +1154,9 @@ impl App {
 
     /// The main loops call only after startup or an event batch. Runtime
     /// decides whether this batch made a report due.
-    pub(super) fn prepare_report(&mut self) {
+    pub(super) fn prepare_report(&mut self, notify: bool) {
         let Some(tx) = self.tx.as_ref().filter(|_| self.reports_enabled()) else { return };
-        match self.hub.prepare_report(&self.agents) {
+        match self.hub.prepare_report(&self.agents, notify.then_some(&mut self.finished)) {
             Ok(Some(job)) => {
                 let tx = tx.clone();
                 let root = self.paths.root.clone();

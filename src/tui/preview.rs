@@ -75,6 +75,7 @@ impl App {
             sent: Vec::new(),
             searching: None,
             tx: None,
+            finished: None,
             building: false,
             branches: HashMap::new(),
             head: String::new(),

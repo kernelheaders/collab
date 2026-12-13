@@ -490,7 +490,7 @@ impl App {
         let mut scanned = 0;
         let mut gone = false;
         let mut visible = true;
-        self.prepare_report();
+        self.prepare_report(true);
         while !self.quit {
             let was_signing_in = self.sign_in.is_some();
             self.poll_sign_in();
@@ -499,6 +499,10 @@ impl App {
                 caret = Some(self.editor_focus());
             }
             self.publish();
+            if self.take_finished_status(&mut status) {
+                let _ = s.write_raw(status.as_bytes());
+                reported.clear();
+            }
             self.program_status(&mut status, &mut scratch);
             if status != reported {
                 let _ = s.write_raw(status.as_bytes());
@@ -640,7 +644,7 @@ impl App {
                 self.handle(ev);
             }
             self.restart_if_idle();
-            self.prepare_report();
+            self.prepare_report(true);
             if self.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
                 self.announce_update();
                 self.refresh_git();

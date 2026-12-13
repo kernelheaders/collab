@@ -20,7 +20,8 @@ const LIMIT: i64 = 30;
 const CURSOR: &str = "SELECT through FROM report_state WHERE id = 1";
 const ADVANCE: &str = "INSERT INTO report_state (id, through) VALUES (1, $1) \
     ON CONFLICT (id) DO UPDATE SET through = $1 WHERE report_state.through < $1";
-const TOTALS: &str = "SELECT COUNT(*), COUNT(CASE WHEN status = 'done' THEN 1 END), MAX(report_seq) \
+const TOTALS: &str = "SELECT COUNT(*), COUNT(CASE WHEN status = 'done' THEN 1 END), MAX(report_seq), \
+    COUNT(CASE WHEN status = 'done' AND report_seq > $2 THEN 1 END) \
     FROM tasks WHERE report_seq > $1 AND status IN ('done', 'dropped')";
 const TASKS: &str = "SELECT id, title, COALESCE(owner, author), note, done_at, status, pr \
     FROM tasks WHERE report_seq > $1 AND status IN ('done', 'dropped') ORDER BY status, report_seq DESC, id DESC LIMIT $2";
@@ -44,23 +45,41 @@ pub struct ReportBatch {
     pub more_dropped: i64,
 }
 
+pub(crate) struct ReportReady {
+    pub through: i64,
+    pub finished: i64,
+    pub batch: Option<ReportBatch>,
+}
+
 impl Session {
+    pub(crate) fn last_report_seq(&self) -> Result<i64> {
+        Ok(self.db.query_opt::<i64, _>("SELECT COALESCE(MAX(report_seq), 0) FROM tasks", ())?.unwrap_or(0))
+    }
+
     /// Call under the hub lock that serializes task changes and reporting.
     pub fn report_batch(&self) -> Result<Option<ReportBatch>> {
+        Ok(self.report_ready(true, None)?.and_then(|ready| ready.batch))
+    }
+
+    /// Use the same board and totals query for the report and the notification.
+    pub(crate) fn report_ready(&self, report: bool, notify_after: Option<i64>) -> Result<Option<ReportReady>> {
         if self.db.query_opt::<i64, _>("SELECT id FROM tasks WHERE status IN ('open', 'claimed', 'review') LIMIT 1", ())?.is_some() {
             return Ok(None);
         }
-        let since = self.db.query_opt::<i64, _>(CURSOR, ())?.unwrap_or(0);
-        let (total, done, through) = {
-            let mut rows = self.db.query(TOTALS, (since,))?;
+        let since = if report { self.db.query_opt::<i64, _>(CURSOR, ())?.unwrap_or(0) } else { notify_after.unwrap_or(i64::MAX) };
+        let (total, done, through, finished) = {
+            let mut rows = self.db.query(TOTALS, (since, notify_after.unwrap_or(i64::MAX)))?;
             if !rows.advance() {
                 return rows.error().map_or(Ok(None), Err);
             }
             let r = rows.current_row();
-            (int(r, 0), int(r, 1), int(r, 2))
+            (int(r, 0), int(r, 1), int(r, 2), int(r, 3))
         };
-        if done == 0 {
+        if total == 0 {
             return Ok(None);
+        }
+        if !report || done == 0 {
+            return Ok(Some(ReportReady { through, finished, batch: None }));
         }
         let mut batch = ReportBatch { through, tasks: Vec::new(), more_done: done, more_dropped: total - done };
         let mut rows = self.db.query(TASKS, (since, LIMIT))?;
@@ -82,7 +101,7 @@ impl Session {
                 pr: r.get(6).and_then(Value::as_int64),
             });
         }
-        rows.error().map_or(Ok(Some(batch)), Err)
+        rows.error().map_or(Ok(Some(ReportReady { through, finished, batch: Some(batch) })), Err)
     }
 
     /// The advisor's report turn finished normally without a group post.

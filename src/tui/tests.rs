@@ -4501,14 +4501,20 @@ fn both_screens_deliver_one_report_through_the_member_turn() {
             assert!(s.done(1, "alice", None, None, &mut title).unwrap().is_none());
         });
 
-        app.prepare_report();
+        app.prepare_report(tern);
+        let mut finished = String::new();
+        assert_eq!(app.take_finished_status(&mut finished), tern);
+        if tern {
+            assert_eq!(finished, "\x1b]7501;state=done:app=collab:msg=QWxsIHdvcmsgZmluaXNoZWQgwrcgMSB0YXNr\x1b\\");
+        }
         let wake = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(&wake, Ev::Report(w) if w.text.contains("A finished task")));
         app.handle(wake);
         assert_eq!(*turns.lock().unwrap(), [None]);
         assert!(app.agents[0].status == Status::Working);
         app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never }));
-        app.prepare_report();
+        app.prepare_report(tern);
+        assert!(!app.take_finished_status(&mut finished));
         assert!(app.hub.read(|s| s.report_batch().unwrap().is_none()));
         assert_eq!(*turns.lock().unwrap(), [None]);
     }
@@ -4534,7 +4540,7 @@ fn a_report_plan_limit_holds_user_wakes_until_manual_retry() {
         });
     };
     finish_task(1);
-    app.prepare_report();
+    app.prepare_report(false);
     app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     app.tell(0, 0, "A queued user wake".into());
     let error = "HTTP 429: the ChatGPT plan's usage is used up (subscription_sharing_usage_limit_exceeded)";
@@ -4547,7 +4553,7 @@ fn a_report_plan_limit_holds_user_wakes_until_manual_retry() {
     finish_task(2);
     hub.report_changed();
     app.handle(Ev::Retry("alice".into(), 1));
-    assert!(hub.prepare_report(&app.agents).unwrap().is_none());
+    assert!(hub.prepare_report(&app.agents, None).unwrap().is_none());
     assert_eq!(turns.lock().unwrap().len(), 1);
     assert_eq!(app.agents[0].queue.len(), 1);
 
@@ -4558,11 +4564,11 @@ fn a_report_plan_limit_holds_user_wakes_until_manual_retry() {
     assert!(app.agents[0].queue.is_empty());
     let end = || Ev::Agent(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
     app.handle(end());
-    app.prepare_report();
+    app.prepare_report(false);
     app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     assert_eq!(turns.lock().unwrap().len(), 3);
     app.handle(end());
-    app.prepare_report();
+    app.prepare_report(false);
     assert!(hub.read(|s| s.report_batch().unwrap().is_none()));
     assert_eq!(turns.lock().unwrap().len(), 3);
 }

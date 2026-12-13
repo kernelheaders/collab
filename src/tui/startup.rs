@@ -445,12 +445,18 @@ impl App {
         // in tern, what collab waits on shows in its tab, inbox and Agents widget
         let tern = std::env::var_os("TERM_PROGRAM").is_some_and(|t| t == "tern");
         let (mut reported, mut status, mut scratch) = (String::new(), String::new(), StatusMsg::default());
-        self.prepare_report();
+        self.prepare_report(tern);
         while !self.quit {
             self.poll_sign_in();
             self.tick_api_waits();
             self.publish();
             if tern {
+                if self.take_finished_status(&mut status) {
+                    let mut out = io::stdout();
+                    let _ = out.write_all(status.as_bytes());
+                    let _ = out.flush();
+                    reported.clear();
+                }
                 self.program_status(&mut status, &mut scratch);
                 if status != reported {
                     let mut out = io::stdout();
@@ -511,12 +517,23 @@ impl App {
                 }
             }
             self.restart_if_idle();
-            self.prepare_report();
+            self.prepare_report(tern);
         }
         if tern {
             let _ = io::stdout().write_all(b"\x1b]7501;state=idle:app=collab\x1b\\");
         }
         Ok(())
+    }
+
+    /// The terminal draws the success banner from a root OSC 7501 done record.
+    pub(super) fn take_finished_status(&mut self, out: &mut String) -> bool {
+        let Some(count) = self.finished.take() else { return false };
+        let noun = if count == 1 { "task" } else { "tasks" };
+        out.clear();
+        out.push_str("\x1b]7501;state=done:app=collab:msg=");
+        base64(format!("All work finished · {count} {noun}"), out);
+        out.push_str("\x1b\\");
+        true
     }
 
     /// Writes the OSC 7501 program status report to `out`: blocked on a

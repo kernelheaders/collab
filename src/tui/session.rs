@@ -132,6 +132,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         sent: Vec::new(),
         searching: None,
         tx: Some(tx.clone()),
+        finished: None,
         building: false,
         branches: HashMap::new(),
         head: String::new(),

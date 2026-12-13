@@ -638,6 +638,8 @@ struct App {
     searching: Option<String>,
     /// Where /restart's build reports back; none in tests.
     tx: Option<Sender<Ev>>,
+    /// New tasks finished since the last native completion notification.
+    finished: Option<i64>,
     /// /restart's build is running.
     building: bool,
     /// Each member's branch against the main checkout's: commits ahead,

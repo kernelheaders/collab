@@ -259,6 +259,7 @@ impl Hub {
         let (msg, task, poll) = session.last_ids()?;
         let (mut approved, mut done_at) = (Vec::new(), Vec::new());
         session.commits(&mut approved, &mut done_at)?;
+        let report = report::Reports::new(session.last_report_seq()?);
         Ok(Hub {
             api_spend: Default::default(),
             openai_selection: Default::default(),
@@ -286,7 +287,7 @@ impl Hub {
                 unread: Vec::new(),
                 paused: false,
                 restarting: false,
-                report: report::Reports::default(),
+                report,
                 measured: None,
             }),
             wake: Condvar::new(),
