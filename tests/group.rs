@@ -2893,6 +2893,37 @@ fn a_member_leaving_during_shutdown_does_not_close_a_poll() {
     db.close().unwrap();
 }
 
+/// The say a process collab started sends, as a member's shell would, to
+/// the socket in COLLAB_TEST_SAY; its answer on stdout. Without it, nothing.
+#[test]
+fn say_from_a_child() {
+    let Some(sock) = std::env::var_os("COLLAB_TEST_SAY") else { return };
+    let mut s = ipc::connect(Path::new(&sock)).unwrap();
+    s.write_all(b"collab-cli semih say 2\nhi").unwrap();
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut s, &mut out).unwrap();
+    print!("ANSWER {out}");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_process_collab_started_cannot_say_as_the_person() {
+    let g = group();
+    g.hub.set_person("semih");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["say_from_a_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env("COLLAB_TEST_SAY", &g.paths.sock)
+        .env_remove("COLLAB_MEMBER")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&child.stdout);
+    assert!(out.contains("ANSWER error: a member cannot say as the person: use the post tool"), "{out}");
+    // the person's own say, from a process collab did not start
+    assert_eq!(shim::ask(&g.paths, "semih", "say", "", "hi").unwrap(), "#1");
+    let said = shim::ask(&g.paths, "semih", "read", "", "").unwrap();
+    assert_eq!(said, "#1 semih [say] hi\n", "the member's say was not posted");
+}
+
 #[test]
 fn the_person_works_with_the_group_from_the_shell() {
     let g = group();
@@ -3106,6 +3137,17 @@ impl Drop for Served {
             let _ = c.wait();
         }
     }
+}
+
+#[test]
+fn the_person_says_to_collab_serve_from_a_shell_it_did_not_start() {
+    let s = Served::new();
+    let mut sock = ipc::connect(&s.sock).unwrap();
+    ipc::read_timeout(&sock, Some(Duration::from_secs(5))).unwrap();
+    sock.write_all(b"collab-cli semih say 2\nhi").unwrap();
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut sock, &mut out).unwrap();
+    assert_eq!(out, "#1");
 }
 
 #[test]

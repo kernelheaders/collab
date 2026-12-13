@@ -607,7 +607,9 @@ fn the_hook_refuses_as_claude_code_reads_it_and_else_says_nothing() {
     let out: serde_json::Value = serde_json::from_str(&hook(dir.path(), None, &event).unwrap()).unwrap();
     assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().starts_with("collab's rule: Never publish"));
-    assert_eq!(hook(dir.path(), None, "not json"), None);
+    // an event it cannot read: refused, as collab cannot say what it does
+    let out: serde_json::Value = serde_json::from_str(&hook(dir.path(), None, "not json").unwrap()).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
     // the group's own rule names Edit or Write: an OpenAI member reads its
     // apply_patch, a Claude Code member as written
     std::fs::write(dir.path().join(FILE), "Bash | sed -i | Change files with your Edit or Write tool, not sed.").unwrap();

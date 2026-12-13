@@ -690,6 +690,12 @@ fn cli(hub: &Hub, db: Database, root: &Path, cmd: &str, mut reader: BufReader<St
     let person = hub.person().unwrap_or_else(|| name.to_owned());
     let mut out = String::new();
     let mut body = String::new();
+    // a say speaks as the person: one from a process collab started is a
+    // member's, which posts with its own tool. Where the kernel does not
+    // name the process, the client's own check stays the only one
+    if cmd == "say" && ipc::peer_pid(&stream).is_some_and(crate::platform::proc::is_own_descendant) {
+        return stream.write_all(b"error: a member cannot say as the person: use the post tool");
+    }
     if cmd == "say" && hub::valid_name(&person) {
         // Read outside admission. An incomplete body must not hold the DB open.
         match arg.parse::<u64>() {

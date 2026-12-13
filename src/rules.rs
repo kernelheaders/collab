@@ -1522,8 +1522,9 @@ pub(crate) const RULE_ASK: &str = "collab asks the person: ";
 /// The hook: Claude Code's PreToolUse event in, a refusal out when a rule
 /// is broken, a file of collab's is edited by member `name`, or `name`
 /// makes the call it loops on once more; nothing (the
-/// call goes on) otherwise, also when the rules or the event cannot be
-/// read: a rule never stops the work by failing. A Move Lines call that
+/// call goes on) otherwise, also when the rules cannot be read: a rule
+/// never stops the work by failing. An event it cannot read is refused
+/// (`unread`): collab cannot say what the call does. A Move Lines call that
 /// passes is asked of collab, which answers it as the member's mode says
 /// and keeps the answer for that one call (`move_lines::grant`); with no
 /// answer kept, the server refuses the call. So is a call of a person's
@@ -1532,8 +1533,11 @@ pub(crate) const RULE_ASK: &str = "collab asks the person: ";
 /// person's is asked of the person in a main turn out of plan mode, and
 /// refused as before in a subagent or in plan mode.
 pub fn hook(data: &Path, name: Option<&str>, event: &str) -> Option<String> {
-    let e: serde_json::Value = serde_json::from_str(event).ok()?;
-    let tool = e["tool_name"].as_str()?;
+    let e: serde_json::Value = match serde_json::from_str(event) {
+        Ok(e) => e,
+        Err(why) => return Some(unread(&format!("the event is not JSON: {why}"))),
+    };
+    let Some(tool) = e["tool_name"].as_str() else { return Some(unread("the event has no tool_name")) };
     let cwd = Path::new(e["cwd"].as_str().unwrap_or(""));
     let moving = tool == "mcp__collab__move_lines";
     let forwarded = crate::runtime::forward::is_forwarded(tool);
@@ -1552,14 +1556,23 @@ pub fn hook(data: &Path, name: Option<&str>, event: &str) -> Option<String> {
         None if forwarded => ("ask", format!("{MCP_ASK}{mode}")),
         None => return None,
     };
-    Some(
-        serde_json::json!({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": decision,
-            "permissionDecisionReason": reason,
-        }})
-        .to_string(),
-    )
+    Some(decided(decision, &reason))
+}
+
+/// The hook's refusal of a call it could not read, `why` in collab's log
+/// for the person: the member is told to tell them.
+pub fn unread(why: &str) -> String {
+    crate::log!("collab hook: a tool call was refused: {why}");
+    decided("deny", "collab's rule: collab could not read this tool call. Tell the person.")
+}
+
+fn decided(decision: &str, reason: &str) -> String {
+    serde_json::json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }})
+    .to_string()
 }
 
 /// Why member `name`'s call of `original_tool` with `input` in `cwd` is

@@ -444,10 +444,21 @@ fn doctor(dir: &str) -> std::io::Result<()> {
 /// directory `data`, the event on stdin, a refusal on stdout; `name` is the
 /// member's, whose worktree is its own to edit.
 fn hook(data: &str, name: Option<&str>) -> std::io::Result<()> {
+    // a refusal's reason goes to collab's log, not to the member's stderr
+    let _ = collab::platform::log::to_file(&Path::new(data).join("collab.log"));
     let mut event = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut event)?;
-    if let Some(out) = collab::rules::hook(Path::new(data), name, &event) {
-        println!("{out}");
+    // no failure lets the call go on: a hook that cannot answer refuses it
+    let out = match std::io::Read::read_to_string(&mut std::io::stdin(), &mut event) {
+        Err(e) => Some(collab::rules::unread(&format!("stdin: {e}"))),
+        Ok(_) => {
+            std::panic::catch_unwind(|| collab::rules::hook(Path::new(data), name, &event)).unwrap_or_else(|_| Some(collab::rules::unread("the hook panicked")))
+        }
+    };
+    if let Some(out) = out {
+        // stdout gone: exit 2, which Claude Code takes as a refusal
+        if std::io::Write::write_all(&mut std::io::stdout(), format!("{out}\n").as_bytes()).is_err() {
+            std::process::exit(2);
+        }
     }
     Ok(())
 }

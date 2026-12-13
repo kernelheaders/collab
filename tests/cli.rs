@@ -224,6 +224,26 @@ fn mcp_credentials_are_not_read_through_member_tools() {
 }
 
 #[test]
+fn the_hook_refuses_a_tool_call_it_cannot_read_and_logs_why() {
+    use serde_json::Value;
+    use std::{io::Write, process::Stdio};
+
+    let data = tempfile::tempdir().unwrap();
+    for (event, why) in [("not json", "the event is not JSON"), (r#"{"tool_input":{}}"#, "the event has no tool_name")] {
+        let mut child =
+            Command::new(env!("CARGO_BIN_EXE_collab")).arg("hook").arg(data.path()).arg("bob").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "deny", "{event}");
+        assert_eq!(said["hookSpecificOutput"]["permissionDecisionReason"], "collab's rule: collab could not read this tool call. Tell the person.");
+        let log = std::fs::read_to_string(data.path().join("collab.log")).unwrap();
+        assert!(log.lines().last().unwrap().starts_with(&format!("collab hook: a tool call was refused: {why}")), "{log}");
+    }
+}
+
+#[test]
 fn retention_apply_refuses_a_pipe_before_opening_the_database() {
     let home = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();

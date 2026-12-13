@@ -67,6 +67,34 @@ pub fn clone(s: &Stream) -> io::Result<Stream> {
     s.try_clone()
 }
 
+/// The process at the other end of `s`, as the kernel says it: None where
+/// collab cannot ask (Windows, other Unix) or the ask fails.
+pub fn peer_pid(s: &Stream) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: cred and len are writable and len is cred's size.
+        let ok = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) } == 0;
+        (ok && cred.pid > 0).then_some(cred.pid as u32)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let mut pid: libc::pid_t = 0;
+        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY: pid and len are writable and len is pid's size.
+        let ok = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) } == 0;
+        (ok && pid > 0).then_some(pid as u32)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = s;
+        None
+    }
+}
+
 /// How long a read on `s` waits; None, for ever. A named pipe has no
 /// timeout: on Windows a read waits for ever.
 pub fn read_timeout(s: &Stream, t: Option<std::time::Duration>) -> io::Result<()> {

@@ -96,6 +96,18 @@ pub(crate) fn exit_without_waiting() -> ! {
     std::process::exit(0);
 }
 
+/// Whether collab started `pid`, or a process it started did: a member, its
+/// shell or a check. False where collab cannot list its processes.
+pub fn is_own_descendant(pid: u32) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return exit_descendants().contains(&(pid as i32));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Hold a Windows job for the UI's lifetime. Windows puts new children in
 /// this job at creation, before a worker can put one in a command-specific job.
 #[cfg(windows)]
