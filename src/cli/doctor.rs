@@ -133,15 +133,18 @@ fn mcp_checks(dir: Result<&Path, &io::Error>, stop: &AtomicBool, limit: Duration
     names
         .iter()
         .flat_map(|name| {
-            let status = match mcp_config::read(dir, name) {
-                Err(_) => "cannot read settings",
-                Ok(None) => "removed",
+            let (status, approvals) = match mcp_config::read(dir, name) {
+                Err(_) => ("cannot read settings", Vec::new()),
+                Ok(None) => ("removed", Vec::new()),
                 Ok(Some(server)) => match mcp_server::check(dir, name, &server, stop, limit) {
                     Ok((status, tools)) => return checked(name, status, &tools),
-                    Err(status) => status,
+                    Err(failed) => failed,
                 },
             };
-            vec![line(Mark::Warn, format!("MCP {name}: {status}"), "")]
+            std::iter::once(status)
+                .chain(approvals.iter().map(String::as_str))
+                .map(|said| line(Mark::Warn, format!("MCP {name}: {said}"), ""))
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -563,6 +566,41 @@ mod tests {
         assert!(seen[..3].iter().all(|request| request.header("Authorization").is_none()));
         assert!(seen[3..].iter().all(|request| request.header("Authorization") == Some(auth.as_str())));
         assert_eq!(redirected_requests.lock().unwrap().len(), 1);
+    }
+
+    /// A tool whose definition the server changed loses its Always Allow
+    /// approval, and doctor names it; a tool the server offers as approved
+    /// keeps its approval.
+    #[test]
+    fn doctor_removes_the_always_allow_approval_of_a_changed_tool() {
+        use crate::mcp::fake::{echo, recorded, serve};
+        use crate::mcp_tools::{COLLAB, full_name, pin};
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        let (address, _) = serve(recorded("call_json"));
+        let mut old = echo();
+        old.description.push_str(" (old)");
+        let gone = crate::mcp::Tool { name: "gone".into(), description: "Gone.".into(), input_schema: serde_json::json!({"type": "object"}) };
+        mcp_config::save(&dir, "changed", &address, None, std::slice::from_ref(&old)).unwrap();
+        mcp_config::save(&dir, "kept", &address, None, &[echo(), gone]).unwrap();
+        for (server, tool) in [("changed", &old), ("kept", &echo())] {
+            let full = full_name(COLLAB, server, &tool.name);
+            pin(&dir, "ann", COLLAB, &full, &tool.description, &tool.input_schema, &serde_json::json!({})).unwrap().save_approval(&dir).unwrap();
+        }
+
+        let lines = mcp_checks(Ok(&dir), &AtomicBool::new(false), Duration::from_secs(5));
+        assert_eq!(
+            lines.iter().map(shown).collect::<Vec<_>>(),
+            [
+                "! MCP changed: tools changed; reapproval required",
+                "! MCP changed: removed the Always Allow approval for tool fixture_echo",
+                "! MCP kept: tools changed; reapproval required",
+            ]
+        );
+        let read = |server| mcp_config::read(&dir, server).unwrap().unwrap();
+        assert!(read("changed").always_allowed_fingerprint(&old.name).is_none());
+        assert!(read("kept").always_allows(&echo().name, &mcp_config::fingerprint(&echo())));
     }
 
     /// A local server's saved program is looked at, not started, and not

@@ -232,6 +232,16 @@ pub(crate) fn whole(path: &Path, text: &str) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Makes the names in `dir` durable: a rename into it survives a power
+/// loss once this returns. Windows has no such call for a directory.
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
 /// The file in a project's data that holds a rename under way: "old new".
 const RENAME: &str = "rename";
 

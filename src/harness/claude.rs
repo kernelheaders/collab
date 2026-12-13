@@ -764,6 +764,8 @@ impl Harness for Claude {
             (Some(_), Answer::Allow { input, .. }) => answer(request_id, &Answer::Allow { input, suggestions: &Value::Null, always: false }),
             _ => answer(request_id, &a),
         };
+        // an Always is kept before the allow goes, as Claude Code calls at once
+        let note = forwarded.as_ref().zip(self.mcp.as_ref()).and_then(|((_, pin), mcp)| pin.answer_notice(&mcp.dir, always));
         let wrote = self.write(&wire);
         if wrote.is_err() {
             if let Some(call) = moved {
@@ -772,9 +774,7 @@ impl Harness for Claude {
             if let Some((call, _)) = forwarded {
                 crate::runtime::forward::withdraw(&self.name, &call);
             }
-        } else if let (Some((_, pin)), Some(mcp)) = (forwarded, &self.mcp)
-            && let Some(note) = pin.answer_notice(&mcp.dir, always)
-        {
+        } else if let (Some(note), Some(mcp)) = (note, &self.mcp) {
             let _ = mcp.tx.send((mcp.ix, AgentEvent::McpNotice(note)));
         }
         wrote
@@ -939,6 +939,34 @@ mod tests {
             line(answer("r1", &Answer::Deny("The user denied this in collab."))),
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"r1","response":{"behavior":"deny","message":"The user denied this in collab."}}}"#
         );
+    }
+
+    /// The person's Always is kept before the allow goes to Claude Code,
+    /// which calls as soon as it reads it: an allow that cannot be written
+    /// still leaves the approval saved. A process that ended takes no line.
+    #[cfg(unix)]
+    #[test]
+    fn an_always_allow_is_saved_before_the_answer_goes() {
+        use crate::mcp::fake::{echo, recorded, serve};
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        let (url, _log) = serve(recorded("call_json"));
+        crate::mcp_config::save(&dir, "fixture", &url, None, &[echo()]).unwrap();
+        let (member, full, args) = ("claude-always-order", "mcp__collab__fixture__fixture_echo", json!({"text": "hi"}));
+        let db = stoolap::Database::open("memory://").unwrap();
+        crate::store::init_schema(&db).unwrap();
+        let s = crate::store::Session::new(db).unwrap();
+        crate::runtime::forward::list(&s, Some(&dir), member, &AtomicBool::new(false), drop);
+        crate::runtime::forward::asked(member, Some(&dir), "r1", "c1", full, &args).unwrap();
+        let mut child = Command::new("true").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        child.wait().unwrap();
+        let mut claude = Claude::new(child, stdin, member);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        claude.mcp = Some(McpNotice { dir: dir.clone(), ix: 0, tx });
+        assert!(claude.answer("r1", Answer::Allow { input: &args, suggestions: &Value::Null, always: true }).is_err());
+        let server = crate::mcp_config::read(&dir, "fixture").unwrap().unwrap();
+        assert!(server.always_allows(&echo().name, &crate::mcp_config::fingerprint(&echo())));
     }
 
     /// A fake `claude`: `auth status` answers `json` after `wait` seconds.

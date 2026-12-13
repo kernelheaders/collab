@@ -18,11 +18,11 @@ use std::path::{Path, PathBuf};
 
 use stoolap::Database;
 
-use crate::platform::paths::{OLD_PICKS, OPENAI_FIT, PICKS, whole};
+use crate::platform::paths::{OLD_PICKS, OPENAI_FIT, PICKS, sync_dir, whole};
 
 pub(super) mod backup;
 
-use backup::{BackupRecord, backup_openai_rename, sync_dir};
+use backup::{BackupRecord, backup_openai_rename};
 
 pub(crate) const OLD_MODEL: &str = "native/";
 const OLD_SESSION: &str = "native-";
@@ -203,7 +203,7 @@ impl Settings {
             // A restart can see both files after the whole-file write.
             // Make the replacement durable before removing the old one.
             sync_file(&data.join(PICKS))?;
-            backup::sync_dir(data)?;
+            sync_dir(data)?;
             fs::remove_file(data.join(OLD_PICKS))?;
         }
         if self.move_fit {

@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use stoolap::Database;
 
+use crate::platform::paths::sync_dir;
+
 pub(crate) const BACKUP: &str = "openai-rename-backup-";
 
 /// Save one complete Stoolap backup away from the engine's snapshot retention.
@@ -212,14 +214,6 @@ fn copy(src: &Path, dst: &Path) -> io::Result<()> {
     let mut dst = fs::File::create_new(dst)?;
     io::copy(&mut fs::File::open(src)?, &mut dst)?;
     dst.sync_all()
-}
-
-pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
 }
 
 #[cfg(test)]

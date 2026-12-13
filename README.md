@@ -395,8 +395,9 @@ the old conversation without them. Removing a server or losing approval
 for a tool blocks later calls from existing conversations too.
 `collab doctor` connects to remote servers to check tool definitions
 without calling tools. It names each server and reports changed
-definitions. To review and approve them again, remove the server and
-add it back. For a local server, `collab doctor` checks the saved
+definitions. If a changed tool had an Always Allow approval, doctor
+removes that approval and names the tool. To review and approve them
+again, remove the server and add it back. For a local server, `collab doctor` checks the saved
 program without starting it.
 
 An OpenAI member calls a tool as `mcp__<server>__<tool>`. Claude Code and

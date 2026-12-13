@@ -115,27 +115,51 @@ pub fn configure(args: &[String], usage: impl FnOnce() -> io::Error, hidden_inpu
     }
 }
 
-/// Checks a saved server for doctor without calling a tool or starting a local process.
+/// Why a check failed, and what became of each Always Allow approval
+/// whose tool the server changed.
+pub(super) type Failed = (&'static str, Vec<String>);
+
+/// Checks a saved server for doctor without calling a tool or starting a
+/// local process.
 pub(super) fn check<'a>(
     dir: &Path,
     name: &str,
     server: &'a mcp_config::Server,
     stop: &AtomicBool,
     limit: Duration,
-) -> Result<(&'static str, Cow<'a, [Tool]>), &'static str> {
+) -> Result<(&'static str, Cow<'a, [Tool]>), Failed> {
     if let Some((program, _)) = server.command() {
         return if stdio::runnable(Path::new(program)) {
             Ok(("program present", Cow::Borrowed(server.definitions())))
         } else {
-            Err("program gone or cannot run; remove the server and add it again")
+            Err(("program gone or cannot run; remove the server and add it again", Vec::new()))
         };
     }
-    let token = mcp_config::token(dir, name, server).map_err(|_| "cannot read credential")?;
+    let token = mcp_config::token(dir, name, server).map_err(|_| ("cannot read credential", Vec::new()))?;
     match mcp::discover_within(name, &server.address, token.as_deref(), stop, limit) {
         Ok(list) if server.same_tools(&list.tools) => Ok(("tools unchanged", Cow::Owned(list.tools))),
-        Ok(_) => Err("tools changed; reapproval required"),
-        Err(_) => Err("could not check tools"),
+        Ok(list) => Err(("tools changed; reapproval required", withdraw_changed(dir, name, server, &list.tools))),
+        Err(_) => Err(("could not check tools", Vec::new())),
     }
+}
+
+/// Removes the Always Allow approval of each tool of server `name` that
+/// `offered` does not have as approved, as a call would on the change:
+/// what became of each.
+fn withdraw_changed(dir: &Path, name: &str, server: &mcp_config::Server, offered: &[Tool]) -> Vec<String> {
+    let offered: Vec<String> = offered.iter().map(mcp_config::fingerprint).collect();
+    server
+        .always_allowed_tools()
+        .filter_map(|tool| {
+            let hash = server.always_allowed_fingerprint(tool).filter(|hash| !offered.iter().any(|o| o == hash))?;
+            let shown = tool.escape_debug();
+            match mcp_config::revoke_matching(dir, name, tool, Some((server.registration(), hash))) {
+                Ok(false) => None,
+                Ok(true) => Some(format!("removed the Always Allow approval for tool {shown}")),
+                Err(_) => Some(format!("could not remove the Always Allow approval for tool {shown}; run: collab mcp-server revoke {name} {shown}")),
+            }
+        })
+        .collect()
 }
 
 pub fn require_person(interactive: bool, member: bool) -> io::Result<()> {
