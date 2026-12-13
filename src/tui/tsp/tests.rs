@@ -3642,6 +3642,30 @@ fn tray_cards(app: &App) -> Vec<serde_json::Value> {
     app.tray("").to_json()["c"].as_array().unwrap().iter().filter(|node| node["p"]["item"] == "agent").cloned().collect()
 }
 
+fn queued_tray() -> App {
+    let mut app = App::offline(&["idle", "queued-a", "working", "queued-b"]);
+    app.tern = true;
+    for (a, status) in app.agents.iter_mut().zip([Status::Idle, Status::NotStarted, Status::Working, Status::NotStarted]) {
+        a.status = status;
+    }
+    app
+}
+
+#[test]
+fn tern_queued_members_keep_group_order_behind_working_members() {
+    let app = queued_tray();
+    let cards = tray_cards(&app);
+    let expected = ["working", "idle", "queued-a", "queued-b"];
+    assert_eq!(cards.iter().map(|card| card["p"]["ref"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+    assert_eq!(app.tape_lanes().2.iter().filter(|lane| lane.member).map(|lane| lane.key.as_str()).collect::<Vec<_>>(), expected);
+    let picker = app.members_picker().to_json();
+    assert_eq!(picker["p"]["scopes"].as_array().unwrap().iter().map(|scope| scope["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+    for card in &cards[2..] {
+        assert_eq!(card["p"]["status"], "queued");
+        assert_eq!(card["p"]["tone"], "muted");
+    }
+}
+
 #[test]
 fn tern_member_priority_is_stable_in_all_three_views() {
     let mut app = mixed_tray();
@@ -3755,7 +3779,13 @@ fn tern_member_event_cost() {
 #[test]
 #[ignore = "capture in a Tern pane"]
 fn tern_member_priority_fixture() {
-    let app = mixed_tray();
+    let app = if std::env::var_os("TRAY_QUEUED_FIXTURE").is_some() {
+        let mut app = queued_tray();
+        app.entry("semih", None, Kind::Mine, "@working Check the tray order.".into(), String::new());
+        app
+    } else {
+        mixed_tray()
+    };
     if std::env::var_os("TRAY_TERMINAL_FIXTURE").is_some() {
         crossterm::terminal::enable_raw_mode().unwrap();
         let mut terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout())).unwrap();

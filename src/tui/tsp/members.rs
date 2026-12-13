@@ -39,8 +39,8 @@ impl App {
         members.sort_by_key(|(_, a, failure)| match a.status {
             Status::Asking => 0,
             _ if failure.is_some() => 1,
-            Status::Working | Status::NotStarted => 2,
-            Status::Idle | Status::Exited => 3,
+            Status::Working => 2,
+            Status::Idle | Status::NotStarted | Status::Exited => 3,
         });
         members
     }
