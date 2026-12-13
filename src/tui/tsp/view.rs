@@ -193,6 +193,8 @@ impl App {
                     .on_action("always", Msg::Answer(i, true, true))
                     .on_action("deny", Msg::Answer(i, false, false)),
             );
+        } else if let Some(card) = self.question_card() {
+            dock.push(card);
         }
         // a poll the person has not voted on is over the composer, as
         // omp's ask, so the stream does not lose it; one at
@@ -645,6 +647,9 @@ impl App {
             .on_send(|t| Msg::Send(t.to_owned()))
             .on_edit(|e| Msg::Edit(e.from, e.to, e.text.clone(), e.cursor, e.len))
             .on_focus(Msg::Focus);
+        if self.tern_question_editing() {
+            ed = ed.readonly(true);
+        }
         if self.input.all() && !text.is_empty() {
             ed = ed.anchor(0usize);
         }

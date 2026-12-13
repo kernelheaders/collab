@@ -9,6 +9,88 @@ fn tray_card(a: &Agent, role: Option<crate::runtime::hub::Role>, board: &str) ->
     super::cards::tray_card(a, role, board, None)
 }
 
+#[test]
+fn a_tern_question_shares_answers_across_pages_and_sends_once() {
+    use super::super::question::{Action, OTHER};
+
+    let mut app = super::super::preview::staged("question").unwrap();
+    app.tern = true;
+    app.surface.cols = 36;
+    let (tx, rx) = mpsc::channel();
+    app.hub.set_listener(tx);
+    let id = app.questions[0].id;
+    let dock = |app: &App| {
+        let view = app.view();
+        let dock = view.regions()[1].unwrap().to_json().to_string();
+        tern_sdk::reconcile::Doc::from_view(view).unwrap();
+        dock
+    };
+    let mut view = dock(&app);
+    for text in ["@alice asks · 1 / 2", "Where should the build write its results?", "Easy to inspect and compare.", "Next", "Dismiss"] {
+        assert!(view.contains(text), "{text} missing: {view}");
+    }
+    assert!(!view.contains("Allow once"));
+    app.on_msg(Msg::Question(id, 0, Action::Toggle(0)));
+    app.on_msg(Msg::Question(id, 0, Action::Go(1)));
+    view = dock(&app);
+    assert!(view.contains("@alice asks · 2 / 2") && view.contains("Checks") && view.contains("Which checks should run before publishing?"));
+    assert!(view.contains("Run all three providers with fakes.") && view.contains("Back") && view.contains("Send answers"));
+    app.on_msg(Msg::Question(id, 1, Action::Send));
+    assert!(dock(&app).contains("collab.question.error"));
+    assert!(rx.try_recv().is_err());
+    app.on_msg(Msg::Question(id, 1, Action::Toggle(0)));
+    app.on_msg(Msg::Question(id, 1, Action::Toggle(1)));
+    app.input.set("Keep this group draft".into());
+    assert_eq!(app.on_msg(Msg::Question(id, 1, Action::EditOther)).caret, Some(OTHER));
+    assert!(app.tern_question_editing() && dock(&app).contains("\"readonly\":true"));
+    app.on_msg(Msg::Question(id, 1, Action::EditText { from: 0, to: 0, text: "Clippy 🙂".into(), cursor: 9, len: 0 }));
+    app.on_msg(Msg::Question(id, 1, Action::EditText { from: 0, to: 0, text: "stale".into(), cursor: 5, len: 0 }));
+    assert!(dock(&app).contains("Clippy 🙂") && !dock(&app).contains("stale"));
+    assert!(app.question_edit_key(KeyEvent::from(KeyCode::Char('!'))));
+    app.on_msg(Msg::Send("Do not send the group draft".into()));
+    assert!(rx.try_recv().is_err());
+    app.on_msg(Msg::Question(id, 1, Action::SaveOther));
+    assert!(!app.tern_question_editing());
+    assert_eq!(app.input.text(), "Keep this group draft");
+    app.on_msg(Msg::Question(id, 1, Action::Go(0)));
+    assert!(dock(&app).contains("◉ Text files"));
+    app.on_msg(Msg::Question(id, 0, Action::Go(1)));
+    let view = dock(&app);
+    assert_eq!(view.matches("☑ ").count(), 2);
+    assert!(view.contains("Clippy 🙂"));
+    app.on_msg(Msg::Question(id, 1, Action::Send));
+    app.on_msg(Msg::Question(id, 1, Action::Send));
+    assert!(!dock(&app).contains("collab.question"));
+    let answer = rx.try_recv().unwrap();
+    assert_eq!(answer.mentions, ["alice"]);
+    for text in ["Text files", "Format", "Tests", "Clippy 🙂!"] {
+        assert!(answer.body.contains(text), "{text} missing: {}", answer.body);
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_tern_question_waits_behind_permission_and_can_be_dismissed() {
+    use super::super::question::Action;
+
+    let mut app = super::super::preview::staged("question").unwrap();
+    app.tern = true;
+    let id = app.questions[0].id;
+    let (tx, rx) = mpsc::channel();
+    app.hub.set_listener(tx);
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "1".into(), tool: "Bash".into(), input: serde_json::json!({"command":"cargo fmt --check"}), suggestions: Value::Null },
+    );
+    let dock = |app: &App| app.view().regions()[1].unwrap().to_json().to_string();
+    assert!(!dock(&app).contains("collab.question"));
+    app.answer(false, false);
+    assert!(dock(&app).contains("collab.question"));
+    app.on_msg(Msg::Question(id, 0, Action::Close));
+    assert!(!dock(&app).contains("collab.question"));
+    assert_eq!(rx.try_recv().unwrap().body, format!("The user closed question #{id} without an answer."));
+}
+
 /// The next-message chips among a node's children, each chip's item in
 /// order: the dock's row of them, or the reply's one.
 fn next_items(parent: &Value) -> Vec<Value> {

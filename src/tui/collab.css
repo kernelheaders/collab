@@ -131,6 +131,19 @@ box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%)
 [data-role='collab.ballot.why'] { margin-top: 12px; font-family: inherit; font-size: 14px; }
 [data-role='collab.ballot'] > .sf-row { justify-content: flex-end; margin: 14px -18px 0; padding: 12px 18px; border-top: 1px solid rgb(from var(--t1) r g b / 7%); }
 [data-role='collab.ballot'] > .sf-row > .sf-button { border-radius: 999px; padding: 0 18px; }
+[data-role='collab.question'] { width: 100%; max-width: 736px; max-height: 55dvh; margin: 0 auto 6px; padding: 12px; box-sizing: border-box;
+gap: 8px; border: 1px solid rgb(from var(--sf-c-accent) r g b / 35%); border-radius: 14px; background: var(--card); overflow: auto; }
+[data-role='collab.question'] > * { flex-shrink: 0; min-width: 0; }
+[data-role='collab.question'] :is(.sf-text, .sf-btn-label) { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-role='collab.question.tag'] { color: var(--sf-c-accent); font-size: 13px; }
+[data-role='collab.question.heading'] { font-weight: 600; }
+[data-role='collab.question.option'] { gap: 4px; }
+[data-role='collab.question.option'] > .sf-button { width: 100%; justify-content: flex-start; text-align: start; min-height: 32px; height: auto; }
+[data-role='collab.question.option'] > .sf-text, [data-role='collab.question.hint'] { color: var(--sf-c-dim); }
+[data-role='collab.question.option'] > .sf-text { padding-inline: 12px; }
+[data-role='collab.question.error'] { color: var(--err); }
+[data-role='collab.question.foot'] { justify-content: flex-end; flex-wrap: wrap; }
+@media (max-width: 480px) { [data-role='collab.question'] .sf-button { min-height: 44px; } }
 /* The message rules use tern's inner .sf-msg-* classes, which may change: message's props set its parts' content, not their edge or place. */
 /* a post to the person stands out by an accent bar at its body's left; message has no prop that marks one */
 .sf-message[data-role='collab.for-me'] .sf-msg-body { border-left: 2px solid var(--sf-c-accent); padding: 2px 12px; }

@@ -155,7 +155,15 @@ impl App {
                 self.put_off.insert(id);
             }
             Msg::Poll(id, n) => self.poll_pick(id, n),
-            Msg::Question(id, n, action) => self.question_action(id, n, action),
+            Msg::Question(id, n, action) => {
+                use super::super::question::{Action, OTHER};
+
+                if self.tern && matches!(action, Action::EditOther) {
+                    fx.caret = Some(OTHER);
+                }
+                focus_editor = matches!(action, Action::Other(_) | Action::SaveOther | Action::BackOther);
+                self.question_action(id, n, action);
+            }
             Msg::Ballot(id) => {
                 let i = self.bring(id);
                 self.goto(i);
@@ -167,6 +175,7 @@ impl App {
             }
             // with a vote's why in its card, the composer shows none
             // and sending is Vote, not the TUI's /vote
+            Msg::Send(_) | Msg::Submit | Msg::Edit(..) if self.tern_question_editing() => {}
             Msg::Send(_) | Msg::Submit if self.why_open() => {
                 self.cast();
                 focus_editor = true;
@@ -631,24 +640,34 @@ impl App {
                     }
                 }
                 Ok(Some(Input::Key(k))) if k.meta && k.name == "a" => {
-                    if self.replying().is_none() && !self.why_open() {
+                    if self.tern_question_editing() {
+                        self.select_question_text();
+                    } else if self.replying().is_none() && !self.why_open() {
                         self.input.select_all();
                     }
                 }
                 Ok(Some(Input::Key(k))) if k.name == "paste" => {
-                    if self.input.take_all() {
-                        self.input.clear();
+                    if self.tern_question_editing() {
+                        self.paste_question(&k.text.unwrap_or_default());
+                    } else {
+                        if self.input.take_all() {
+                            self.input.clear();
+                        }
+                        self.handle(Ev::Paste(k.text.unwrap_or_default()));
                     }
-                    self.handle(Ev::Paste(k.text.unwrap_or_default()));
                 }
                 Ok(Some(Input::Key(k))) => {
-                    if let Some(k) = key_event(&k)
-                        && !self.edit_queued(&k)
-                        && !self.recall(&k)
-                    {
-                        let fx = self.tern_key(k);
-                        reveal = fx.reveal.or(reveal);
-                        caret = fx.caret.or(caret);
+                    if let Some(k) = key_event(&k) {
+                        // Tern can send raw keys even with an editor focused.
+                        if self.tern_question_editing() && self.question_edit_key(k) {
+                            if !self.tern_question_editing() {
+                                caret = Some(self.editor_focus());
+                            }
+                        } else if !self.edit_queued(&k) && !self.recall(&k) {
+                            let fx = self.tern_key(k);
+                            reveal = fx.reveal.or(reveal);
+                            caret = fx.caret.or(caret);
+                        }
                     }
                 }
                 Ok(Some(Input::Msg(m, _))) => {

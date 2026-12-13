@@ -17,11 +17,15 @@ use std::cell::Cell;
 use super::*;
 use crate::store::questions::{Answer, PendingQuestion};
 
+mod card;
+pub(super) use card::OTHER;
+
 #[derive(Clone, Debug)]
 pub(super) enum Action {
     Go(usize),
     Toggle(usize),
     EditOther,
+    EditText { from: usize, to: usize, text: String, cursor: usize, len: usize },
     Other(String),
     SaveOther,
     BackOther,
@@ -87,6 +91,15 @@ impl App {
         let Some(card) = self.questions.iter().find(|c| c.id == id) else { return };
         let Some(q) = card.questions.get(page) else { return };
         let state = &mut self.question_drafts;
+        if let Action::EditText { from, to, text, cursor, len } = action {
+            if let Some((who, at, prompt)) = &mut state.edit
+                && (*who, *at) == (id, page)
+                && len == prompt.text().encode_utf16().count()
+            {
+                prompt.edit(from, to, &text, cursor);
+            }
+            return;
+        }
         let draft = state.drafts.entry(id).or_default();
         draft.answers.resize_with(card.questions.len(), Answer::default);
         draft.error = None;
@@ -116,6 +129,9 @@ impl App {
                 state.edit = Some((id, page, prompt));
             }
             Action::Other(text) => {
+                if state.edit.as_ref().is_some_and(|(who, at, _)| (*who, *at) == (id, page)) {
+                    state.edit = None;
+                }
                 if !q.multi && !text.trim().is_empty() {
                     answer.selected.clear();
                 }
@@ -148,35 +164,47 @@ impl App {
         }
     }
 
+    pub(super) fn select_question_text(&mut self) {
+        if let Some((_, _, prompt)) = &mut self.question_drafts.edit {
+            prompt.select_all();
+        }
+    }
+
     pub(super) fn scroll_question(&self, by: isize) {
         let state = &self.question_drafts;
         state.follow.set(false);
         state.top.set(state.top.get().saturating_add_signed(by));
     }
 
+    pub(super) fn question_edit_key(&mut self, key: KeyEvent) -> bool {
+        let Some((id, page, prompt)) = &mut self.question_drafts.edit else { return false };
+        let (id, page) = (*id, *page);
+        match key.code {
+            KeyCode::Esc => self.question_action(id, page, Action::BackOther),
+            KeyCode::Enter if key.modifiers.is_empty() => self.question_action(id, page, Action::SaveOther),
+            KeyCode::Enter => prompt.insert_str("\n"),
+            KeyCode::Left => prompt.left(),
+            KeyCode::Right => prompt.right(),
+            KeyCode::Up => _ = prompt.up(),
+            KeyCode::Down => _ = prompt.down(),
+            KeyCode::Home => prompt.home(),
+            KeyCode::End => prompt.end(),
+            KeyCode::Backspace => prompt.backspace(),
+            KeyCode::Delete => prompt.delete(),
+            KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => prompt.insert_str(c.encode_utf8(&mut [0; 4])),
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn question_key(&mut self, key: KeyEvent) -> bool {
         let Some(card) = self.terminal_question() else { return false };
+        if self.question_drafts.edit.is_some() {
+            return self.question_edit_key(key);
+        }
         let id = card.id;
         let page = self.question_drafts.drafts.get(&id).map_or(0, |d| d.page);
         let last = card.questions[page].options.len();
-        if let Some((_, _, prompt)) = &mut self.question_drafts.edit {
-            match key.code {
-                KeyCode::Esc => self.question_action(id, page, Action::BackOther),
-                KeyCode::Enter if key.modifiers.is_empty() => self.question_action(id, page, Action::SaveOther),
-                KeyCode::Enter => prompt.insert_str("\n"),
-                KeyCode::Left => prompt.left(),
-                KeyCode::Right => prompt.right(),
-                KeyCode::Up => _ = prompt.up(),
-                KeyCode::Down => _ = prompt.down(),
-                KeyCode::Home => prompt.home(),
-                KeyCode::End => prompt.end(),
-                KeyCode::Backspace => prompt.backspace(),
-                KeyCode::Delete => prompt.delete(),
-                KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => prompt.insert_str(c.encode_utf8(&mut [0; 4])),
-                _ => return false,
-            }
-            return true;
-        }
         if !key.modifiers.is_empty() {
             return false;
         }
