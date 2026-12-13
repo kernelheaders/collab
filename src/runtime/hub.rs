@@ -27,12 +27,17 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub use crate::store::About;
-use crate::store::{Measured, Poll, Session};
+use crate::store::{Measured, Session};
 
+mod polls;
 mod report;
+mod review;
+
+use polls::poll_voters;
 #[cfg(all(test, unix))]
 pub(crate) use report::INSTRUCTION as REPORT_INSTRUCTION;
 pub(crate) use report::{ReportWake, report_notice};
+pub(crate) use review::Check;
 
 pub struct Hub {
     state: Mutex<State>,
@@ -57,15 +62,6 @@ pub struct Hub {
     pub(crate) check_worker: Mutex<()>,
     /// Orders acceptance of a new done against publication of a check result.
     check_result: Mutex<()>,
-}
-
-pub(crate) struct Check {
-    pub(crate) id: i64,
-    pub(crate) commit: String,
-    pub(crate) owner: String,
-    at: Instant,
-    pub(crate) ready: AtomicBool,
-    pub(crate) cancelled: AtomicBool,
 }
 
 #[derive(Default)]
@@ -257,17 +253,6 @@ pub const NONE: &str = "None of these";
 
 /// A read's board when it is as the reader's last read gave it.
 pub const BOARD_UNCHANGED: &str = "(unchanged since your last read)\n";
-
-impl State {
-    fn forget_check(&mut self, id: i64) {
-        self.checking.retain(|c| {
-            if c.id == id {
-                c.cancelled.store(true, Ordering::Release);
-            }
-            c.id != id
-        });
-    }
-}
 
 impl Hub {
     pub fn new(session: Session) -> stoolap::Result<Hub> {
@@ -541,137 +526,6 @@ impl Hub {
             self.notice_to("task", &body, Some(to.unwrap_or("all")), About::of(SYSTEM, Some(*id), Some("task.due")))?;
         }
         Ok(due.len())
-    }
-
-    /// Opens a poll by `author` and wakes everyone: refused (`None`) like
-    /// `add_task` when someone else wrote after message `seen`. `body` is
-    /// scratch space for its message. Its last option is always `NONE`,
-    /// added if the author did not give it.
-    pub fn open_poll(&self, author: &str, question: &str, options: &[&str], seen: i64, body: &mut String) -> stoolap::Result<Option<i64>> {
-        let mut st = self.lock();
-        if st.last_said > seen && st.last_said_by != author {
-            return Ok(None);
-        }
-        st.board_ok = false;
-        let id = st.next_poll;
-        let mut options: Vec<&str> = options.iter().copied().filter(|o| !o.eq_ignore_ascii_case(NONE)).collect();
-        options.push(NONE);
-        st.session.add_poll(id, author, question, &options.join("\n"))?;
-        st.next_poll += 1;
-        body.clear();
-        let _ = write!(body, "@all poll {id}: {question}");
-        for (n, o) in options.iter().enumerate() {
-            let _ = write!(body, "\n{}. {o}", n + 1);
-        }
-        let _ = write!(body, "\nVote with vote({id}, option, reason). Votes stay hidden until everyone has voted or @{author} closes it.");
-        self.insert_locked(st, author, "poll", body, None, None, &About::default())?;
-        Ok(Some(id))
-    }
-
-    /// Poll `id`'s options, appended to `out`, when it is open and `voter`
-    /// has not voted on it; false otherwise. Reads only: the board stays
-    /// cached.
-    pub fn ballot(&self, id: i64, voter: &str, out: &mut Vec<String>) -> stoolap::Result<bool> {
-        let st = self.lock();
-        let Some(poll) = st.session.poll(id)?.filter(|p| p.open) else { return Ok(false) };
-        let mut votes = Vec::new();
-        st.session.votes(id, &mut votes)?;
-        if votes.iter().any(|(v, ..)| v == voter) {
-            return Ok(false);
-        }
-        out.extend(poll.options.lines().map(str::to_owned));
-        Ok(true)
-    }
-
-    /// `voter`'s vote on poll `id`: `choice` is an option's number or its
-    /// text. Says in `out` what happened; false when refused. The vote
-    /// that completes the members' closes the poll.
-    pub fn vote(&self, id: i64, voter: &str, choice: &str, reason: &str, out: &mut String) -> stoolap::Result<bool> {
-        let mut st = self.lock();
-        let Some(poll) = st.session.poll(id)? else {
-            let _ = write!(out, "there is no poll {id}");
-            return Ok(false);
-        };
-        if !poll.open {
-            let _ = write!(out, "poll {id} is closed");
-            return Ok(false);
-        }
-        let options: Vec<&str> = poll.options.lines().collect();
-        let picked = match choice.trim().parse::<usize>() {
-            Ok(n) if (1..=options.len()).contains(&n) => Some(n - 1),
-            _ => options.iter().position(|o| o.eq_ignore_ascii_case(choice.trim())),
-        };
-        let Some(picked) = picked else {
-            let _ = write!(out, "poll {id} has no option {choice:?}; its options:");
-            for (n, o) in options.iter().enumerate() {
-                let _ = write!(out, " {}. {o}", n + 1);
-            }
-            return Ok(false);
-        };
-        if options[picked] == NONE && reason.trim().is_empty() {
-            let _ = write!(out, "{NONE} on poll {id} needs a why: say why none fits");
-            return Ok(false);
-        }
-        let mut votes = Vec::new();
-        st.session.votes(id, &mut votes)?;
-        if votes.iter().any(|(v, ..)| v == voter) {
-            let _ = write!(out, "you voted on poll {id} already");
-            return Ok(false);
-        }
-        st.session.add_vote(id, voter, picked as i64, reason)?;
-        st.board_ok = false;
-        votes.push((voter.to_owned(), picked, reason.to_owned()));
-        let voters = poll_voters(&st);
-        let voted = voters.iter().filter(|m| votes.iter().any(|(v, ..)| v == *m)).count();
-        let _ = write!(out, "voted on poll {id} ({voted} of {} voters)", voters.len());
-        if voted == voters.len() {
-            out.push_str("; that was the last vote: the poll is closed");
-            self.close_locked(st, id, &poll, &votes)?;
-        } else {
-            out.push_str("; the votes show when it closes");
-        }
-        Ok(true)
-    }
-
-    /// Closes poll `id` before every member voted: its author does, or
-    /// the person (`any`). Says in `out` what happened.
-    pub fn close_poll(&self, id: i64, who: &str, any: bool, out: &mut String) -> stoolap::Result<bool> {
-        let st = self.lock();
-        let Some(poll) = st.session.poll(id)? else {
-            let _ = write!(out, "there is no poll {id}");
-            return Ok(false);
-        };
-        if !poll.open {
-            let _ = write!(out, "poll {id} is closed");
-            return Ok(false);
-        }
-        if !any && poll.author != who {
-            let _ = write!(out, "poll {id} is @{}'s: only its author closes it", poll.author);
-            return Ok(false);
-        }
-        let mut votes = Vec::new();
-        st.session.votes(id, &mut votes)?;
-        let _ = write!(out, "closed poll {id}");
-        self.close_locked(st, id, &poll, &votes)?;
-        Ok(true)
-    }
-
-    /// Closes a poll and posts its result, each option with its votes and
-    /// their reasons; wakes its author.
-    fn close_locked(&self, mut st: MutexGuard<'_, State>, id: i64, poll: &Poll, votes: &[(String, usize, String)]) -> stoolap::Result<()> {
-        st.session.close_poll(id)?;
-        st.board_ok = false;
-        let mut body = format!("poll {id} closed: {}", poll.question);
-        for (n, o) in poll.options.lines().enumerate() {
-            let mine: Vec<&(String, usize, String)> = votes.iter().filter(|(_, c, _)| *c == n).collect();
-            let _ = write!(body, "\n- {o}: {}", mine.len());
-            for (v, _, why) in mine {
-                // the person may vote from tern with no why
-                let _ = if why.is_empty() { write!(body, "\n  @{v}") } else { write!(body, "\n  @{v}: {why}") };
-            }
-        }
-        self.insert_locked(st, SYSTEM, "poll", &body, None, Some(&poll.author), &About::default())?;
-        Ok(())
     }
 
     /// Task `id`'s parts that left the board: id, status, title. Reads
@@ -1198,105 +1052,6 @@ impl Hub {
         self.lock().agents.iter().find(|s| s.name == name).map_or(0, |s| s.seen)
     }
 
-    /// Marks member `name`'s branch ready to merge at `commit`, replacing
-    /// an earlier mark.
-    pub fn set_ready(&self, name: &str, commit: &str) {
-        let mut st = self.lock();
-        st.ready.retain(|(n, _)| n != name);
-        st.ready.push((name.to_owned(), commit.to_owned()));
-    }
-
-    /// The commit member `name` marked ready, if any.
-    pub fn ready_at(&self, name: &str) -> Option<String> {
-        self.lock().ready.iter().find(|(n, _)| n == name).map(|(_, c)| c.clone())
-    }
-
-    /// Drops member `name`'s mark (its branch was merged).
-    pub fn clear_ready(&self, name: &str) {
-        self.lock().ready.retain(|(n, _)| n != name);
-    }
-
-    /// Records that member `name`'s branch was approved at `commit`.
-    pub fn set_approved(&self, name: &str, commit: &str) -> stoolap::Result<()> {
-        let mut st = self.lock();
-        st.session.set_approved(name, commit)?;
-        st.approved.retain(|(n, _)| n != name);
-        st.approved.push((name.to_owned(), commit.to_owned()));
-        Ok(())
-    }
-
-    /// Records that task `id` was done with its owner's branch at `commit`.
-    pub fn set_done_at(&self, id: i64, commit: &str) -> stoolap::Result<()> {
-        let mut st = self.lock();
-        st.session.set_done_at(id, commit)?;
-        st.done_at.retain(|(t, _)| *t != id);
-        st.done_at.push((id, commit.to_owned()));
-        Ok(())
-    }
-
-    /// Task `id` was done with no commit (Session::done_as kept that): it
-    /// has no done commit here either.
-    pub fn forget_done_at(&self, id: i64) {
-        self.lock().done_at.retain(|(t, _)| *t != id);
-    }
-
-    /// Keeps `diff`, task `id`'s change, and `cmd`, the git command that
-    /// shows it, for `reviewer`: its read carries it once `due` (or
-    /// `change_due` later), in place of an earlier one.
-    pub fn set_change(&self, id: i64, reviewer: &str, diff: String, cmd: String, due: bool) {
-        let mut st = self.lock();
-        st.changes.retain(|c| c.0 != id);
-        st.changes.push((id, reviewer.to_owned(), diff, cmd, due));
-    }
-
-    /// Task `id`'s reviewer is woken: its next read carries the change.
-    pub fn change_due(&self, id: i64) {
-        if let Some(c) = self.lock().changes.iter_mut().find(|c| c.0 == id) {
-            c.4 = true;
-        }
-    }
-
-    /// Task `id` is reviewed or dropped: its change is read by no one.
-    pub fn forget_change(&self, id: i64) {
-        self.lock().changes.retain(|c| c.0 != id);
-    }
-
-    /// The changes due for the member in `slot`, taken: (task, diff, cmd).
-    pub fn take_changes(&self, slot: usize) -> Vec<(i64, String, String)> {
-        let mut st = self.lock();
-        let name = st.agents[slot].name.clone();
-        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut st.changes).into_iter().partition(|c| c.4 && c.1 == name);
-        st.changes = rest;
-        due.into_iter().map(|(id, _, diff, cmd, _)| (id, diff, cmd)).collect()
-    }
-
-    /// The commit of its owner's branch when task `id` was last done.
-    pub fn done_at(&self, id: i64) -> Option<String> {
-        self.lock().done_at.iter().find(|(t, _)| *t == id).map(|(_, c)| c.clone())
-    }
-
-    #[cfg(test)]
-    pub fn check_start(&self, id: i64, commit: &str) {
-        self.queue_check(id, commit.to_owned(), String::new());
-    }
-
-    /// A new check replaces an earlier check of the same task.
-    pub(crate) fn queue_check(&self, id: i64, commit: String, owner: String) -> Arc<Check> {
-        let mut st = self.lock();
-        st.forget_check(id);
-        let check = Arc::new(Check { id, commit, owner, at: Instant::now(), ready: AtomicBool::new(false), cancelled: AtomicBool::new(false) });
-        st.checking.push(check.clone());
-        check
-    }
-
-    pub(crate) fn first_check(&self, check: &Arc<Check>) -> bool {
-        self.lock().checking.iter().find(|c| c.ready.load(Ordering::Acquire)).is_some_and(|first| Arc::ptr_eq(first, check))
-    }
-
-    pub(crate) fn lock_check_result(&self, stop: impl Fn() -> bool) -> Option<MutexGuard<'_, ()>> {
-        self.lock_until(&self.check_result, stop)
-    }
-
     fn lock_until<'a, T>(&self, lock: &'a Mutex<T>, stop: impl Fn() -> bool) -> Option<MutexGuard<'a, T>> {
         while !self.is_stopping() && !stop() {
             match lock.try_lock() {
@@ -1310,59 +1065,6 @@ impl Hub {
             }
         }
         None
-    }
-
-    pub(crate) fn finish_check(&self, check: &Arc<Check>) -> bool {
-        let mut st = self.lock();
-        let at = st.checking.iter().position(|c| Arc::ptr_eq(c, check));
-        at.map(|i| st.checking.remove(i)).is_some()
-    }
-
-    #[cfg(test)]
-    pub fn check_end(&self, id: i64, commit: &str) -> bool {
-        let mut st = self.lock();
-        let at = st.checking.iter().position(|c| c.id == id && c.commit == commit);
-        at.map(|i| st.checking.remove(i)).is_some()
-    }
-
-    /// Task `id` was dropped or redelivered. Stop its old check silently.
-    pub fn forget_check(&self, id: i64) {
-        self.lock().forget_check(id);
-    }
-
-    /// The person's /stop, not an internal interrupt of a member's turn.
-    pub(crate) fn stop_checks(&self, names: &[String]) {
-        let all = names.iter().any(|n| n == "all");
-        for c in &self.lock().checking {
-            if all || names.contains(&c.owner) {
-                c.cancelled.store(true, Ordering::Release);
-            }
-        }
-    }
-
-    /// Whether task `id`'s check still runs.
-    pub fn checking(&self, id: i64) -> bool {
-        self.lock().checking.iter().any(|c| c.id == id)
-    }
-
-    /// A running or queued check of the commit cannot be skipped by ready.
-    pub(crate) fn checking_commit(&self, commit: &str) -> Option<i64> {
-        self.lock().checking.iter().find(|c| c.commit == commit).map(|c| c.id)
-    }
-
-    /// The checks running now: each task and since when.
-    pub fn checks(&self) -> Vec<(i64, std::time::Instant)> {
-        self.lock().checking.iter().map(|c| (c.id, c.at)).collect()
-    }
-
-    /// The commit of member `name`'s branch last approved, if any.
-    pub fn approved_at(&self, name: &str) -> Option<String> {
-        self.lock().approved.iter().find(|(n, _)| n == name).map(|(_, c)| c.clone())
-    }
-
-    /// The branches marked ready, in the order they were marked.
-    pub fn ready(&self) -> Vec<(String, String)> {
-        self.lock().ready.clone()
     }
 
     /// Records what member `name` is doing, for `online`: `since` is when
@@ -1439,24 +1141,6 @@ impl Hub {
     /// The messages for the person not read yet on the screen.
     pub fn unread(&self) -> Vec<i64> {
         self.lock().unread.clone()
-    }
-
-    /// Closes the open polls every member has voted on: one whose last
-    /// voter-to-be left is not kept waiting for it.
-    fn settle_polls(&self) -> stoolap::Result<()> {
-        let mut open = Vec::new();
-        self.lock().session.open_polls(&mut open)?;
-        for id in open {
-            let st = self.lock();
-            let Some(poll) = st.session.poll(id)?.filter(|p| p.open) else { continue };
-            let mut votes = Vec::new();
-            st.session.votes(id, &mut votes)?;
-            let voters = poll_voters(&st);
-            if !voters.is_empty() && voters.iter().all(|m| votes.iter().any(|(v, ..)| v == m)) {
-                self.close_locked(st, id, &poll, &votes)?;
-            }
-        }
-        Ok(())
     }
 
     /// Whether `name` may join: one of the members collab runs, or anyone
@@ -1773,13 +1457,6 @@ fn voters(st: &State) -> Vec<String> {
         Some(r) => r.clone(),
         None => st.agents.iter().filter(|s| s.online).map(|s| s.name.clone()).collect(),
     }
-}
-
-/// Who a poll waits on: the members, and the person collab runs them for.
-fn poll_voters(st: &State) -> Vec<String> {
-    let mut v = voters(st);
-    v.extend(st.person.clone());
-    v
 }
 
 #[cfg(test)]

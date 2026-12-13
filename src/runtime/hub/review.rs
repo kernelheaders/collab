@@ -1,0 +1,179 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, MutexGuard};
+use std::time::Instant;
+
+use super::{Hub, State};
+
+pub(crate) struct Check {
+    pub(crate) id: i64,
+    pub(crate) commit: String,
+    pub(crate) owner: String,
+    at: Instant,
+    pub(crate) ready: AtomicBool,
+    pub(crate) cancelled: AtomicBool,
+}
+
+impl Hub {
+    /// Marks member `name`'s branch ready to merge at `commit`, replacing
+    /// an earlier mark.
+    pub fn set_ready(&self, name: &str, commit: &str) {
+        let mut st = self.lock();
+        st.ready.retain(|(n, _)| n != name);
+        st.ready.push((name.to_owned(), commit.to_owned()));
+    }
+
+    /// The commit member `name` marked ready, if any.
+    pub fn ready_at(&self, name: &str) -> Option<String> {
+        self.lock().ready.iter().find(|(n, _)| n == name).map(|(_, c)| c.clone())
+    }
+
+    /// Drops member `name`'s mark (its branch was merged).
+    pub fn clear_ready(&self, name: &str) {
+        self.lock().ready.retain(|(n, _)| n != name);
+    }
+
+    /// Records that member `name`'s branch was approved at `commit`.
+    pub fn set_approved(&self, name: &str, commit: &str) -> stoolap::Result<()> {
+        let mut st = self.lock();
+        st.session.set_approved(name, commit)?;
+        st.approved.retain(|(n, _)| n != name);
+        st.approved.push((name.to_owned(), commit.to_owned()));
+        Ok(())
+    }
+
+    /// Records that task `id` was done with its owner's branch at `commit`.
+    pub fn set_done_at(&self, id: i64, commit: &str) -> stoolap::Result<()> {
+        let mut st = self.lock();
+        st.session.set_done_at(id, commit)?;
+        st.done_at.retain(|(t, _)| *t != id);
+        st.done_at.push((id, commit.to_owned()));
+        Ok(())
+    }
+
+    /// Task `id` was done with no commit (Session::done_as kept that): it
+    /// has no done commit here either.
+    pub fn forget_done_at(&self, id: i64) {
+        self.lock().done_at.retain(|(t, _)| *t != id);
+    }
+
+    /// Keeps `diff`, task `id`'s change, and `cmd`, the git command that
+    /// shows it, for `reviewer`: its read carries it once `due` (or
+    /// `change_due` later), in place of an earlier one.
+    pub fn set_change(&self, id: i64, reviewer: &str, diff: String, cmd: String, due: bool) {
+        let mut st = self.lock();
+        st.changes.retain(|c| c.0 != id);
+        st.changes.push((id, reviewer.to_owned(), diff, cmd, due));
+    }
+
+    /// Task `id`'s reviewer is woken: its next read carries the change.
+    pub fn change_due(&self, id: i64) {
+        if let Some(c) = self.lock().changes.iter_mut().find(|c| c.0 == id) {
+            c.4 = true;
+        }
+    }
+
+    /// Task `id` is reviewed or dropped: its change is read by no one.
+    pub fn forget_change(&self, id: i64) {
+        self.lock().changes.retain(|c| c.0 != id);
+    }
+
+    /// The changes due for the member in `slot`, taken: (task, diff, cmd).
+    pub fn take_changes(&self, slot: usize) -> Vec<(i64, String, String)> {
+        let mut st = self.lock();
+        let name = st.agents[slot].name.clone();
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut st.changes).into_iter().partition(|c| c.4 && c.1 == name);
+        st.changes = rest;
+        due.into_iter().map(|(id, _, diff, cmd, _)| (id, diff, cmd)).collect()
+    }
+
+    /// The commit of its owner's branch when task `id` was last done.
+    pub fn done_at(&self, id: i64) -> Option<String> {
+        self.lock().done_at.iter().find(|(t, _)| *t == id).map(|(_, c)| c.clone())
+    }
+
+    #[cfg(test)]
+    pub fn check_start(&self, id: i64, commit: &str) {
+        self.queue_check(id, commit.to_owned(), String::new());
+    }
+
+    /// A new check replaces an earlier check of the same task.
+    pub(crate) fn queue_check(&self, id: i64, commit: String, owner: String) -> Arc<Check> {
+        let mut st = self.lock();
+        st.forget_check(id);
+        let check = Arc::new(Check { id, commit, owner, at: Instant::now(), ready: AtomicBool::new(false), cancelled: AtomicBool::new(false) });
+        st.checking.push(check.clone());
+        check
+    }
+
+    pub(crate) fn first_check(&self, check: &Arc<Check>) -> bool {
+        self.lock().checking.iter().find(|c| c.ready.load(Ordering::Acquire)).is_some_and(|first| Arc::ptr_eq(first, check))
+    }
+
+    pub(crate) fn lock_check_result(&self, stop: impl Fn() -> bool) -> Option<MutexGuard<'_, ()>> {
+        self.lock_until(&self.check_result, stop)
+    }
+
+    pub(crate) fn finish_check(&self, check: &Arc<Check>) -> bool {
+        let mut st = self.lock();
+        let at = st.checking.iter().position(|c| Arc::ptr_eq(c, check));
+        at.map(|i| st.checking.remove(i)).is_some()
+    }
+
+    #[cfg(test)]
+    pub fn check_end(&self, id: i64, commit: &str) -> bool {
+        let mut st = self.lock();
+        let at = st.checking.iter().position(|c| c.id == id && c.commit == commit);
+        at.map(|i| st.checking.remove(i)).is_some()
+    }
+
+    /// Task `id` was dropped or redelivered. Stop its old check silently.
+    pub fn forget_check(&self, id: i64) {
+        self.lock().forget_check(id);
+    }
+
+    /// The person's /stop, not an internal interrupt of a member's turn.
+    pub(crate) fn stop_checks(&self, names: &[String]) {
+        let all = names.iter().any(|n| n == "all");
+        for c in &self.lock().checking {
+            if all || names.contains(&c.owner) {
+                c.cancelled.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// Whether task `id`'s check still runs.
+    pub fn checking(&self, id: i64) -> bool {
+        self.lock().checking.iter().any(|c| c.id == id)
+    }
+
+    /// A running or queued check of the commit cannot be skipped by ready.
+    pub(crate) fn checking_commit(&self, commit: &str) -> Option<i64> {
+        self.lock().checking.iter().find(|c| c.commit == commit).map(|c| c.id)
+    }
+
+    /// The checks running now: each task and since when.
+    pub fn checks(&self) -> Vec<(i64, std::time::Instant)> {
+        self.lock().checking.iter().map(|c| (c.id, c.at)).collect()
+    }
+
+    /// The commit of member `name`'s branch last approved, if any.
+    pub fn approved_at(&self, name: &str) -> Option<String> {
+        self.lock().approved.iter().find(|(n, _)| n == name).map(|(_, c)| c.clone())
+    }
+
+    /// The branches marked ready, in the order they were marked.
+    pub fn ready(&self) -> Vec<(String, String)> {
+        self.lock().ready.clone()
+    }
+}
+
+impl State {
+    fn forget_check(&mut self, id: i64) {
+        self.checking.retain(|c| {
+            if c.id == id {
+                c.cancelled.store(true, Ordering::Release);
+            }
+            c.id != id
+        });
+    }
+}
