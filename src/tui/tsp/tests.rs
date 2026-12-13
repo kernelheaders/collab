@@ -2631,9 +2631,9 @@ fn an_open_poll_is_an_ask_box_until_the_person_votes() {
     // it back; a raised box with a shadow, as omp's ask
     // popup
     assert!(SHEET.contains("[data-role='collab.ballot'] { position: relative; width: 100%; max-width: 880px; margin: 0 auto 6px;"));
-    // its colors follow the theme: no dark box in the light one
-    assert!(SHEET.contains("box-shadow: 0 18px 48px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.55))"));
-    assert!(SHEET.contains("light-dark(#ffffff, rgb(19, 22, 29))"));
+    // Use the theme's card background and shadow colors.
+    assert!(SHEET.contains("box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page))"));
+    assert!(SHEET.contains("background: color-mix(in srgb, var(--sf-c-accent) 5%, var(--card))"));
     app.put_off.insert(1);
     assert!(card(&app).is_none());
     app.bring(1);

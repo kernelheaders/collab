@@ -496,9 +496,8 @@ impl App {
         }
         let head = head.child(ui::text(vec![ui::span("Effort · ").style(ui::Token::Muted), ui::span(named).style(ui::Token::Strong)]));
         // default first, then low .. max, as small joined buttons so the six
-        // fit the preview; each in its level's color, gray
-        // blue purple magenta pink orange, the member's pressed and filled
-        // with it (collab.css)
+        // fit the preview; collab.css gives each level a theme color and
+        // marks the selected one.
         let efforts = super::super::efforts_for(a.harness);
         let tabs = std::iter::once(&"default").chain(&efforts[..efforts.len() - 1]).fold(
             ui::buttons().key("effort").variant(ui::ButtonsVariant::Joined).size(ui::ButtonSize::Sm).label("Effort"),

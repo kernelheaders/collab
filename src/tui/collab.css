@@ -96,21 +96,21 @@
 /* so do the tasks that wait for the person's review */
 [data-role='collab.reviews'] { width: 100%; max-width: 736px; margin: 0 auto 4px; padding: 0 8px; box-sizing: border-box; }
 [data-role='collab.ballot'] { position: relative; width: 100%; max-width: 880px; margin: 0 auto 6px; padding: 14px 18px 0; border-radius: 14px;
-border: 1px solid color-mix(in srgb, var(--sf-c-accent) 35%, transparent); background: color-mix(in srgb, var(--sf-c-accent) 5%, light-dark(#ffffff, rgb(19, 22, 29)));
-box-shadow: 0 18px 48px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.55)), 0 2px 10px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.35)); overflow: hidden; }
+border: 1px solid rgb(from var(--sf-c-accent) r g b / 35%); background: color-mix(in srgb, var(--sf-c-accent) 5%, var(--card));
+box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page)) r g b / 20%), 0 2px 10px rgb(from light-dark(var(--t1), var(--page)) r g b / 10%); overflow: hidden; }
 [data-role='collab.ballot'] > * { flex-shrink: 0; }
 [data-role='collab.ballot'] > .sf-questions { flex-shrink: 1; min-height: 0; overflow-y: auto; }
 [data-role='collab.ballot.tag'] { color: var(--sf-c-accent); font-weight: 600; font-size: 13px; margin-bottom: 10px; }
-[data-role='collab.ballot'] .q-body { background: light-dark(rgba(0, 0, 0, 0.02), rgba(255, 255, 255, 0.025)); border: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.06)); border-radius: 12px; }
+[data-role='collab.ballot'] .q-body { background: rgb(from var(--t1) r g b / 2.5%); border: 1px solid rgb(from var(--t1) r g b / 7%); border-radius: 12px; }
 [data-role='collab.ballot'] .sf-questions[data-role='collab.poll'] .q-choices > .q-choice { border-color: transparent; outline: none; box-shadow: none; background: transparent; border-radius: 10px; position: relative; }
-[data-role='collab.ballot'] .sf-questions[data-role='collab.poll'] .q-choices > .q-choice:hover { background: light-dark(rgba(0, 0, 0, 0.035), rgba(255, 255, 255, 0.04)); }
-[data-role='collab.ballot'] .sf-questions[data-role='collab.poll'] .q-choices > .q-choice.on { background: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.055)); box-shadow: none; }
+[data-role='collab.ballot'] .sf-questions[data-role='collab.poll'] .q-choices > .q-choice:hover { background: rgb(from var(--t1) r g b / 4%); }
+[data-role='collab.ballot'] .sf-questions[data-role='collab.poll'] .q-choices > .q-choice.on { background: rgb(from var(--t1) r g b / 5.5%); box-shadow: none; }
 [data-role='collab.ballot'] .q-choice.on::before { content: ''; position: absolute; left: -2px; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--sf-c-accent); }
 [data-role='collab.ballot.why'] { margin-top: 12px; font-family: inherit; font-size: 14px; }
-[data-role='collab.ballot'] > .sf-row { justify-content: flex-end; margin: 14px -18px 0; padding: 12px 18px; border-top: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.07)); }
+[data-role='collab.ballot'] > .sf-row { justify-content: flex-end; margin: 14px -18px 0; padding: 12px 18px; border-top: 1px solid rgb(from var(--t1) r g b / 7%); }
 [data-role='collab.ballot'] > .sf-row > .sf-button { border-radius: 999px; padding: 0 18px; }
 .sf-message[data-role='collab.for-me'] .sf-msg-body { border-left: 2px solid var(--sf-c-accent); padding: 2px 12px; }
-[data-role='collab.shot'] { align-self: start; max-width: 100%; border-radius: 6px; cursor: zoom-in; }
+[data-role='collab.shot'] { align-self: start; max-width: 100%; border-radius: 6px; }
 .sf-message[data-side='end'] { --msg-bubble: light-dark(rgb(from var(--t1) r g b / 7%), rgb(from var(--t1) r g b / 10%)); }
 .sf-message[data-side='start']:not([data-variant='bubble']):not(.reveal) { position: relative; }
 .sf-message[data-side='start']:not([data-variant='bubble']):not(.reveal) > .sf-msg-foot { position: absolute; top: 8px; right: 0; }
@@ -256,7 +256,7 @@ box-shadow: 0 18px 48px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.55)), 0 
 .sf-picker.no-query .pk-rows { margin: 8px 10px 0; }
 /* every picker's close is an X at its top right, not the esc keycap: Esc still closes it */
 .pk-esc > .kbd { display: none; }
-.pk-esc { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 8px; color: var(--sf-c-muted, currentColor); cursor: pointer; }
+.pk-esc { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 8px; color: var(--sf-c-muted, currentColor); }
 /* a bare count beside the X says nothing: only Branch's shows, saying what it counts, apart from the X */
 .pk-count { display: none; margin-right: 10px; }
 [data-role='collab.branch'] .pk-count { display: inline; margin-left: auto; }
@@ -266,7 +266,7 @@ box-shadow: 0 18px 48px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.55)), 0 
 [data-role='collab.branch'] .pk-count::after { content: ' rows'; }
 /* the title stays whole ("Memb…" was cut); the subtitle beside it is what gives way */
 .pk-title .t { flex: none; min-width: max-content; }
-.pk-esc:hover { background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08)); color: inherit; }
+.pk-esc:hover { background: rgb(from var(--t1) r g b / 7%); color: inherit; }
 /* the activity map's rows are members' names, wider than a weekday's */
 [data-role='collab.activity'] .hm .rls { width: 52px; min-width: 52px; }
 [data-role='collab.activity'] .hm .rl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -310,13 +310,13 @@ box-shadow: 0 18px 48px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.55)), 0 
 /* its reply box is two lines high from the start */
 .sf-overlay[data-role='collab.inbox'] .sf-editor .sf-ed-text { min-height: 2.8em; }
 .pk-esc::before { content: '×'; font-size: 20px; line-height: 1; }
-/* the Members window's effort levels, each in its color as it rises: gray,
-   blue, purple, magenta, pink, a fiery orange; the member's filled with it */
-.sf-buttons .sf-button[data-role^='collab.effort.'] { --lv: #8b919c; color: var(--lv); }
-.sf-buttons .sf-button[data-role='collab.effort.low'] { --lv: #4f8cf7; }
-.sf-buttons .sf-button[data-role='collab.effort.medium'] { --lv: #8b6cf6; }
-.sf-buttons .sf-button[data-role='collab.effort.high'] { --lv: #c45ce8; }
-.sf-buttons .sf-button[data-role='collab.effort.xhigh'] { --lv: #ec5aa8; }
-.sf-buttons .sf-button[data-role='collab.effort.max'] { --lv: #f97316; }
+/* The Members window uses theme colors for effort. A ring marks the selected level. */
+.sf-buttons .sf-button[data-role^='collab.effort.'] { --lv: var(--sf-c-muted); }
+.sf-buttons .sf-button[data-role='collab.effort.low'] { --lv: var(--t2); }
+.sf-buttons .sf-button[data-role='collab.effort.medium'] { --lv: var(--sf-c-accent); }
+.sf-buttons .sf-button[data-role='collab.effort.high'] { --lv: var(--sf-c-success); }
+.sf-buttons .sf-button[data-role='collab.effort.xhigh'] { --lv: var(--sf-c-warning); }
+.sf-buttons .sf-button[data-role='collab.effort.max'] { --lv: var(--sf-c-error); }
+.sf-buttons .sf-button[data-role^='collab.effort.']:not([aria-pressed='true']) { color: color-mix(in srgb, var(--lv) 75%, var(--t1)); }
 .sf-buttons .sf-button[data-role^='collab.effort.']:hover { background: color-mix(in srgb, var(--lv) 12%, transparent); }
-.sf-buttons .sf-button[data-role^='collab.effort.'][aria-pressed='true'] { background: color-mix(in srgb, var(--lv) 24%, transparent); box-shadow: inset 0 0 0 1px var(--lv); color: color-mix(in srgb, var(--lv) 70%, white); font-weight: 600; }
+.sf-buttons .sf-button[data-role^='collab.effort.'][aria-pressed='true'] { background: color-mix(in srgb, var(--lv) 24%, transparent); box-shadow: inset 0 0 0 1px var(--lv); color: var(--t1); font-weight: 600; }
