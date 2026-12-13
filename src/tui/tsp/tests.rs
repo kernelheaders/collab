@@ -3490,7 +3490,7 @@ fn a_tasks_way_to_master_is_one_kind_of_step() {
     let view = app.view();
     let main = view.regions()[0].unwrap();
     // every notice that is not a card is a work step, as a tool call's:
-    // a review and a merge as a claim and a task added (#18613)
+    // a review and a merge as a claim and a task added
     let kinds: Vec<&str> = main.child_nodes().iter().map(|n| n.kind()).collect();
     assert_eq!(kinds, ["tool"; 8]);
     let step = |main: &Node<Msg>, k: usize| {
@@ -5265,7 +5265,7 @@ fn a_restarted_openai_member_s_saved_share_renders_in_both_cards() {
 // Open the same three cards in Tern without any processes or account.
 // Run this ignored test binary in a Tern pane. Set NARROW=1 to constrain
 // each card, not the viewport; Tern scrolls its tray on a narrow viewport.
-// TERMINAL=1 shows the same scene with astra's terminal card open.
+// TERMINAL=1 shows the same scene with a member's terminal card open.
 #[test]
 #[ignore]
 fn tray_model_names_shot() {

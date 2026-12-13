@@ -366,7 +366,7 @@ fn move_lines_reads_the_mode_and_caller_from_each_hook_event() {
 
 /// A person's MCP tool that collab's server lists is asked of collab in
 /// each mode a main turn runs in, the mode said after MCP_ASK (Claude
-/// Code 2.1.345 passed it on in `can_use_tool`, task 1401); in plan mode
+/// Code 2.1.345 passed it on in `can_use_tool`); in plan mode
 /// and in a subagent it is refused. collab's own tools stay as they were.
 #[test]
 fn a_forwarded_mcp_call_is_asked_in_a_main_turn_and_refused_elsewhere() {

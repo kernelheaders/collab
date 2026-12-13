@@ -49,7 +49,7 @@ fn ballots_frame_cost() {
 
 /// A probe process opens the database once its lock is free. Under `cargo
 /// test`, another test's fork holds a copy of a released lock until it
-/// execs (#1222). A lock that is never released still fails after 5 s.
+/// execs. A lock that is never released still fails after 5 s.
 fn open_freed(dsn: &str) -> stoolap::Database {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -1333,7 +1333,7 @@ fn thought_lines_keep_names_and_markdown_muted_without_bold() {
         }
     }
     // a shut thought is one row; cut to it, or of more lines, it ends in ▸,
-    // which says a click opens it (#13896); one that fits whole has none
+    // which says a click opens it; one that fits whole has none
     let long = "I am checking whether the diff card can fold a long hunk behind a click before I answer";
     for (text, mark) in [(long.to_owned(), true), (format!("{long}\nmore"), true), ("short and whole".to_owned(), false)] {
         let j = app.entry("alice", Some(0), Kind::Thinking, text.clone(), String::new());
@@ -4114,7 +4114,7 @@ fn a_rule_s_ask_shows_the_change_and_allows_only_that_call() {
     let check = dir.path().join("check");
     std::fs::write(&check, "cargo test -q\n").unwrap();
     let rule = format!("collab's rule: {} is collab's, not yours to change: post what should change in it, or ask the person", check.display());
-    // Claude Code 2.1.340's request, as a probe got it (task 1224): the
+    // Claude Code 2.1.340's request, as a probe got it: the
     // hook's reason comes in decision_reason
     let ask = |app: &mut App, request: &str, tool: &str, input: &Value| {
         let m = serde_json::json!({"type": "control_request", "request_id": request, "request": {
@@ -7561,7 +7561,7 @@ fn after_a_restart_the_user_s_message_to_no_one_wakes_the_advisor_alone() {
     assert_eq!(app.wakes(), "a message wakes the advisor, who plans it; @name only that member");
     let (tx, rx) = std::sync::mpsc::channel();
     app.hub.set_listener(tx);
-    // a restart holds the wakes; then fable idle, the others not started
+    // a restart holds the wakes; then the advisor idle, the others not started
     app.waiting = true;
     app.agents[2].status = Status::Idle;
     let id = app.hub.post("semih", "say", "Bu test mesajıdır herkese gitti mi?").unwrap();

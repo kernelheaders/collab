@@ -84,7 +84,7 @@ impl App {
                     return self.info("/clear: the stream, the board and every member; /clear @name or @all: members only".into());
                 };
                 // no new conversation remembers a task the old one held; one
-                // in review is finished work and stays (semih #13299)
+                // in review is finished work and stays
                 let mut dropped = Vec::new();
                 if named.is_empty() {
                     let note = format!("@{human} cleared the board with /clear");

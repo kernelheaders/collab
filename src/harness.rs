@@ -482,7 +482,7 @@ pub struct SideQuestion<'a> {
 }
 
 /// The recap request's instructions; its one input is the records block
-/// in `<records>`, as the advisor approved them (task 1486).
+/// in `<records>`.
 pub const RECAP_PROMPT: &str = "The person stepped away from the group and returns now. \
 Write a recap of the group's state for the person. Use only the records. \
 Use at most 40 words in 1 or 2 plain sentences. Use no markdown. Keep task numbers. \

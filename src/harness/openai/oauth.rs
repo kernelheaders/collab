@@ -522,7 +522,7 @@ fn state_matches(query: &str, state: &str) -> bool {
 /// The page has Tern's setup screen look: the bloom logo (the same
 /// logo.svg, inline, as the page loads nothing), the word mark as in
 /// collab.css `collab.word`, a centred title and a note in a narrow column,
-/// left-aligned (#13644).
+/// left-aligned.
 const CALLBACK_PAGE: &str = concat!(
     r#"<!doctype html>
 <html lang="en">

@@ -661,7 +661,7 @@ impl App {
                 }
             } else {
                 // one row; a thought cut to it or of more lines ends in ▸,
-                // which says a click opens the rest (#13896)
+                // which says a click opens the rest
                 let (head, room) = (thought_head(text), body_w.saturating_sub(2));
                 if text.lines().nth(1).is_none() && unicode_width::UnicodeWidthStr::width(head) <= room {
                     l.push(Span::styled(head.to_owned(), quiet));

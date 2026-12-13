@@ -57,7 +57,7 @@ fn compare(source: &Database, restored: &Database) -> Result<()> {
     }
     let (through, _) = boundary(restored)?;
     // This copy is disposable. Verify the restored sequence before telling
-    // the user that the backup is safe for the request watermark (#1418).
+    // the user that the backup is safe for the request watermark (stoolap#1418).
     let id = restored.query_one::<i64, _>(
         "INSERT INTO openai_requests (name, session, turn, seq, kind, model, input, cached, output, reasoning, tries, ms) \
          VALUES ('backup check', 'backup check', 0, 0, 'turn', '', 0, 0, 0, 0, 0, 0) RETURNING id",

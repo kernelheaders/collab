@@ -689,7 +689,8 @@ fn wait_for_close(r: &mut impl BufRead) {
     assert_eq!(r.read_line(&mut line).unwrap(), 0, "unexpected request after failed startup: {line}");
 }
 
-/// agy runs a loaded session in the directory it began in (#14904): the
+/// agy runs a loaded session in the directory it began in, not the `cwd`
+/// that `session/load` gives: the
 /// member renamed, its worktree moved. collab opens it again in the new
 /// worktree and probes that session before any other prompt.
 #[cfg(unix)]

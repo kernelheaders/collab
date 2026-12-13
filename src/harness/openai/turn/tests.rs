@@ -1848,7 +1848,7 @@ fn a_plan_block_stands_between_its_tag_lines() {
 
 #[test]
 fn a_plan_block_shows_on_its_card_only_and_is_kept_whole() {
-    // Astra's 1162 walk: the plan showed twice, the first time with its
+    // as a member once saw it: the plan showed twice, the first time with its
     // tags. The deltas split a tag line, as the service may
     let dir = tempfile::tempdir().unwrap();
     let text = "Here it is.\n<proposed_plan>\n# Add x\n1. the lexer\n</proposed_plan>\nAsk me.";

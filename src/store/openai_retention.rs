@@ -650,8 +650,8 @@ fn a_span_is_known_past_its_member_s_newest_folded_request() {
     assert!(!store.request_span_known("bob", t - s * 5) && store.request_span_known("bob", t + s * 10));
 }
 
-/// Every statement of the summaries, planned on disk as the 1066 list
-/// plans the others. The folds and the delete read an id range; the reads
+/// Every statement of the summaries, planned on disk as
+/// `openai_plans` plans the others. The folds and the delete read an id range; the reads
 /// run at start and per counter read, not per message or frame.
 #[test]
 fn retention_statements_keep_their_indexes_on_disk() {

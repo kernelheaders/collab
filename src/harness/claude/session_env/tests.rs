@@ -2,7 +2,7 @@ use super::*;
 use std::io::Write as _;
 
 /// One start of the fake hook, as a plugin's SessionStart hook writes it
-/// (#16639): the same names each time, a path that differs by start.
+/// each start: the same names each time, a path that differs by start.
 fn hook(file: &Path, start: usize) {
     let block = format!("export FAKE_SESSION='s-1'\nexport FAKE_TRANSCRIPT='/tmp/t/{}.jsonl'\nexport FAKE_DATA=/tmp/data\n", start % 3);
     let mut f = fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
@@ -31,7 +31,7 @@ fn the_last_line_of_each_name_stays_in_their_order() {
 #[test]
 fn a_file_with_any_other_line_stays() {
     for text in [
-        // a repeat that changes what runs (#16679)
+        // a repeat that changes what runs
         "export PATH=\"$PATH:/x\"\nexport PATH=\"$PATH:/x\"\n",
         "export A=$HOME\nexport A=$HOME\n",
         "export A='1'\nexport A='1'\necho hi\n",

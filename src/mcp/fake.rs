@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! A fake MCP server on loopback for tests, answering as the recorded
-//! exchanges (task 1376) or as a test says.
+//! exchanges or as a test says.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -33,7 +33,7 @@ use serde_json::json;
 
 use super::Tool;
 
-/// The recorded `2025-11-25` exchanges (task 1376), from the spec.
+/// The recorded `2025-11-25` exchanges, from the spec.
 pub(crate) fn fixture() -> Value {
     serde_json::from_str(include_str!("../../tests/fixtures/mcp-streamable-http-2025-11-25.json")).unwrap()
 }

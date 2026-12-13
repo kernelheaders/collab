@@ -979,14 +979,14 @@ fn reads_how_an_oauth_login_pays_from_claude_auth_status() {
     null["subscriptionType"] = serde_json::Value::Null;
     assert_eq!(paid(&null), Paid::Api);
     // a subscription's own login (`claude auth login`, claude.ai), as
-    // recorded on 2.1.340 (#13275), only the fields read: the plan, not
+    // recorded on 2.1.340, only the fields read: the plan, not
     // "not known yet"
     let mut subscription = json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"});
     assert_eq!(paid(&subscription), Paid::Plan);
     // claude.ai with no plan was never seen: not known, not guessed
     subscription.as_object_mut().unwrap().remove("subscriptionType");
     assert_eq!(paid(&subscription), Paid::Unknown);
-    // a Console login by /login, as recorded (#13281), only the fields
+    // a Console login by /login, as recorded, only the fields
     // read: its status says no plan, and its init's key source pays the API
     let managed = json!({"loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty"});
     assert_eq!(paid(&managed), Paid::Unknown);
