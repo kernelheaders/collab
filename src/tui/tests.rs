@@ -4558,8 +4558,8 @@ fn spend_and_members_keep_api_estimates_and_limits_away_from_plan_usage() {
     app.crew = Some("ann".into());
     app.agents[0].carry(&[(90.29, 10_000)], None);
     let ledger = &app.hub.api_spend;
-    ledger.record("ann", Total { api: Estimate::count("gpt-5.4", 1, [300_000, 290_000, 1000], 300_000), plan_requests: 1 });
-    ledger.record("bob", Total { api: Estimate::count("unknown", 1, [100, 0, 10], 100), plan_requests: 0 });
+    ledger.record("ann", Total { api: Estimate::count("gpt-5.4", 1, [300_000, 290_000, 1000], 300_000), plan_requests: 1, tokens: [300_000, 290_000, 1000] });
+    ledger.record("bob", Total { api: Estimate::count("unknown", 1, [100, 0, 10], 100), plan_requests: 0, tokens: [100, 0, 10] });
     let epoch = ledger.select_api(true);
     let mut report = ApiLimits::default();
     report.requests.remaining = Some(17);
@@ -4607,9 +4607,9 @@ fn spend_and_members_keep_api_estimates_and_limits_away_from_plan_usage() {
     assert!(api_tokens_low(&ApiLimits { tokens: ApiLimit { limit: Some(1_000_000), remaining: Some(99_999), reset: None }, ..ApiLimits::default() }));
     assert!(!api_tokens_low(&newer));
     // an unpriced request never lets a member's value read as its whole cost
-    ledger.record("bob", Total { api: Estimate::default(), plan_requests: 1 });
+    ledger.record("bob", Total { plan_requests: 1, ..Total::default() });
     assert_eq!(app.spend_member_value(&app.agents[1]), "API · price unknown");
-    ledger.record("ann", Total { api: Estimate::count("unknown", 1, [100, 0, 10], 100), plan_requests: 0 });
+    ledger.record("ann", Total { api: Estimate::count("unknown", 1, [100, 0, 10], 100), plan_requests: 0, tokens: [100, 0, 10] });
     assert_eq!(app.spend_member_value(&app.agents[0]), "at least $0.11 API · 1 unpriced");
 
     // back on the plan: the plan's row and limits, no API dollars though

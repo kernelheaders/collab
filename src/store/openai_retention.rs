@@ -374,14 +374,9 @@ pub(super) fn add_spend(db: &Database, totals: &mut BTreeMap<String, Total>) -> 
     while rows.advance() {
         let r = rows.current_row();
         let n = |i| u64::try_from(int(r, i)).unwrap_or_default();
-        let total = totals.entry(text(r, 0).to_owned()).or_default();
-        if flag(r, 2) {
-            // The prices are linear in usage within a tier. There is no
-            // per-request fee here; the count preserves unpriced requests.
-            total.api.add(Estimate::count(text(r, 1), n(4), [n(5), n(6), n(7)], if flag(r, 3) { 272_001 } else { 0 }));
-        } else {
-            total.plan_requests = total.plan_requests.saturating_add(n(4));
-        }
+        // Each bucket already gives the tier for every request it folded.
+        let largest = if flag(r, 3) { 272_001 } else { 0 };
+        totals.entry(text(r, 0).to_owned()).or_default().add(Total::count(text(r, 1), flag(r, 2), n(4), [n(5), n(6), n(7)], largest));
     }
     rows.error().map_or(Ok(()), Err)
 }
@@ -408,7 +403,7 @@ fn a_rename_keeps_live_and_reopened_spend_across_colliding_folds() {
     let hub = crate::runtime::hub::Hub::new(store).unwrap();
     hub.load_api_spend().unwrap();
     let total = hub.api_spend.group();
-    assert_ne!(total, Default::default());
+    assert_eq!(total.tokens, [60, 0, 24]);
 
     // Fail after the raw update; the member's old name and raw rows must stay.
     db.execute("ALTER TABLE openai_spend_summary RENAME TO test_hidden_summary", ()).unwrap();
@@ -475,6 +470,7 @@ fn openai_spend_survives_every_detail_cut() {
         let before = session.api_spend_detail().unwrap();
         assert_eq!(before["ann"].api, per_row);
         assert_eq!(before["ann"].plan_requests, 2);
+        assert_eq!(before["ann"].tokens, [544_030, 272_012, 48]);
         assert_eq!(before["ann"].api.unpriced, 1);
         assert!(before["ann"].api.long_context);
         // One-row batches exercise upsert, including two rows in a key.
@@ -483,8 +479,7 @@ fn openai_spend_survives_every_detail_cut() {
             fold_batch(&db, id - 1, id, at, 1, |_| Ok(())).unwrap();
         }
         let after = session.api_spend().unwrap();
-        assert_eq!(before["ann"].api, after["ann"].api, "cut {cut}");
-        assert_eq!(before["ann"].plan_requests, after["ann"].plan_requests, "cut {cut}");
+        assert_eq!(before, after, "cut {cut}");
         db.close().unwrap();
     }
 }

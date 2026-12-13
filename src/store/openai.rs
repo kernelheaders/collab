@@ -371,14 +371,10 @@ impl Session {
     }
 
     fn record_openai_usage(&self, r: &Request, e: &Ended, route: crate::harness::openai::auth::Route) {
-        use crate::harness::openai::pricing::{Estimate, Total};
+        use crate::harness::openai::{auth::Route, pricing::Total};
         let Some(ledger) = &self.api_spend else { return };
         let usage = e.usage;
-        let total = if route == crate::harness::openai::auth::Route::Api {
-            Total { api: Estimate::count(r.model, 1, [usage.input, usage.cached, usage.output], usage.input), ..Total::default() }
-        } else {
-            Total { plan_requests: 1, ..Total::default() }
-        };
+        let total = Total::count(r.model, route == Route::Api, 1, [usage.input, usage.cached, usage.output], usage.input);
         ledger.record(r.name, total);
     }
 
@@ -392,18 +388,14 @@ impl Session {
     }
 
     pub(super) fn api_spend_detail(&self) -> Result<std::collections::BTreeMap<String, crate::harness::openai::pricing::Total>> {
-        use crate::harness::openai::pricing::{Estimate, Total};
+        use crate::harness::openai::pricing::Total;
         let mut rows = self.db.query(API_SPEND, ())?;
         let mut totals = std::collections::BTreeMap::<String, Total>::new();
         while rows.advance() {
             let r = rows.current_row();
             let n = |i| u64::try_from(int(r, i)).unwrap_or_default();
-            let total = totals.entry(text(r, 0).to_owned()).or_default();
-            if matches!(r.get(2), Some(Value::Boolean(true))) {
-                total.api.add(Estimate::count(text(r, 1), n(3), [n(4), n(5), n(6)], n(7)));
-            } else {
-                total.plan_requests = total.plan_requests.saturating_add(n(3));
-            }
+            let api = matches!(r.get(2), Some(Value::Boolean(true)));
+            totals.entry(text(r, 0).to_owned()).or_default().add(Total::count(text(r, 1), api, n(3), [n(4), n(5), n(6)], n(7)));
         }
         rows.error().map_or(Ok(totals), Err)
     }

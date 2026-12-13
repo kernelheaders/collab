@@ -442,11 +442,13 @@ fn paid_totals_from_the_request_rows_match_incremental_totals_after_reopen() {
     restored.replace(Session::new(db).unwrap().api_spend().unwrap());
     let stored = restored.member("ann");
     assert_eq!(stored, ledger.member("ann"));
+    assert_eq!(stored.tokens, [4_000_000, 3_920_000, 4_000_000]);
     assert_eq!((stored.plan_requests, stored.api.requests, stored.api.unpriced), (1, 3, 1));
     assert!(stored.api.long_context);
     assert_eq!(stored.api.dollars(), 19.8835);
     let group = restored.group();
     assert_eq!(group, ledger.group());
+    assert_eq!(group.tokens, [5_000_000, 4_900_000, 5_000_000]);
     assert_eq!((group.plan_requests, group.api.requests, group.api.unpriced), (1, 4, 2));
     assert_eq!(group.api.dollars(), 19.8835);
 }

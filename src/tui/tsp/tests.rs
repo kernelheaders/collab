@@ -3039,7 +3039,7 @@ fn the_api_view_has_no_plan_limit_or_plan_link() {
     let name = &app.agents[0].name;
     let ledger = &app.hub.api_spend;
     let epoch = ledger.select_api(true);
-    ledger.record(name, Total { api: Estimate::count("unknown", 1, [100, 0, 10], 100), plan_requests: 1 });
+    ledger.record(name, Total { api: Estimate::count("unknown", 1, [100, 0, 10], 100), plan_requests: 1, tokens: [100, 0, 10] });
     let mut report = ApiLimits::default();
     report.requests.remaining = Some(17);
     let attempt = ledger.capture(epoch, name).unwrap();
@@ -6954,7 +6954,7 @@ fn spend_puts_each_provider_under_its_heading() {
         }
         if alice == crate::harness::Kind::OpenAi {
             // a plan request and an API one, both earlier
-            app.hub.api_spend.record("alice", Total { api: Estimate::count("gpt-5.4", 1, [100, 0, 10], 100), plan_requests: 1 });
+            app.hub.api_spend.record("alice", Total { api: Estimate::count("gpt-5.4", 1, [100, 0, 10], 100), plan_requests: 1, tokens: [100, 0, 10] });
             app.hub.api_spend.select_api(api);
         }
         let Ok(mut term) = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 60));
@@ -7473,7 +7473,14 @@ fn mixed_spend_frame() {
         ..ApiLimits::default()
     };
     for name in ["astra", "luna", "sol"] {
-        ledger.record(name, Total { api: Estimate::count("gpt-6.2-sol", 40, [4_000_000, 3_600_000, 20_000], 120_000), plan_requests: 3 });
+        ledger.record(
+            name,
+            Total {
+                api: Estimate::count("gpt-6.2-sol", 40, [4_000_000, 3_600_000, 20_000], 120_000),
+                plan_requests: 3,
+                tokens: [4_000_000, 3_600_000, 20_000],
+            },
+        );
         ledger.report(ledger.capture(epoch, name).unwrap(), name, "gpt-6.2-sol", limits);
     }
     let n: u64 = std::env::var("FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(20_000);

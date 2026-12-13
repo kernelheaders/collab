@@ -38,12 +38,26 @@ struct Totals {
 pub(crate) struct Total {
     pub plan_requests: u64,
     pub api: Estimate,
+    /// Recorded input, its cached subset, and output.
+    pub tokens: [u64; 3],
 }
 
 impl Total {
-    fn add(&mut self, other: Self) {
+    pub(crate) fn count(model: &str, api: bool, requests: u64, [input, cached, output]: [u64; 3], largest: u64) -> Self {
+        let tokens = [input, cached.min(input), output];
+        if api {
+            Self { api: Estimate::count(model, requests, tokens, largest), tokens, ..Self::default() }
+        } else {
+            Self { plan_requests: requests, tokens, ..Self::default() }
+        }
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
         self.plan_requests = self.plan_requests.saturating_add(other.plan_requests);
         self.api.add(other.api);
+        for (sum, count) in self.tokens.iter_mut().zip(other.tokens) {
+            *sum = sum.saturating_add(count);
+        }
     }
 }
 
