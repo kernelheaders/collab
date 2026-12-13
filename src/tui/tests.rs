@@ -6,6 +6,37 @@ pub(super) fn app() -> App {
     App::offline(&["alice"])
 }
 
+fn measure_terminal_frame(app: &App) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| app.draw(f)).unwrap();
+    let n: u64 = std::env::var("COLLAB_BENCH_LOOPS").unwrap().parse().unwrap();
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = Instant::now();
+    for _ in 0..n {
+        term.draw(|f| app.draw(f)).unwrap();
+    }
+    let took = start.elapsed().as_nanos();
+    println!("COLLAB_BENCH {} {} {took}", crate::ALLOCS.load(Relaxed) - allocs, crate::ALLOC_BYTES.load(Relaxed) - bytes);
+}
+
+#[test]
+#[ignore = "measure on a quiet core"]
+fn brackets_frame_cost() {
+    let mut app = app();
+    app.entry("alice", Some(0), Kind::Text, "[".repeat(2_000), String::new());
+    measure_terminal_frame(&app);
+}
+
+#[test]
+#[ignore = "measure on a quiet core"]
+fn ballots_frame_cost() {
+    let mut app = app();
+    app.submit("/poll Build? | debug | release");
+    app.submit("/poll Tabs? | two | four");
+    measure_terminal_frame(&app);
+}
+
 /// A probe process opens the database once its lock is free. Under `cargo
 /// test`, another test's fork holds a copy of a released lock until it
 /// execs (#1222). A lock that is never released still fails after 5 s.
