@@ -247,6 +247,30 @@ fn acp_line_cost() {
     println!("acp_line: {took:?}, {allocs} allocations, {bytes} bytes per line");
 }
 
+/// What a call under a saved approval adds just before its body goes:
+/// one read of its warning, none kept.
+/// `cargo nextest run --run-ignored only saved_call_warning_cost --no-capture`.
+#[test]
+#[ignore]
+fn saved_call_warning_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let s = store();
+    let session = mcp_calls("ann");
+    // another tool's warning: the read finds its row's neighbor, not it
+    s.call_started(&session, "lost", "mcp__collab__fixture__other").unwrap();
+    s.mcp_unknown(&session, "lost", "mcp__collab__fixture__other", "unknown", true).unwrap();
+    // ROUNDS=0 against the default gives the instructions per read under `perf stat`
+    let rounds: u32 = std::env::var("ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(20_000);
+    let (allocs, bytes, at) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), Instant::now());
+    for _ in 0..rounds {
+        assert!(s.mcp_warning(&session, FULL).unwrap().is_none());
+    }
+    let rounds = rounds.max(1);
+    let took = at.elapsed() / rounds;
+    let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / u64::from(rounds), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / u64::from(rounds));
+    println!("saved_call_warning: {took:?}, {allocs} allocations, {bytes} bytes per call");
+}
+
 /// A new conversation asks the servers once and keeps what it lists; a
 /// second list (a reconnect) and a resume get the same bytes, asking
 /// nothing. A conversation from before collab kept offers lists none,
