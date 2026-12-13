@@ -331,13 +331,14 @@ an edit of a file in DATA outside member NAME's own worktree.",
 fn overview() -> String {
     let mut out =
         String::from("collab: a group for you and your Antigravity, Claude Code and OpenAI agents on one repository\n\nusage: collab [COMMAND] [ARGS]");
+    let width = COMMANDS.iter().map(|c| c.1.len()).max().unwrap_or(0) + 2;
     let mut section = "";
     for (s, name, line, _) in COMMANDS {
         if *s != section {
             section = s;
             out.push_str(&format!("\n\n{s}:"));
         }
-        out.push_str(&format!("\n  {name:<10}{line}"));
+        out.push_str(&format!("\n  {name:<width$}{line}"));
     }
     out.push_str("\n\ncollab help COMMAND shows a command's options and examples.");
     out
@@ -346,6 +347,18 @@ fn overview() -> String {
 /// A command's whole help.
 fn help_of(cmd: &str) -> Option<&'static str> {
     COMMANDS.iter().find(|c| c.1 == cmd).map(|c| c.3)
+}
+
+#[cfg(test)]
+#[test]
+fn the_overview_keeps_two_spaces_after_the_longest_name() {
+    let text = overview();
+    let mut columns = COMMANDS.iter().map(|(_, name, line, _)| {
+        let row = text.lines().find(|l| l.starts_with(&format!("  {name}  "))).unwrap_or_else(|| panic!("{name}"));
+        row.find(line).unwrap_or_else(|| panic!("{row}"))
+    });
+    let first = columns.next().unwrap();
+    assert!(columns.all(|c| c == first));
 }
 
 fn main() -> ExitCode {
