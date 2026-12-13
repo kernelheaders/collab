@@ -63,6 +63,7 @@ mod panels;
 mod preview;
 mod program_resume;
 pub mod prompt;
+mod recap;
 mod refs;
 mod render;
 mod secrets;
@@ -764,6 +765,7 @@ struct App {
     /// background when `#` is typed.
     gh_refs: std::cell::RefCell<refs::Cache>,
     preview: preview::State,
+    recap: recap::State,
 }
 
 const MAX_ENTRIES: usize = 20_000;
@@ -1075,6 +1077,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "clear every member's context, the stream and the board (open, claimed and scheduled tasks are dropped); /clear @ann: only ann's context. A member in a turn is cleared after it; tasks in review, finished tasks, branches and spend stay",
     ),
     ("/copy", "copy a recent message, or a code block, command, sha or link in it"),
+    ("/recap", "one line on what was merged, what runs and what waits for you since your last message"),
     ("/uses", "how often you used each command and button, kept on this machine only; the commands never used last"),
     ("/spend", "what the group spent: in all, a merge and a task on average, the limits, each day, each member's context, who worked when"),
     ("/tape", "the Work Tape: each member's calls and each task's stages in time; a member's name opens its stream"),

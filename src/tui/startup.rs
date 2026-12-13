@@ -505,6 +505,8 @@ impl App {
             let bloom = self.blooming().is_some();
             let ticks = self.sign_in.is_some() || self.agents.iter().any(|a| a.since.is_some()) || !self.hub.checks().is_empty() || bloom;
             let tick = drawn_at + Duration::from_millis(if bloom { 34 } else { 100 });
+            // an armed recap wakes the loop when the group has been settled long enough
+            let recap = self.recap_tick(Instant::now());
             let ev = if ticks {
                 // the spinner's comet steps a dot each 100ms
                 match rx.recv_timeout(tick.saturating_duration_since(std::time::Instant::now())) {
@@ -515,6 +517,12 @@ impl App {
                         skip = false;
                         continue;
                     }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else if let Some(left) = recap {
+                match rx.recv_timeout(left) {
+                    Ok(ev) => ev,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             } else {

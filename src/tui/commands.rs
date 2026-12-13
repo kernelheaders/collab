@@ -36,6 +36,8 @@ impl App {
             return;
         }
         self.surface.reset_recall();
+        // the person is here: no recap comes for what they see now
+        self.recap.disarm();
         // what Esc was put off for is written: the polls put off come back,
         // as Claude Code's question stays till it is answered
         if !self.tern {
@@ -128,6 +130,7 @@ impl App {
             "$" if !rest.is_empty() => self.shell(rest),
             // both screens list them in a panel
             "/help" => self.panel = Some((Panel::Keys, 0)),
+            "/recap" => self.recap(),
             "/copy" => {
                 self.copy_pick.clear();
                 self.panel = Some((Panel::Copy, 0));

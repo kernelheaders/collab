@@ -1,0 +1,176 @@
+use super::*;
+use crate::runtime::agents::TurnRetry::Never;
+
+fn notice(app: &mut App, kind: &str, body: &str, about: About) -> i64 {
+    let id = app.hub.notice_to(kind, body, None, about.clone()).unwrap();
+    app.posted(Posted { id, author: SYSTEM.into(), kind: kind.into(), body: body.into(), mentions: Vec::new(), about });
+    id
+}
+
+fn say(app: &mut App, author: &str, body: &str) -> i64 {
+    let id = app.hub.post(author, "say", body).unwrap();
+    app.posted(Posted { id, author: author.into(), kind: "say".into(), body: body.into(), mentions: Vec::new(), about: About::default() });
+    id
+}
+
+fn merged(app: &mut App, task: i64) -> i64 {
+    let body = "merged collab/alice into main (a..b): 1 file changed; main is 3 commits ahead of origin/main";
+    notice(app, "merge", body, About::of("alice", Some(task), Some("merge.ok")))
+}
+
+fn end(app: &mut App) {
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+}
+
+fn recaps(app: &App) -> Vec<String> {
+    app.entries.iter().filter(|e| e.topic == "recap").map(|e| e.text.clone()).collect()
+}
+
+/// A group with news for the person: task 5 merged, task 1 claimed by
+/// alice, a plan waiting for the person's verdict.
+fn news() -> App {
+    let mut app = super::super::tests::app();
+    say(&mut app, "semih", "@alice go on");
+    app.titles.insert(5, "Fix the lexer".into());
+    merged(&mut app, 5);
+    let id = app.hub.add_task("Parse tabs", "semih", None, &[], i64::MAX, &mut String::new()).unwrap().unwrap();
+    app.hub.write(|s| s.claim(id, "alice", &mut String::new())).unwrap();
+    app.review.formal_plans.insert(17, true);
+    app
+}
+
+#[test]
+fn recap_says_what_was_merged_what_runs_and_what_waits() {
+    let mut app = news();
+    let messages = app.hub.write(|s| s.message_count()).unwrap();
+    app.submit("/recap");
+    assert_eq!(recaps(&app), ["Merged #5 Fix the lexer · running #1 Parse tabs @alice · waiting for you: plan #17, 3 commits to push"]);
+    // the person's own: the group keeps no message of it
+    assert_eq!(app.hub.write(|s| s.message_count()).unwrap(), messages);
+    let mut read = String::new();
+    app.hub.board(&mut read).unwrap();
+    assert!(!read.contains("recap"));
+    // nothing came since: said so, with what still waits
+    app.submit("/recap");
+    assert_eq!(recaps(&app)[1], "No change since the last recap · waiting for you: plan #17, 3 commits to push");
+}
+
+#[test]
+fn recap_with_nothing_new_and_nothing_waiting_says_both() {
+    let mut app = super::super::tests::app();
+    say(&mut app, "semih", "@alice hi");
+    app.submit("/recap");
+    assert_eq!(recaps(&app), ["No change since your last message · nothing waits for you"]);
+}
+
+#[test]
+fn recap_is_cut_at_omps_limit_and_counts_what_it_left_out() {
+    let f = Facts {
+        merged: (1..=30).map(|n| (n, "A title forty characters long, all of it".into())).collect(),
+        waiting: vec!["plan #9".into()],
+        ..Facts::default()
+    };
+    let line = recap_line(&f, None);
+    assert!(line.chars().count() <= LIMIT, "{line}");
+    let (kept, more) = line.rsplit_once(" +").unwrap();
+    assert_eq!(kept.matches(", #").count() + 1 + more.parse::<usize>().unwrap(), 30, "{line}");
+    assert!(kept.ends_with("waiting for you: plan #9"), "{line}");
+}
+
+#[test]
+fn recap_masks_a_secret_in_a_task_title() {
+    let mut app = news();
+    app.titles.insert(5, "Rotate ghp_0123456789abcdefABCDEF0123456789abcd".into());
+    app.submit("/recap");
+    assert!(recaps(&app)[0].starts_with("Merged #5 Rotate ghp_…[secret] ·"), "{:?}", recaps(&app));
+}
+
+#[test]
+fn recap_comes_once_after_the_group_settles_for_the_idle_time() {
+    let mut app = news();
+    let t0 = Instant::now();
+    // nothing armed it yet, as after a restart
+    assert_eq!(app.recap_tick(t0), None);
+    end(&mut app);
+    assert_eq!(app.recap_tick(t0), Some(IDLE));
+    // a member at work holds it, and the wait starts again once it ends
+    app.agents[0].status = Status::Working;
+    assert_eq!(app.recap_tick(t0 + IDLE), None);
+    app.agents[0].status = Status::Idle;
+    assert_eq!(app.recap_tick(t0 + IDLE * 2), Some(IDLE));
+    assert!(recaps(&app).is_empty());
+    assert_eq!(app.recap_tick(t0 + IDLE * 3), None);
+    assert_eq!(recaps(&app).len(), 1);
+    // no news since: the next turn's end arms none, so no second one
+    end(&mut app);
+    assert_eq!(app.recap_tick(t0 + IDLE * 5), None);
+    assert_eq!(recaps(&app).len(), 1);
+    // news arms it again
+    say(&mut app, "alice", "@semih done");
+    end(&mut app);
+    assert!(app.recap_tick(t0 + IDLE * 6).is_some());
+}
+
+#[test]
+fn the_persons_input_disarms_the_recap() {
+    let mut app = news();
+    end(&mut app);
+    let t0 = Instant::now();
+    assert!(app.recap_tick(t0).is_some());
+    app.submit("/help");
+    assert_eq!(app.recap_tick(t0 + IDLE), None);
+    assert!(recaps(&app).is_empty());
+}
+
+#[test]
+fn the_closing_report_counts_as_the_recap() {
+    let mut app = news();
+    // the advisor's report turn ends: a summary came already
+    app.recap_turn_ended(true);
+    let t0 = Instant::now();
+    assert_eq!(app.recap_tick(t0), None);
+    end(&mut app);
+    assert_eq!(app.recap_tick(t0 + IDLE), None);
+    assert!(recaps(&app).is_empty());
+}
+
+#[test]
+fn off_stops_the_recap_on_its_own_but_not_the_command() {
+    let mut app = news();
+    app.recap.off = true;
+    end(&mut app);
+    assert_eq!(app.recap_tick(Instant::now()), None);
+    app.submit("/recap");
+    assert_eq!(recaps(&app).len(), 1);
+}
+
+/// The loop's check of an armed recap, run once per loop pass: TICKS of
+/// them (TICKS=0 for the setup alone, under perf).
+#[test]
+#[ignore = "measure on a quiet core"]
+fn recap_tick_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = news();
+    end(&mut app);
+    let t0 = Instant::now();
+    let n: u32 = std::env::var("TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(100_000);
+    let (a, b) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = Instant::now();
+    for k in 0..n {
+        assert!(std::hint::black_box(app.recap_tick(t0 + Duration::from_nanos(u64::from(k)))).is_some());
+    }
+    let n = f64::from(n.max(1));
+    eprintln!(
+        "{:.2} ns / {:.2} allocations / {:.2} bytes per tick",
+        start.elapsed().as_secs_f64() * 1e9 / n,
+        (crate::ALLOCS.load(Relaxed) - a) as f64 / n,
+        (crate::ALLOC_BYTES.load(Relaxed) - b) as f64 / n,
+    );
+}
+
+#[test]
+fn reads_the_push_count_of_a_merge_notice() {
+    assert_eq!(commits_ahead("merged collab/a into main (a..b): 1 file changed; main is 74 commits ahead of origin/main"), Some(74));
+    assert_eq!(commits_ahead("merged collab/a into main (a..b): 1 file changed; main is 1 commit ahead of origin/main"), Some(1));
+    assert_eq!(commits_ahead("merged collab/a into main (a..b): 1 file changed"), None);
+}

@@ -7702,7 +7702,7 @@ fn a_scene_draws_the_screen_without_running_anyone() {
     // the queue's row over the list: the person's post waits for the busy members
     // the / list: LIST_ROWS of it and how many more, the stream keeping its room
     let text = screen("commands", 110, 34, false).unwrap();
-    assert!(text.contains("› /task title") && !text.contains("/restart") && text.contains("of 31") && text.contains("↑↓ for the rest"), "{text}");
+    assert!(text.contains("› /task title") && !text.contains("/restart") && text.contains("of 32") && text.contains("↑↓ for the rest"), "{text}");
     // 10 rows leave the composer none under its rule: no panic
     for w in [40, 80, 120] {
         screen("commands", w, 10, false).unwrap();

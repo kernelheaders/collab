@@ -514,6 +514,7 @@ compact between turns to limit context growth.
 | `/spend`, `/tape` | open Spend; open the Work Tape of calls and task stages |
 | `/export 12`, `/export` | write task 12's thread or all messages to Markdown |
 | `/copy`, `/uses` | copy from a message or show command use |
+| `/recap` | write one line on what was merged, what runs and what waits for you |
 | `/help` | open this command and key reference |
 | `/quit` | stop all members and leave, without asking |
 
@@ -538,6 +539,14 @@ compact between turns to limit context growth.
 In Tern (`TERM_PROGRAM=tern`), collab uses Tern's own panels. In other
 terminals, collab draws its own panels. Set `COLLAB_MOUSE=0` to disable
 mouse capture in collab's terminal front end.
+
+When a member's turn ends with news for you and the group then stays
+idle for 240 seconds, collab writes one recap line at the end of the
+stream (`※ recap: …`). It says what was merged, what runs and what
+waits for you, and comes once until there is news again. Set
+`COLLAB_RECAP=0` to turn it off, or `COLLAB_RECAP_IDLE` to a number of
+seconds from 1 to 3600 to change the wait. `/recap` writes one at any
+time, also when it is off. Only you see the line: no member reads it.
 
 - Tern shows an address chip for a leading `@all`, or for a leading
   `@name` when that member is the only recipient.

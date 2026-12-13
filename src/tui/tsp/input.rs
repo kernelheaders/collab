@@ -579,6 +579,11 @@ impl App {
                 }
                 deadline = timeout.map(|t| Instant::now() + t);
             }
+            // an armed recap wakes the loop when the group has been settled long enough
+            if let Some(left) = self.recap_tick(Instant::now()) {
+                let at = Instant::now() + left;
+                deadline = Some(deadline.map_or(at, |d| d.min(at)));
+            }
             let input = s.next(deadline.map(|d| d.saturating_duration_since(Instant::now())));
             // only a wake before the deadline, with events that change nothing drawn, skips the frame
             let mut drawn = !matches!(input, Ok(None)) || self.sign_in.is_some() || deadline.is_some_and(|d| Instant::now() >= d);

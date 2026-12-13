@@ -373,6 +373,17 @@ impl App {
                 // work, even without chatPart. Keep the full receipt out.
                 ui::col().key(i).child(receipt).into()
             }
+            // omp's idle recap row: its history icon and the recap, dim and italic
+            Kind::Info if e.topic == "recap" => ui::row()
+                .key(i)
+                .role("omp.recap")
+                .prop("title", "Recap while you were away")
+                .gap(ui::Gap::Sm)
+                .prop("align", "start")
+                .prop("chatPart", "notice")
+                .child(ui::icon("history").key("icon"))
+                .child(ui::text(ui::span(e.text.clone()).style(ui::Token::Dim).style(ui::Token::Em)).key("text").prop("wrap", "word"))
+                .into(),
             // collab's own release, as omp's notice of its own: an icon, the
             // head in bold, then the rest; a new release's notes under it
             Kind::Info if e.topic == "update" || e.topic == "news" => {

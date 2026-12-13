@@ -123,6 +123,7 @@ impl App {
             phases: Default::default(),
             gh_refs: Default::default(),
             preview: State { quiet: true, _root: Some(dir) },
+            recap: Default::default(),
         })
     }
 }

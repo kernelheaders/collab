@@ -180,6 +180,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         phases: Default::default(),
         gh_refs: Default::default(),
         preview: Default::default(),
+        recap: recap::State::from_env(),
     };
     // a new group's rules, the corrections said most often; the person's
     // own edits stay

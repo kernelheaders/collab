@@ -331,6 +331,15 @@ impl App {
                     lines.extend(md(&e.detail, Style::default()));
                 }
             }
+            Kind::Info if e.topic == "recap" => {
+                // omp's idle recap: "※ recap: …", dim and italic
+                let style = dim.add_modifier(Modifier::ITALIC);
+                for (n, part) in super::wrap(&format!("recap: {}", e.text), body_w).into_iter().enumerate() {
+                    let mut line = if n == 0 { head("※", style) } else { vec![pad()] };
+                    line.push(Span::styled(part, style));
+                    lines.push(Line::from(line));
+                }
+            }
             Kind::Info if e.topic == "limit" => {
                 // the usage limit past its warning: a gauge, yellow, red once reached
                 let (said, rest) = e.text.split_once(" · ").unwrap_or((&e.text, ""));

@@ -762,6 +762,7 @@ impl App {
                     a.queue.push((0, harness::antigravity::PLAN_TURN.into()));
                 }
                 let report = self.report_turn_ended(&name, !is_error && !self.agents[i].stopped);
+                self.recap_turn_ended(report);
                 self.remove_sign_in_waiter(i);
                 // how it paid, before its end sends what waits and so
                 // starts its next turn

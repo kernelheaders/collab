@@ -92,7 +92,8 @@ pub(crate) fn report_notice(p: &Posted) -> bool {
     p.author == SYSTEM && matches!(p.kind.as_str(), "done" | "review" | "drop" | "check" | "merge") && p.about.task.is_some()
 }
 
-fn busy(agents: &[Agent]) -> bool {
+/// A member works, asks, joins or compacts.
+pub(crate) fn busy(agents: &[Agent]) -> bool {
     agents.iter().any(|a| !a.removed && (matches!(a.status, Status::Working | Status::Asking) || a.joining.is_some() || a.compacting))
 }
 
