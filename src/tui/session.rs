@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool) -> io::Result<bool> {
+pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, resume: Option<&ResumeToken>) -> io::Result<bool> {
     let mut tsp = tsp::connect();
     signin::in_tern(tsp.is_some());
     let start = if setup { setup::run(tsp.as_mut())? } else { setup::Start::Claude };
@@ -249,7 +249,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool) -> 
     let mut server = starting.0.take();
     let mut forced = false;
     let result = if let Some(session) = tsp {
-        app.run_tsp(session, rx, &mut server, &mut forced)
+        app.run_tsp(session, rx, &mut server, &mut forced, resume)
     } else {
         let mut term = ratatui::init();
         // a paste arrives whole, not as keys that would send each line; a

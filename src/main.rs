@@ -329,6 +329,11 @@ fn help_of(cmd: &str) -> Option<&'static str> {
 }
 
 fn main() -> ExitCode {
+    let resume = std::env::var_os(tui::ResumeToken::ENV).and_then(|value| {
+        // SAFETY: main has not started threads or child processes.
+        unsafe { std::env::remove_var(tui::ResumeToken::ENV) };
+        tui::ResumeToken::new(value)
+    });
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(String::as_str);
     // help on a command: `collab help up`, `collab up --help`; else the list
@@ -354,13 +359,13 @@ fn main() -> ExitCode {
         };
     }
     let result = match first {
-        Some("up") => up(&args[1..]),
-        None => up(&[]),
+        Some("up") => up(&args[1..], resume.as_ref()),
+        None => up(&[], resume.as_ref()),
         Some("--version" | "-V" | "version") if args.len() == 1 => {
             println!("collab {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Some(a) if a.starts_with("--") => up(&args),
+        Some(a) if a.starts_with("--") => up(&args, resume.as_ref()),
         Some("serve") if args.len() <= 2 => serve(args.get(1).map_or(".", String::as_str)),
         Some(c @ ("say" | "read" | "tasks")) => group(c, &args[1..]),
         Some("status") if args.len() <= 2 => status(&args[1..]),
@@ -392,7 +397,7 @@ fn main() -> ExitCode {
         Some("doctor") if args.len() <= 2 => doctor(args.get(1).map_or(".", String::as_str)),
         Some("retention") => retention(&args[1..]),
         // a directory named like a command is still the command
-        Some(d) if Path::new(d).is_dir() => up(&args),
+        Some(d) if Path::new(d).is_dir() => up(&args, resume.as_ref()),
         Some(c) if help_of(c).is_some() => Err(usage(c)),
         Some(c) => {
             eprintln!("collab: no command or directory {c:?}; collab help lists the commands");
@@ -469,7 +474,29 @@ fn warn_renamed_openai_env() {
     }
 }
 
-fn up(args: &[String]) -> std::io::Result<()> {
+/// Registration only names a plain `up`. Do not discard a startup option
+/// unless its effect is saved (the member list), or change the environment.
+fn can_report_resume(args: &[String], env_set: impl Fn(&str) -> bool) -> bool {
+    args.iter().filter(|arg| arg.starts_with('-')).all(|arg| arg == "--members")
+        && !["COLLAB_HOME", "COLLAB_OPENAI_URL", "COLLAB_OPENAI_TOKEN"].into_iter().any(env_set)
+}
+
+#[cfg(test)]
+#[test]
+fn program_resume_only_reports_starts_that_plain_up_can_restore() {
+    let eligible = |args: &[&str]| can_report_resume(&args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(), |_| false);
+    assert!(eligible(&[]));
+    assert!(eligible(&["/repo"]));
+    assert!(eligible(&["/repo", "--members", "ann,bob"]));
+    for option in ["--resume", "--permission-mode", "--model", "--future-option"] {
+        assert!(!eligible(&[option, "value"]), "{option}");
+    }
+    for key in ["COLLAB_HOME", "COLLAB_OPENAI_URL", "COLLAB_OPENAI_TOKEN"] {
+        assert!(!can_report_resume(&[], |k| k == key), "{key}");
+    }
+}
+
+fn up(args: &[String], resume: Option<&tui::ResumeToken>) -> std::io::Result<()> {
     warn_renamed_openai_env();
     let mut dir = ".";
     let mut members = None;
@@ -507,14 +534,20 @@ fn up(args: &[String]) -> std::io::Result<()> {
     if names.contains(&opts.human) {
         return Err(bad(format!("a member cannot be named {}: that is you", opts.human)));
     }
+    let resume = resume.filter(|_| can_report_resume(args, |key| std::env::var_os(key).is_some()));
     #[cfg(windows)]
-    windows_restarts()?;
-    if tui::run(paths, names, opts, setup)? {
+    windows_restarts(resume)?;
+    if tui::run(paths, names, opts, setup, resume)? {
         // the same command again, from the file a new build may have replaced
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            let err = std::process::Command::new(collab::platform::paths::exe()?).args(std::env::args_os().skip(1)).exec();
+            let mut cmd = std::process::Command::new(collab::platform::paths::exe()?);
+            cmd.args(std::env::args_os().skip(1));
+            if let Some(token) = resume {
+                token.for_restart(&mut cmd);
+            }
+            let err = cmd.exec();
             return Err(bad(format!("restart: {err}")));
         }
         // Windows has no exec: this one ends, freeing the database and the
@@ -533,13 +566,18 @@ const RESTART: i32 = 75;
 /// again, from the file a new build may have replaced, each time it ends
 /// asking for that; it ends as the child ends otherwise. The child goes on.
 #[cfg(windows)]
-fn windows_restarts() -> std::io::Result<()> {
+fn windows_restarts(resume: Option<&tui::ResumeToken>) -> std::io::Result<()> {
     const CHILD: &str = "COLLAB_GROUP_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return Ok(());
     }
     loop {
-        let status = std::process::Command::new(collab::platform::paths::exe()?).args(std::env::args_os().skip(1)).env(CHILD, "1").status()?;
+        let mut cmd = std::process::Command::new(collab::platform::paths::exe()?);
+        cmd.args(std::env::args_os().skip(1)).env(CHILD, "1");
+        if let Some(token) = resume {
+            token.for_restart(&mut cmd);
+        }
+        let status = cmd.status()?;
         if status.code() != Some(RESTART) {
             std::process::exit(status.code().unwrap_or(1));
         }

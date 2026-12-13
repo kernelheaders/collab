@@ -396,6 +396,7 @@ impl App {
         rx: Receiver<Ev>,
         server: &mut Option<crate::runtime::server::Server>,
         forced: &mut bool,
+        resume: Option<&crate::tui::ResumeToken>,
     ) -> io::Result<()> {
         self.tern = true;
         self.surface.no_tray = !s.caps().has_feature("tray");
@@ -421,6 +422,20 @@ impl App {
         // body's text size rather than the kit's 11.5 px
         s.stylesheet(sf, "collab", Some(SHEET)).map_err(io::Error::other)?;
         s.focus(sf, Some(EDITOR)).map_err(io::Error::other)?;
+        let resume = resume
+            .filter(|_| s.caps().term == "tern")
+            // A failed roster write can leave a different group on disk.
+            .filter(|_| {
+                let active = self.agents.iter().filter(|a| !a.removed).map(|a| a.name.as_str());
+                self.paths.last_members().is_some_and(|saved| saved.split(',').eq(active))
+            })
+            .filter(|token| match token.report(&self.paths.root) {
+                Ok(report) => s.write_raw(report.as_bytes()).is_ok(),
+                Err(reason) => {
+                    crate::log!("collab: Tern resume not registered: {reason}");
+                    false
+                }
+            });
         self.retitle();
         self.logo = logo_blob(&mut s);
         self.surface.spin = s.blob(SPIN.as_bytes().to_vec(), Some("image/svg+xml")).ok();
@@ -595,7 +610,7 @@ impl App {
         if gone {
             return closing.wait();
         }
-        let closed = self.close_tern(&mut s, sf, closing, forced);
+        let closed = self.close_tern(&mut s, sf, closing, forced, resume);
         let _ = s.write_raw(b"\x1b]7501;state=idle:app=collab\x1b\\");
         // tern acks the last frames late over ssh, after close's 50 ms
         // drain, and the shell prints them: read them here

@@ -59,6 +59,29 @@ fn help_lists_the_commands_and_shows_each() {
     assert!(collab(&["help", "mcp-server"]).1.starts_with("usage: collab mcp-server add NAME URL"));
 }
 
+#[cfg(unix)]
+#[test]
+fn program_resume_token_does_not_reach_a_child_or_change_non_tern_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let git = fixture.path().join("git");
+    let mark = fixture.path().join("child");
+    std::fs::write(&git, "#!/bin/sh\nif [ \"${OSC7577_TOKEN+x}\" ]; then echo present; else echo absent; fi > \"$PROBE\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |token: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_collab"));
+        cmd.env_clear().env("PATH", fixture.path()).env("HOME", fixture.path()).env("PROBE", &mark).current_dir(fixture.path()).arg("update");
+        if token {
+            cmd.env("OSC7577_TOKEN", "dummy-token-replace-me");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), "absent\n", "git inherited the token");
+        (out.status, out.stdout, out.stderr)
+    };
+    assert_eq!(run(false), run(true));
+}
+
 #[test]
 fn mcp_server_ignores_repository_settings_and_refuses_unattended_mutations() {
     let home = tempfile::tempdir().unwrap();

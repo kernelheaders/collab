@@ -503,6 +503,8 @@ In tern (`TERM_PROGRAM=tern`), each panel is a tern window. In other
 terminals, collab draws the same panels itself. `COLLAB_MOUSE=0` gives
 the mouse to the terminal.
 
+Tern can reopen a saved group after it restarts, but not after you exit Collab or if you started it with `COLLAB_HOME`, an OpenAI connection override, or options other than `--members`.
+
 From another shell in the same directory, or in a subdirectory, you can
 work with the running group:
 

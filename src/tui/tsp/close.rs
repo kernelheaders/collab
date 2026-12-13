@@ -82,7 +82,21 @@ impl App {
         View::new().main(ui::col().child(card))
     }
 
-    pub(super) fn close_tern(&mut self, s: &mut Session<Msg>, sf: Surface, closing: Closing, forced: &mut bool) -> io::Result<()> {
+    pub(super) fn close_tern(
+        &mut self,
+        s: &mut Session<Msg>,
+        sf: Surface,
+        closing: Closing,
+        forced: &mut bool,
+        resume: Option<&crate::tui::ResumeToken>,
+    ) -> io::Result<()> {
+        let clear_resume = |s: &mut Session<Msg>| {
+            if let Some(token) = resume
+                && let Ok(report) = token.clear()
+            {
+                let _ = s.write_raw(report.as_bytes());
+            }
+        };
         let start = Instant::now();
         let mut animate = self.close_screen.confirmed;
         let mut result = None;
@@ -120,6 +134,11 @@ impl App {
                 shown = Some((mask, line, visible));
             }
             if done {
+                // /quit and /exit also set quit, but do not animate a
+                // confirmation. Terminal loss returns through a different arm.
+                if self.quit && !self.restart {
+                    clear_resume(s);
+                }
                 return result.unwrap_or(Ok(()));
             }
             let wait = frame.and_then(|f| f.next).map_or(Duration::from_millis(if animate { 20 } else { 100 }), |at| at.saturating_sub(start.elapsed()));
@@ -128,6 +147,9 @@ impl App {
                     if let Some(k) = key_event(&k).filter(|&k| crate::tui::close_screen::force_key(k)) {
                         if closing.abort(k) {
                             *forced = true;
+                            if self.quit && !self.restart {
+                                clear_resume(s);
+                            }
                             return Ok(());
                         }
                         // The workers finished. Skip the remaining frames.
@@ -153,6 +175,53 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    mod peer {
+        use super::*;
+        use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+        use tern_sdk::term::Terminal;
+
+        #[derive(Default)]
+        pub(super) struct Peer {
+            input: VecDeque<&'static [u8]>,
+            pub(super) output: Vec<u8>,
+            pub(super) send_gone: bool,
+            pub(super) read_gone: bool,
+        }
+
+        pub(super) struct Tern(pub(super) Rc<RefCell<Peer>>);
+
+        impl Terminal for Tern {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+                const GONE: &[u8] = b"\x1b_tsp;e;{\"ev\":\"gone\",\"sf\":\"s1\",\"ids\":[\"s1\"]}\x1b\\";
+                let mut peer = self.0.borrow_mut();
+                if peer.output.is_empty() {
+                    peer.input.push_back(b"\x1b_tsp;r;{\"r\":\"hello\",\"v\":1,\"term\":\"tern\",\"apc\":65536,\"credits\":32,\"cols\":100}\x1b\\");
+                }
+                if peer.send_gone && bytes.starts_with(b"\x1b_tsp;f;") && !peer.read_gone && !peer.input.contains(&GONE) {
+                    peer.input.push_back(GONE);
+                }
+                peer.output.extend_from_slice(bytes);
+                Ok(())
+            }
+
+            fn read(&mut self, buf: &mut [u8], wait: Option<Duration>) -> io::Result<Option<usize>> {
+                let mut peer = self.0.borrow_mut();
+                if let Some(next) = peer.input.pop_front() {
+                    peer.read_gone |= next.windows(4).any(|w| w == b"gone");
+                    buf[..next.len()].copy_from_slice(next);
+                    return Ok(Some(next.len()));
+                }
+                // Do not send EOF to bail out of a missed gone event.
+                if peer.send_gone {
+                    return Err(io::Error::other("unexpected read from the scripted peer"));
+                }
+                thread::sleep(wait.unwrap_or_default());
+                Ok(None)
+            }
+        }
+    }
 
     #[test]
     fn exit_and_ctrl_d_use_one_confirmation_and_back_keeps_the_draft() {
@@ -258,13 +327,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn gone_closes_a_working_group_and_releases_the_database() {
+        use peer::{Peer, Tern};
         use std::{
             cell::RefCell,
-            collections::VecDeque,
             process::{Command, Stdio},
             rc::Rc,
         };
-        use tern_sdk::term::Terminal;
 
         const TEST: &str = "tui::tsp::close::tests::gone_closes_a_working_group_and_releases_the_database";
         const PROBE: &str = "COLLAB_TEST_TERN_GONE_DSN";
@@ -275,39 +343,9 @@ mod tests {
             return;
         }
 
-        #[derive(Default)]
-        struct Peer {
-            input: VecDeque<&'static [u8]>,
-            output: Vec<u8>,
-            read_gone: bool,
-        }
-        struct Tern(Rc<RefCell<Peer>>);
-        impl Terminal for Tern {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-                const GONE: &[u8] = b"\x1b_tsp;e;{\"ev\":\"gone\",\"sf\":\"s1\",\"ids\":[\"s1\"]}\x1b\\";
-                let mut peer = self.0.borrow_mut();
-                if peer.output.is_empty() {
-                    peer.input.push_back(b"\x1b_tsp;r;{\"r\":\"hello\",\"v\":1,\"term\":\"tern\",\"apc\":65536,\"credits\":32,\"cols\":100}\x1b\\");
-                }
-                if bytes.starts_with(b"\x1b_tsp;f;") && !peer.read_gone && !peer.input.contains(&GONE) {
-                    peer.input.push_back(GONE);
-                }
-                peer.output.extend_from_slice(bytes);
-                Ok(())
-            }
-
-            fn read(&mut self, buf: &mut [u8], _: Option<Duration>) -> io::Result<Option<usize>> {
-                let mut peer = self.0.borrow_mut();
-                if let Some(next) = peer.input.pop_front() {
-                    peer.read_gone |= next.windows(4).any(|w| w == b"gone");
-                    buf[..next.len()].copy_from_slice(next);
-                    return Ok(Some(next.len()));
-                }
-                // Do not send EOF to bail out of a missed gone event.
-                Err(io::Error::other("unexpected read from the scripted peer"))
-            }
-        }
-        let peer = Rc::new(RefCell::new(Peer::default()));
+        let mut scripted = Peer::default();
+        scripted.send_gone = true;
+        let peer = Rc::new(RefCell::new(scripted));
         let session = Session::with_terminal(Tern(peer.clone()), Options::new().app("collab").record(None)).unwrap().unwrap();
         let mut app = crate::tui::tests::app();
         let (hub, server) = crate::runtime::server::start(&app.paths).unwrap();
@@ -336,14 +374,19 @@ mod tests {
         let (_tx, rx) = mpsc::channel();
         let mut server = Some(server);
         let mut forced = false;
-        let result = app.run_tsp(session, rx, &mut server, &mut forced);
+        let token = crate::tui::ResumeToken::new("dummy-token-replace-me".into()).unwrap();
+        app.sync_roster();
+        let result = app.run_tsp(session, rx, &mut server, &mut forced, Some(&token));
         if result.is_err() {
             let _ = crate::platform::proc::kill_group(shell.id());
         }
         result.unwrap();
         assert!(server.is_none() && hub.is_stopping() && !forced);
         assert!(peer.borrow().read_gone);
-        assert!(!String::from_utf8_lossy(&peer.borrow().output).contains("Closing Collab"));
+        let transcript = String::from_utf8_lossy(&peer.borrow().output).into_owned();
+        assert_eq!(transcript.matches("\x1b]7577;").count(), 1);
+        assert!(!transcript.contains(":clear=1:"));
+        assert!(!transcript.contains("Closing Collab"));
         let until = Instant::now() + Duration::from_secs(5);
         while shell.try_wait().unwrap().is_none() {
             assert!(Instant::now() < until, "shell group did not stop");
@@ -357,5 +400,54 @@ mod tests {
         }
         let probe = Command::new(std::env::current_exe().unwrap()).args(["--exact", TEST]).env(PROBE, &app.paths.dsn).output().unwrap();
         assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stdout));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn program_resume_requires_a_current_roster_and_clears_only_after_user_exit() {
+        use peer::{Peer, Tern};
+        use std::{cell::RefCell, rc::Rc};
+
+        let secret = "dummy-token-replace-me";
+        let token = crate::tui::ResumeToken::new(secret.into()).unwrap();
+        for (has_token, saved, restart, confirm) in
+            [(true, true, false, true), (true, true, false, false), (true, true, true, false), (false, true, false, true), (true, false, false, true)]
+        {
+            let peer = Rc::new(RefCell::new(Peer::default()));
+            let session = Session::with_terminal(Tern(peer.clone()), Options::new().app("collab").record(None)).unwrap().unwrap();
+            let mut app = crate::tui::tests::app();
+            let (hub, server) = crate::runtime::server::start(&app.paths).unwrap();
+            app.hub = hub;
+            if !saved {
+                app.paths.keep_members(&["bob".into()]).unwrap();
+                // Block the atomic write without making the old roster unreadable.
+                std::fs::create_dir(app.paths.data.join("members.new")).unwrap();
+            }
+            app.sync_roster();
+            assert_eq!(app.paths.last_members().as_deref(), Some(if saved { "alice" } else { "bob" }));
+            if confirm {
+                app.ask_to_close();
+                app.close_key(CLOSE);
+            } else {
+                app.submit(if restart { "/restart" } else { "/quit" });
+            }
+            let (_tx, rx) = mpsc::channel();
+            app.run_tsp(session, rx, &mut Some(server), &mut false, has_token.then_some(&token)).unwrap();
+            let transcript = String::from_utf8_lossy(&peer.borrow().output).into_owned();
+            let reports = transcript.matches("\x1b]7577;").count();
+            let registered = has_token && saved;
+            assert_eq!(
+                reports,
+                if !registered {
+                    0
+                } else if restart {
+                    1
+                } else {
+                    2
+                }
+            );
+            assert_eq!(transcript.contains(":clear=1:"), registered && !restart);
+            assert!(!transcript.contains(secret));
+        }
     }
 }

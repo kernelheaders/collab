@@ -55,7 +55,7 @@ fn run_with_member_event(app: &mut App, tray: bool, mut events: Script, member: 
     let peer = Rc::new(RefCell::new(Peer { input, ..Peer::default() }));
     let (tx, rx) = mpsc::sync_channel(0);
     let session = Session::with_terminal(Fake(peer.clone(), tx, member), options().record(None)).unwrap().unwrap();
-    app.run_tsp(session, rx, &mut Some(server), &mut false).unwrap();
+    app.run_tsp(session, rx, &mut Some(server), &mut false, None).unwrap();
     peer.borrow().output.iter().map(|bytes| String::from_utf8_lossy(bytes).into_owned()).collect()
 }
 

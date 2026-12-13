@@ -61,6 +61,7 @@ mod model_picker;
 pub mod nocommit;
 mod panels;
 mod preview;
+mod program_resume;
 pub mod prompt;
 mod refs;
 mod render;
@@ -80,6 +81,7 @@ pub(crate) use crate::platform::paths::{NAME_FILE, TITLE_FILE};
 pub(crate) use crate::text::base64;
 use context::*;
 use preview::*;
+pub use program_resume::ResumeToken;
 use render::*;
 pub use session::run;
 use spend::*;
@@ -1154,7 +1156,7 @@ pub fn try_screen(scene: &str) -> io::Result<()> {
     // in tern, its surface: the same scene as tern shows a group
     if let Some(session) = tsp::connect() {
         let _keep = tx;
-        return app.run_tsp(session, rx, &mut None, &mut false);
+        return app.run_tsp(session, rx, &mut None, &mut false, None);
     }
     let mut term = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), crossterm::event::EnableBracketedPaste, crossterm::event::EnableMouseCapture);
