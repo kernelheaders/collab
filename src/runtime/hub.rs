@@ -31,11 +31,13 @@ use crate::store::{Measured, OpenPoll, Session};
 
 mod plan_delegation;
 mod polls;
+mod questions;
 mod report;
 mod review;
 
 pub(crate) use plan_delegation::{MemberPlanVerdict, named_plan_task};
 use polls::poll_voters;
+pub(crate) use questions::Ask;
 #[cfg(all(test, unix))]
 pub(crate) use report::INSTRUCTION as REPORT_INSTRUCTION;
 pub(crate) use report::{ReportWake, busy, git_out_within, in_head, report_notice};
@@ -820,7 +822,8 @@ impl Hub {
         let mut mentions = Vec::new();
         // collab's own notices name members but are not addressed to them,
         // other than the one it wakes; a name quoted or in code is not addressed
-        let scan = if author == SYSTEM || report { String::new() } else { unquoted(body) };
+        let directed = kind == "ask";
+        let scan = if author == SYSTEM || report || directed { String::new() } else { unquoted(body) };
         let mut named = Vec::new();
         for_each_mention(&scan, |n| named.push(n.to_owned()));
         if report {
@@ -831,7 +834,7 @@ impl Hub {
         // name, as "@types/node", does not make it to no one)
         let to_all = named.iter().any(|n| n == "all");
         let person = author != SYSTEM && (kind == "say" || st.person.as_deref() == Some(author));
-        if person && !named.iter().any(|n| addressed(&st, n)) {
+        if person && !directed && !named.iter().any(|n| addressed(&st, n)) {
             named.push("all".to_owned());
         }
         let mut each = |name: &str| {

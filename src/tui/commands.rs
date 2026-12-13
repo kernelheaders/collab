@@ -551,6 +551,9 @@ impl App {
         };
         self.withdraw_asks(i);
         self.agents[i].remove();
+        if let Err(e) = self.hub.close_member_question(name, &self.opts.human) {
+            self.error(format!("could not close @{name}'s question: {e}"));
+        }
         self.forget_context_selection(i);
         self.sync_roster();
         // its dropped connection keeps what it held: this takes it

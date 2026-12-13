@@ -131,6 +131,9 @@ impl App {
     }
 
     pub(super) fn posted(&mut self, p: Posted) {
+        if p.kind == "ask" {
+            self.refresh_questions();
+        }
         // a measurement changes no board line: the Tasks panel's lines again
         if p.kind == "metric" {
             self.phases.borrow_mut().0.clear();
@@ -256,7 +259,7 @@ impl App {
         // as it names one that says @all: only the latter's body addresses
         // someone; one with no @ is read no further
         let to_all = |p: &Posted| p.mentions.iter().any(|m| m == "all") && (!p.body.contains('@') || !self.hub.addresses(&p.body));
-        let all = p.author == human && (p.mentions.is_empty() || to_all(&p));
+        let all = p.author == human && p.kind != "ask" && (p.mentions.is_empty() || to_all(&p));
         // a member's design that mentions no one is for the advisors
         // alone: it wakes no one when none runs, nor when its author is
         // one, whose design is for the others to read
@@ -282,7 +285,7 @@ impl App {
         // a post an idle member got at once cannot be taken back; one that
         // waits (a turn under way, a restart) the dock's queue row shows
         let got = !self.waiting && !self.paused && targets.iter().any(|&i| !matches!(self.agents[i].status, Status::Working | Status::Asking));
-        if p.author == human && got {
+        if p.author == human && (got || p.kind == "ask") {
             self.delivery.reached.insert(p.id);
         }
         let whom = if plan {
@@ -1019,6 +1022,26 @@ impl App {
     /// read: else an old review's wake comes for a task done long before.
     pub(super) fn unread_wakes(&self, told: &mut Vec<(String, i64, String)>) {
         told.retain(|(name, about, _)| *about == 0 || self.hub.write(|s| s.seen_of(name)).is_ok_and(|seen| *about > seen));
+    }
+
+    pub(super) fn recover_question_answers(&mut self, told: &mut Vec<(String, i64, String)>) {
+        match self.hub.read(|s| s.unread_question_answers()) {
+            Ok(answers) => {
+                for (member, id, body) in answers {
+                    if !told.iter().any(|(name, about, _)| *name == member && *about == id) {
+                        told.push((member, id, format!("[collab] #{id}: {body}{}", agents::READ_FIRST)));
+                    }
+                }
+            }
+            Err(e) => self.error(format!("could not read saved question answers: {e}")),
+        }
+    }
+
+    pub(super) fn refresh_questions(&mut self) {
+        match self.hub.read(|s| s.pending_questions()) {
+            Ok(questions) => self.questions = questions,
+            Err(e) => self.error(format!("could not read saved questions: {e}")),
+        }
     }
 
     /// Retry on a member's failed turn: it is told to go on where it

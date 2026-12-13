@@ -108,6 +108,7 @@ impl App {
             settled: HashSet::new(),
             put_off: HashSet::new(),
             poll_at: (0, 0),
+            questions: Vec::new(),
             delivery: delivery::State::new(mpsc::channel().0),
             checked: None,
             rules_said: Ok(Vec::new()),

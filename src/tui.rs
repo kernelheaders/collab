@@ -750,6 +750,8 @@ struct App {
     put_off: HashSet<i64>,
     /// The poll over the composer and the option its ❯ is on.
     poll_at: (i64, usize),
+    /// Pending user questions. Refresh on a question event, never on a frame.
+    questions: Vec<store::questions::PendingQuestion>,
     delivery: delivery::State,
     checked: Option<std::time::Instant>,
     /// What the last group check said of the rules file: why it cannot be

@@ -161,6 +161,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         settled: HashSet::new(),
         put_off: HashSet::new(),
         poll_at: (0, 0),
+        questions: Vec::new(),
         delivery: delivery::State::new(agent_tx),
         checked: None,
         rules_said: Ok(Vec::new()),
@@ -223,11 +224,13 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     // a poll waits on the person's vote too
     app.hub.set_person(&app.opts.human);
     app.sync_roster();
+    app.refresh_questions();
     // what members were told while a restart waited
     let wakes = app.paths.data.join(WAKES_FILE);
     let mut told: Vec<(String, i64, String)> =
         std::fs::read_to_string(&wakes).map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default();
     app.unread_wakes(&mut told);
+    app.recover_question_answers(&mut told);
     app.recover_member_plans(&mut told);
     let _ = std::fs::remove_file(&wakes);
     let restarted = app.paths.data.join(RESTARTED_FILE);

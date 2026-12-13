@@ -32,6 +32,7 @@ pub(super) const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS polls (id INTEGER PRIMARY KEY, author TEXT NOT NULL, question TEXT NOT NULL, options TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open')",
     "CREATE TABLE IF NOT EXISTS votes (id INTEGER PRIMARY KEY AUTO_INCREMENT, poll INTEGER NOT NULL, voter TEXT NOT NULL, choice INTEGER NOT NULL, reason TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS votes_poll ON votes (poll)",
+    "CREATE TABLE IF NOT EXISTS pending_questions (id INTEGER PRIMARY KEY, member TEXT NOT NULL UNIQUE, questions TEXT NOT NULL)",
     // a member's measurement on a task, at its branch's commit (poll 11)
     "CREATE TABLE IF NOT EXISTS metrics (id INTEGER PRIMARY KEY AUTO_INCREMENT, task INTEGER NOT NULL, author TEXT NOT NULL, name TEXT NOT NULL, \
      value FLOAT NOT NULL, unit TEXT, sha TEXT, note TEXT, at TIMESTAMP DEFAULT NOW())",

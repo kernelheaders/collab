@@ -1005,6 +1005,32 @@ impl Conn {
                     }
                 }
             }
+            "ask" => {
+                if !cfg!(test) {
+                    return Err("Ask is not available until both front ends can answer it.".into());
+                }
+                #[derive(Deserialize)]
+                struct AskArgs {
+                    questions: Vec<crate::store::questions::Question>,
+                }
+                let a: AskArgs = args(call.arguments).map_err(bad)?;
+                crate::store::questions::validate(&a.questions)?;
+                use crate::runtime::hub::Ask;
+                match self.hub.open_question(&self.name, &a.questions, || stop.is_some_and(|flag| flag.load(Ordering::Acquire))).map_err(db)? {
+                    Ask::Sent(id) => {
+                        let _ = write!(b.text, "Question #{id} sent. The answer comes as a message. End your turn.");
+                        Ok(Some(true))
+                    }
+                    Ask::Pending(id) => {
+                        let _ = write!(b.text, "Question #{id} is still open. End your turn. Its answer wakes you.");
+                        Ok(Some(false))
+                    }
+                    Ask::Stopped => {
+                        b.text.push_str("Stopped. No question was sent.");
+                        Ok(Some(false))
+                    }
+                }
+            }
             "poll" => {
                 let a: PollArgs = args(call.arguments).map_err(bad)?;
                 if let Some(id) = a.close {

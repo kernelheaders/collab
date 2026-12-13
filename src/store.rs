@@ -39,6 +39,7 @@ mod openai_plans;
 pub mod openai_retention;
 mod plan_delegation;
 mod query;
+pub(crate) mod questions;
 mod report;
 mod schema;
 mod tasks;
@@ -1046,6 +1047,7 @@ impl Session {
             "UPDATE metrics SET author = $2 WHERE author = $1",
             "UPDATE votes SET voter = $2 WHERE voter = $1",
             "UPDATE polls SET author = $2 WHERE author = $1",
+            "UPDATE pending_questions SET member = $2 WHERE member = $1",
             if undo {
                 "DELETE FROM renames WHERE id = (SELECT MAX(id) FROM renames WHERE old = $2 AND new = $1)"
             } else {

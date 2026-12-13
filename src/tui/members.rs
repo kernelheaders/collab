@@ -58,6 +58,9 @@ impl App {
         if !self.agents[i].clear() {
             return self.info(format!("@{name} starts a new conversation once its turn ends"));
         }
+        if let Err(e) = self.hub.close_member_question(&name, &self.opts.human) {
+            self.error(format!("could not close @{name}'s question: {e}"));
+        }
         if let Err(e) = self.hub.write(|s| s.forget_session(&name)) {
             self.error(format!("could not forget @{name}'s session: {e}"));
         }
