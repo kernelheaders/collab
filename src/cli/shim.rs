@@ -39,7 +39,16 @@ pub fn ask(paths: &Paths, name: &str, cmd: &str, arg: &str, body: &str) -> io::R
     let arg = if cmd == "say" { body.len().to_string() } else { arg.to_owned() };
     sock.write_all(format!("{name} {cmd} {arg}\n").as_bytes())?;
     sock.write_all(body.as_bytes())?;
-    ipc::shutdown_write(&sock)?;
+    read_answer(sock)
+}
+
+fn read_answer(mut sock: Stream) -> io::Result<String> {
+    if let Err(e) = ipc::shutdown_write(&sock) {
+        // macOS can report NotConnected after the peer has sent its answer and closed.
+        if !cfg!(unix) || e.kind() != io::ErrorKind::NotConnected {
+            return Err(e);
+        }
+    }
     let mut out = String::new();
     io::Read::read_to_string(&mut sock, &mut out)?;
     match out.strip_prefix("error: ") {
@@ -88,5 +97,18 @@ fn relay(from: &mut impl io::Read, to: &mut impl Write) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_answer_after_the_peer_closes() {
+        let (client, mut peer) = Stream::pair().unwrap();
+        peer.write_all(b"answer").unwrap();
+        drop(peer);
+        assert_eq!(read_answer(client).unwrap(), "answer");
     }
 }
