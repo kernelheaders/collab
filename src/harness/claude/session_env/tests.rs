@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write as _;
 
 /// One start of the fake hook, as a plugin's SessionStart hook writes it
 /// (#16639): the same names each time, a path that differs by start.
@@ -157,10 +158,116 @@ fn a_session_dir_comes_from_the_members_own_config() {
     let paths = Paths::new(home.path().to_owned(), home.path().join("group.sock"));
     fs::create_dir_all(paths.data.join("env")).unwrap();
     fs::write(paths.data.join("env").join("ann"), "export CLAUDE_CONFIG_DIR=/cfg/ann\n").unwrap();
-    assert_eq!(dir(&paths, "ann", "abc-1"), Some(PathBuf::from("/cfg/ann/session-env/abc-1")));
+    let cwd = Path::new("/work/ann");
+    assert_eq!(dir(&paths, "ann", cwd, "abc-1"), Some(PathBuf::from("/cfg/ann/session-env/abc-1")));
     // an id that would name another directory names none
-    assert_eq!(dir(&paths, "ann", "../x"), None);
-    assert_eq!(dir(&paths, "ann", ""), None);
+    assert_eq!(dir(&paths, "ann", cwd, "../x"), None);
+    assert_eq!(dir(&paths, "ann", cwd, ""), None);
+    // a relative path is from where the member runs, as its Claude Code
+    // reads it; doctor looks there too
+    fs::write(paths.data.join("env").join("ann"), "CLAUDE_CONFIG_DIR=cfg\n").unwrap();
+    assert_eq!(dir(&paths, "ann", cwd, "abc-1"), Some(PathBuf::from("/work/ann/cfg/session-env/abc-1")));
+    fs::create_dir_all(paths.data.join("worktrees").join("ann")).unwrap();
+    assert!(configs(&paths).contains(&paths.data.join("worktrees").join("ann").join("cfg")));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_new_file_is_only_the_users_before_it_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("x.sh");
+    fs::write(&file, "export A='1'\nexport A='1'\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut seen = None;
+    let look = |at: At| {
+        if let At::Created(tmp) = at {
+            let m = fs::metadata(tmp).unwrap();
+            seen = Some((m.permissions().mode() & 0o777, m.len()));
+        }
+    };
+    assert_eq!(replace(&file, look), Some(13));
+    assert_eq!(seen, Some((0o600, 0)));
+    // the file it replaces keeps its permissions
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o644);
+}
+
+#[cfg(unix)]
+#[test]
+fn lines_added_while_a_file_is_replaced_stay() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("x.sh");
+    fs::write(&file, "export A='1'\nexport A='1'\n").unwrap();
+    // a claude outside collab appends after the check, before the rename
+    let added = |at: At| {
+        if let At::Checked = at {
+            fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"export B='2'\n").unwrap();
+        }
+    };
+    assert_eq!(replace(&file, added), Some(26));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "export A='1'\nexport B='2'\n");
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
+}
+
+/// The window that stays open: from the check to the moment the lines
+/// added to the old file are in the new one. A program that opened the
+/// old file in it and writes after it loses its lines.
+/// `taskset -c 2 cargo nextest run --cargo-quiet -E 'test(replace_window)' --run-ignored only --no-capture`
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn replace_window() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("x.sh");
+    let mut runs: Vec<std::time::Duration> = (0..2000)
+        .map(|_| {
+            fs::write(&file, "export A='1'\nexport A='1'\n").unwrap();
+            let mut from = None;
+            let mut took = None;
+            replace(&file, |at| match at {
+                At::Checked => from = Some(std::time::Instant::now()),
+                At::Moved => took = from.map(|f| f.elapsed()),
+                At::Created(_) => {}
+            });
+            took.unwrap()
+        })
+        .collect();
+    runs.sort();
+    println!("check to moved: median {:?}, p99 {:?}, max {:?}", runs[1000], runs[1980], runs[1999]);
+}
+
+#[cfg(unix)]
+#[test]
+fn no_fifo_socket_or_folder_blocks_a_read() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = Paths::new(home.path().to_owned(), home.path().join("group.sock"));
+    let env = paths.data.join("env");
+    let session = home.path().join("session-env").join("s-1");
+    fs::create_dir_all(&env).unwrap();
+    fs::create_dir_all(&session).unwrap();
+    let fifo = |p: &Path| {
+        let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: c is a valid NUL-terminated path
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    };
+    // a FIFO with no writer, a socket and a folder, as a member's env file
+    // and as a session's files
+    fifo(&env.join("ann"));
+    let _bob = std::os::unix::net::UnixListener::bind(env.join("bob")).unwrap();
+    fs::create_dir(env.join("cid")).unwrap();
+    fifo(&session.join("x.sh"));
+    let _y = std::os::unix::net::UnixListener::bind(session.join("y.sh")).unwrap();
+    fs::create_dir(session.join("z.sh")).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (p, s) = (Paths::new(home.path().to_owned(), home.path().join("group.sock")), session.clone());
+    std::thread::spawn(move || {
+        let read = ["ann", "bob", "cid"].map(|n| crate::harness::file_text(&p.data.join("env").join(n)).is_some());
+        let vars = ["ann", "bob", "cid"].map(|n| crate::harness::own_vars(&p, n).len());
+        let _ = configs(&p);
+        tx.send((read, vars, tidy(&s), after(&s), size(&s))).unwrap();
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("a read blocked");
+    assert_eq!(got, ([false; 3], [0; 3], Some(0), Some(0), Some(0)));
 }
 
 /// What a member's start adds: the session's directory and `tidy`, on a
@@ -185,7 +292,7 @@ fn start_cost() {
             fs::remove_file(&file).ok();
             (0..starts).for_each(|s| hook(&file, s));
             let (a, b, t) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), std::time::Instant::now());
-            let dir = dir(&paths, "ann", "s-1").unwrap();
+            let dir = dir(&paths, "ann", home.path(), "s-1").unwrap();
             std::hint::black_box(tidy(&dir));
             took += t.elapsed();
             allocs += crate::ALLOCS.load(Relaxed) - a;

@@ -514,7 +514,8 @@ pub(crate) fn own_env(cmd: &mut Command, paths: &Paths, name: &str) {
 
 /// The pairs of member `name`'s own environment, in the order of its file.
 pub(crate) fn own_vars(paths: &Paths, name: &str) -> Vec<(String, String)> {
-    let text = std::fs::read_to_string(paths.data.join("env").join(name)).unwrap_or_default();
+    let bytes = file_text(&paths.data.join("env").join(name)).map(|(_, t)| t).unwrap_or_default();
+    let text = String::from_utf8(bytes).unwrap_or_default();
     text.lines()
         .filter_map(|l| {
             let l = l.trim();
@@ -523,6 +524,29 @@ pub(crate) fn own_vars(paths: &Paths, name: &str) -> Vec<(String, String)> {
         })
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect()
+}
+
+/// The file at `path`, open, and all its bytes; None when it is no file.
+/// Another kind (a FIFO, a socket, a folder) is not opened. One that
+/// takes a file's place after that check opens without a wait: a FIFO
+/// with no writer would block the open, and its handle shows it is no
+/// file.
+pub(crate) fn file_text(path: &Path) -> Option<(std::fs::File, Vec<u8>)> {
+    use std::io::Read as _;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NONBLOCK);
+    let mut file = open.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).ok()?;
+    Some((file, text))
 }
 
 /// What a turn runs with, for a program that takes it with each turn.

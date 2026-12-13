@@ -252,7 +252,7 @@ pub(crate) fn member(l: &Launch) -> io::Result<(Command, String, Option<Blocked>
 /// permission requests asked of collab.
 pub fn start(l: &Launch, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Result<Started> {
     // its session's env files, shortened while no process of it runs
-    let env = l.session.and_then(|s| session_env::dir(l.paths, l.name, s));
+    let env = l.session.and_then(|s| session_env::dir(l.paths, l.name, l.dir, s));
     if let Some(dir) = &env
         && let Some(n) = session_env::tidy(dir).filter(|n| *n > session_env::LARGE)
     {
