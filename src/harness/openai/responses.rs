@@ -25,7 +25,7 @@ use serde_json::value::RawValue;
 
 use super::auth::Route;
 use crate::harness::http::{self, Error};
-use crate::runtime::agents::Limit;
+use crate::runtime::agents::{Limit, RequestState};
 
 /// What the stream tells as it comes.
 #[derive(Debug)]
@@ -53,6 +53,8 @@ pub enum Event<'a> {
     ApiFailure(Box<ApiFailure>),
     /// A boundary from the caller's retry loop, not a service event.
     ApiAttempt(crate::runtime::agents::ApiAttempt),
+    /// Screen state only. This does not stage output or block a retry.
+    RequestState(RequestState),
     /// From the caller's retry loop: a request sent again after its stream
     /// said nothing (true), and that resend's first output or end (false).
     Resending(bool),
@@ -710,6 +712,7 @@ impl From<Error> for Failed {
 fn event(data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Option<Usage>, Failed> {
     let d: Data = serde_json::from_slice(data).map_err(|_| Error::Bad("an event that is not JSON as the Responses API sends it"))?;
     match &*d.kind {
+        "response.created" | "response.in_progress" | "response.function_call_arguments.delta" => on(Event::RequestState(RequestState::Progress)),
         "response.output_text.delta" => on(Event::Text(d.delta.as_deref().unwrap_or_default())),
         "response.reasoning_summary_text.delta" => on(Event::Summary(d.delta.as_deref().unwrap_or_default())),
         // codex-api/src/sse/responses.rs: each part of the summary, a
@@ -718,11 +721,15 @@ fn event(data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Option<Usage>, F
         "response.web_search_call.in_progress" | "response.web_search_call.searching" | "response.web_search_call.completed" => on(Event::RemoteTool),
         "response.output_item.added" | "response.output_item.done" => {
             if let Some(item) = d.item {
-                if item.get().contains("web_search_call") && serde_json::from_str::<ItemType>(item.get()).is_ok_and(|item| item.kind == "web_search_call") {
+                let remote =
+                    item.get().contains("web_search_call") && serde_json::from_str::<ItemType>(item.get()).is_ok_and(|item| item.kind == "web_search_call");
+                if remote {
                     on(Event::RemoteTool);
                 }
                 if d.kind == "response.output_item.done" {
                     on(Event::Item(item));
+                } else if !remote {
+                    on(Event::RequestState(RequestState::Progress));
                 }
             }
         }

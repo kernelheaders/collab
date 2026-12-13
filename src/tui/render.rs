@@ -614,9 +614,6 @@ pub(super) fn dot(a: &Agent) -> (String, Color) {
 
 /// What a member is doing, in a few words.
 pub(super) fn activity(a: &Agent) -> String {
-    if let Some((_, _, text)) = &a.api_wait {
-        return text.clone();
-    }
     match a.status {
         Status::NotStarted | Status::Idle | Status::Exited if a.signed_out => "signed out".to_owned(),
         Status::NotStarted => "not started".to_owned(),
@@ -628,6 +625,68 @@ pub(super) fn activity(a: &Agent) -> String {
         Status::Exited if a.crashed => "crashed".to_owned(),
         Status::Exited => "stopped".to_owned(),
     }
+}
+
+const STALL: Duration = Duration::from_secs(20);
+
+fn screen_wait(a: &Agent) -> Option<(Instant, agents::RequestState)> {
+    if a.status != Status::Working || a.stopped || a.removed || a.signed_out || !a.calls.is_empty() || a.doing.is_some() {
+        return None;
+    }
+    a.request_state.or_else(|| Some((a.since?, agents::RequestState::Progress)))
+}
+
+/// A local label. Do not publish it as the member's activity.
+pub(super) fn screen_activity(a: &Agent) -> String {
+    use agents::RequestState;
+    if let Some((since, state)) = screen_wait(a) {
+        let now = Instant::now();
+        if let RequestState::Retry { status, next, limit, until } = state
+            && until > now
+        {
+            let seconds = (until - now).as_millis().div_ceil(1000).max(1);
+            return match status {
+                Some(code) => format!("{code} · retry {next}/{limit} in {seconds}s"),
+                None => format!("Retry {next}/{limit} in {seconds}s"),
+            };
+        }
+        let since = match state {
+            RequestState::Retry { until, .. } => until,
+            _ => since,
+        };
+        if now.saturating_duration_since(since) >= STALL {
+            return match state {
+                RequestState::Response => "Waiting for response".into(),
+                RequestState::FirstEvent => "Waiting for first event".into(),
+                _ => format!("No progress for {}s", (now - since).as_secs()),
+            };
+        }
+    }
+    if let Some((_, _, text)) = &a.api_wait
+        && !a.stopped
+    {
+        return text.clone();
+    }
+    activity(a)
+}
+
+/// First change that would not already be drawn by input. Do not start a
+/// periodic clock for a static label or before the stall threshold.
+pub(super) fn wait_redraw(agents: &[Agent], now: Instant, last_draw: Instant) -> Option<Duration> {
+    use agents::RequestState;
+    let second = Duration::from_secs(1);
+    agents
+        .iter()
+        .filter_map(screen_wait)
+        .filter_map(|(since, state)| match state {
+            RequestState::Retry { until, .. } if until > last_draw => Some(last_draw + second),
+            RequestState::Retry { until, .. } => Some((until + STALL).max(last_draw + second)),
+            _ if since + STALL > last_draw => Some(since + STALL),
+            RequestState::Progress => Some(last_draw + second),
+            _ => None,
+        })
+        .min()
+        .map(|at| at.max(last_draw + second).saturating_duration_since(now))
 }
 
 /// Tokens as Claude Code's /context writes them, "823", "14.6k", "1m": the

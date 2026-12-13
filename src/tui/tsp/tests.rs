@@ -62,6 +62,145 @@ fn message_copy_fixture() {
     std::thread::sleep(Duration::from_secs(20));
 }
 
+fn waiting_member_app() -> App {
+    let mut app = App::offline(&["alice", "bob"]);
+    app.agents[0].harness = crate::harness::Kind::OpenAi;
+    app.agents[0].status = Status::Working;
+    app.agents[0].since = Some(Instant::now() - Duration::from_secs(21));
+    app.entry("semih", None, Kind::Mine, "@alice Review the test.".into(), String::new());
+    app
+}
+
+#[test]
+fn waiting_member_timer_starts_at_the_threshold_and_keeps_normal_activity() {
+    use crate::runtime::agents::RequestState;
+    use crate::tui::wait_redraw;
+    let mut app = waiting_member_app();
+    let now = Instant::now();
+    let at = |s| now + Duration::from_secs(s);
+    for (state, label) in [
+        (RequestState::Response, "Waiting for response"),
+        (RequestState::FirstEvent, "Waiting for first event"),
+        (RequestState::Progress, "No progress for 21s"),
+    ] {
+        app.agents[0].request_state = Some((now, state));
+        assert_eq!(screen_activity(&app.agents[0]), "thinking");
+        for s in 0..20 {
+            assert_eq!(wait_redraw(&app.agents, at(s), at(s)), Some(Duration::from_secs(20 - s)));
+        }
+        app.agents[0].request_state = Some((now - Duration::from_secs(21), state));
+        assert_eq!(screen_activity(&app.agents[0]), label);
+        assert_eq!(activity(&app.agents[0]), "thinking");
+    }
+    assert_eq!(wait_redraw(&app.agents, now, now), Some(Duration::from_secs(1)));
+    app.agents[0].request_state = Some((now - Duration::from_secs(21), RequestState::FirstEvent));
+    assert_eq!(screen_activity(&app.agents[0]), "Waiting for first event");
+    app.agent_event(0, AgentEvent::RequestState(RequestState::Progress));
+    assert_eq!(screen_activity(&app.agents[0]), "thinking");
+    app.agent_event(0, AgentEvent::Delta("Checking".into()));
+    assert_eq!(screen_activity(&app.agents[0]), "thinking");
+    app.agent_event(0, AgentEvent::TurnEnd { cost: 0.0, window: 0, is_error: false, error: String::new() });
+    assert!(app.agents[0].request_state.is_none());
+    assert!(wait_redraw(&app.agents, now, now).is_none());
+}
+
+#[test]
+fn waiting_member_fake_retry_is_screen_only_and_omits_response_secrets() {
+    use crate::harness::openai::turn::tests::{RETRY_FIXTURE_SECRETS, fake_busy_retry};
+    let mut app = waiting_member_app();
+    let event = fake_busy_retry();
+    let entries = app.entries.len();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.hub.set_listener(tx);
+    app.agent_event(0, event);
+    app.publish();
+    assert_eq!(activity(&app.agents[0]), "thinking");
+    assert_eq!(app.entries.len(), entries);
+    assert!(rx.try_recv().is_err());
+    assert!(app.agents[0].queue.is_empty());
+
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    term.draw(|f| app.draw(f)).unwrap();
+    let terminal = super::super::buffer_text(term.backend().buffer(), false);
+    app.tern = true;
+    let tern = app.view().regions().into_iter().flatten().map(|n| n.to_json().to_string()).collect::<Vec<_>>().join("\n");
+    for screen in [tern, terminal] {
+        assert!(screen.contains("503 · retry 1/3 in 1s"), "{screen}");
+        for secret in RETRY_FIXTURE_SECRETS {
+            assert!(!screen.contains(secret));
+        }
+    }
+}
+
+#[test]
+#[ignore = "run in a Tern pane or a terminal pane"]
+fn waiting_member_fixture() {
+    use crate::runtime::agents::RequestState;
+    let mut app = waiting_member_app();
+    app.tern = std::env::var_os("WAIT_TERMINAL").is_none();
+    let now = Instant::now();
+    match std::env::var("WAIT_SCENE").as_deref() {
+        Ok("retry") => {
+            app.agent_event(0, AgentEvent::RequestState(RequestState::Retry { status: Some(429), next: 1, limit: 2, until: now + Duration::from_secs(18) }))
+        }
+        Ok("recovered") => app.agent_event(0, AgentEvent::Delta("The test covers the empty input.".into())),
+        _ => app.agents[0].request_state = Some((now - Duration::from_secs(21), RequestState::Response)),
+    }
+    if app.tern {
+        let mut session = connect().expect("run in a Tern pane");
+        let sf = session.open(SurfaceOptions::inline().title("Request progress").role("omp.session")).unwrap();
+        session.stylesheet(sf, "collab", Some(SHEET)).unwrap();
+        for _ in 0..8 {
+            session.render(sf, app.view()).unwrap();
+            let _ = session.next(Some(Duration::from_secs(1)));
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    } else {
+        let mut term = ratatui::init();
+        for _ in 0..12 {
+            term.draw(|f| app.draw(f)).unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        ratatui::restore();
+    }
+}
+
+#[test]
+#[ignore = "measure one path at a time on a quiet core"]
+fn waiting_member_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let mut app = App::offline(&["alice", "bob"]);
+    let mode = std::env::var("WAIT_COST").unwrap_or_default();
+    app.tern = mode == "tern";
+    app.agents[0].status = Status::Working;
+    app.agents[0].since = Some(Instant::now() - Duration::from_secs(21));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    let mut step = || match mode.as_str() {
+        "tern" => {
+            std::hint::black_box(app.view());
+        }
+        "terminal" => {
+            std::hint::black_box(terminal.draw(|f| app.draw(f)).unwrap());
+        }
+        _ => app.agent_event(0, AgentEvent::Thinking("Check the fixture.".into())),
+    };
+    step();
+    let (a, b) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = Instant::now();
+    let n = 3_000;
+    for _ in 0..n {
+        step();
+    }
+    let n = f64::from(n);
+    eprintln!(
+        "{:.2} µs / {:.2} allocations / {:.2} bytes per iteration",
+        start.elapsed().as_secs_f64() * 1e6 / n,
+        (crate::ALLOCS.load(Relaxed) - a) as f64 / n,
+        (crate::ALLOC_BYTES.load(Relaxed) - b) as f64 / n,
+    );
+}
+
 #[test]
 #[ignore = "measure one renderer at a time on a quiet core"]
 fn permission_frame_cost() {

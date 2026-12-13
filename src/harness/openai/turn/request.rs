@@ -113,10 +113,13 @@ pub(super) fn send_on(
     api: Option<ApiRetry<'_>>,
     mut on: impl FnMut(Event<'_>),
 ) -> Result<responses::Usage, Error> {
+    use crate::runtime::agents::RequestState;
+
     // no retry: a 401 is not renewed and a 503 not waited out
     let waits: &[Duration] = if retry { &BUSY } else { &[] };
     let (mut renewed, mut busy) = (!retry, waits.iter());
     let (mut api_token, mut api_retries, mut api_waited) = (None, 0, Duration::ZERO);
+    const API_RETRIES: usize = 2;
     let mut retry_stream = false;
     // sent again after a silent stream; and whether the screen says so now
     let (mut idled, mut resending) = (false, false);
@@ -161,9 +164,13 @@ pub(super) fn send_on(
         let mut heard = false;
         let mut staged = false;
         let mut remote_tool = false;
+        on(Event::RequestState(RequestState::Response));
         let got = responses::stream(route, url, headers, body, stop, idle(), |e| match e {
             Event::Status(s) => {
                 tried.status = Some(s);
+                if (200..300).contains(&s) {
+                    on(Event::RequestState(RequestState::FirstEvent));
+                }
                 if route == Route::Plan && s == 200 {
                     staged = true;
                     on(Event::ApiAttempt(ApiAttempt::Begin));
@@ -184,7 +191,10 @@ pub(super) fn send_on(
                 f.try_no = tried.tries;
                 tried.api_failures.push(*f);
             }
-            Event::RemoteTool => remote_tool = true,
+            Event::RemoteTool => {
+                remote_tool = true;
+                on(Event::RequestState(RequestState::Progress));
+            }
             e @ (Event::Text(_) | Event::Summary(_) | Event::Item(_)) if !heard => {
                 heard = true;
                 if resending {
@@ -195,6 +205,7 @@ pub(super) fn send_on(
             }
             e => on(e),
         });
+        on(Event::RequestState(RequestState::Progress));
         if resending {
             resending = false;
             on(Event::Resending(false));
@@ -215,14 +226,21 @@ pub(super) fn send_on(
                 let now = Instant::now();
                 if retry
                     && !remote_tool
-                    && api_retries < 2
+                    && api_retries < API_RETRIES
                     && api.active()
                     && !stop.load(Ordering::Relaxed)
                     && let Some(report) = failure.as_deref()
                     && let Some(delay) = api.delay(hint, report, now)
                 {
-                    on(Event::ApiAttempt(ApiAttempt::Discard(Some(now + delay))));
-                    if let Err(e) = pause_until(now + delay, stop) {
+                    let until = now + delay;
+                    on(Event::ApiAttempt(ApiAttempt::Discard(Some(until))));
+                    on(Event::RequestState(RequestState::Retry {
+                        status: tried.status.filter(|&s| s >= 400),
+                        next: api_retries + 1,
+                        limit: API_RETRIES,
+                        until,
+                    }));
+                    if let Err(e) = pause_until(until, stop) {
                         on(Event::ApiAttempt(ApiAttempt::Discard(None)));
                         return Err(e);
                     }
@@ -239,8 +257,8 @@ pub(super) fn send_on(
                 if stop.load(Ordering::Relaxed) || !api.active() {
                     return Err(Error::Stopped);
                 }
-                if retry && (api_retries == 2 || hint.is_some_and(|d| d > API_WAIT_MAX)) {
-                    let why = if api_retries == 2 {
+                if retry && (api_retries == API_RETRIES || hint.is_some_and(|d| d > API_WAIT_MAX)) {
+                    let why = if api_retries == API_RETRIES {
                         format!("The OpenAI API rate limit blocked the request after a total wait of {:.1} s", api_waited.as_secs_f64())
                     } else {
                         "The OpenAI API rate limit requires a wait longer than 65 s".into()
@@ -265,7 +283,9 @@ pub(super) fn send_on(
         {
             if let Some(wait) = busy.next() {
                 on(Event::Retrying(format!("OpenAI request attempt {} failed ({}). Retry in {} s.", tried.tries, f.retry_reason(), wait.as_secs())));
-                pause(*wait, stop)?;
+                let until = Instant::now() + *wait;
+                on(Event::RequestState(RequestState::Retry { status: None, next: waits.len() - busy.len(), limit: waits.len(), until }));
+                pause_until(until, stop)?;
                 retry_stream = true;
                 continue;
             }
@@ -286,7 +306,9 @@ pub(super) fn send_on(
                     if let Some(f) = tried.api_failures.last_mut().filter(|f| f.try_no == tried.tries) {
                         f.retried = true;
                     }
-                    pause(*wait, stop)?;
+                    let until = Instant::now() + *wait;
+                    on(Event::RequestState(RequestState::Retry { status: tried.status, next: waits.len() - busy.len(), limit: waits.len(), until }));
+                    pause_until(until, stop)?;
                     continue;
                 }
             }
@@ -425,11 +447,7 @@ fn keep_row(
     if change_route { store.request_add_with_route(row, &end, tried.route) } else { store.request_add_on(row, &end, tried.route) }
 }
 
-/// Waits `d`, or until /stop.
-fn pause(d: Duration, stop: &AtomicBool) -> Result<(), Error> {
-    pause_until(Instant::now() + d, stop)
-}
-
+/// Waits until `end` or /stop.
 fn pause_until(end: Instant, stop: &AtomicBool) -> Result<(), Error> {
     loop {
         if stop.load(Ordering::Relaxed) {

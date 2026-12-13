@@ -555,6 +555,7 @@ impl Member<'_> {
                 }
                 Event::Resending(on) => emit(AgentEvent::Resending(on)),
                 Event::Retrying(text) => emit(AgentEvent::RequestRetry(text)),
+                Event::RequestState(state) => emit(AgentEvent::RequestState(state)),
                 Event::Text(d) if planning => {
                     // whole lines only: a tag line shows nothing once whole
                     said.push_str(d);
@@ -568,16 +569,27 @@ impl Member<'_> {
                     }
                     if !shown.is_empty() {
                         emit(AgentEvent::Delta(shown));
+                    } else {
+                        emit(AgentEvent::RequestState(crate::runtime::agents::RequestState::Progress));
                     }
                 }
                 Event::Text(d) => {
                     said.push_str(d);
                     emit(AgentEvent::Delta(d.to_owned()));
                 }
-                Event::Summary(d) => thought.push_str(d),
+                Event::Summary(d) => {
+                    thought.push_str(d);
+                    emit(AgentEvent::RequestState(crate::runtime::agents::RequestState::Progress));
+                }
                 // a paragraph each: the titles do not run into one another
-                Event::SummaryPart if !thought.is_empty() => thought.push_str("\n\n"),
+                Event::SummaryPart => {
+                    if !thought.is_empty() {
+                        thought.push_str("\n\n");
+                    }
+                    emit(AgentEvent::RequestState(crate::runtime::agents::RequestState::Progress));
+                }
                 Event::Item(raw) => {
+                    emit(AgentEvent::RequestState(crate::runtime::agents::RequestState::Progress));
                     let Ok(it) = serde_json::from_str::<Item>(raw.get()) else { return };
                     match &*it.kind {
                         "message" if !said.is_empty() && planning => {
@@ -609,7 +621,7 @@ impl Member<'_> {
                     items.push(raw.to_owned());
                 }
                 // send takes them
-                Event::SummaryPart | Event::Status(_) | Event::Code(_) | Event::Limits(_) | Event::ApiLimits(_) | Event::ApiFailure(_) | Event::RemoteTool => {}
+                Event::Status(_) | Event::Code(_) | Event::Limits(_) | Event::ApiLimits(_) | Event::ApiFailure(_) | Event::RemoteTool => {}
             });
             if !limits.is_empty() {
                 emit(AgentEvent::Limits(limits));

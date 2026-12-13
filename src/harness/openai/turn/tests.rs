@@ -1120,9 +1120,12 @@ fn a_text_answer_is_told_and_the_turn_ends() {
     let dir = tempfile::tempdir().unwrap();
     let (url, got) = server(vec![Some(answer("hello"))]);
     let r = turn(&url, dir.path(), &db(), "auto", &AtomicBool::new(false), |_| {});
-    assert!(
-        matches!(&r.events[..], [AgentEvent::ApiAttempt(ApiAttempt::Begin), AgentEvent::Delta(d), AgentEvent::Text(t), AgentEvent::ApiAttempt(ApiAttempt::Commit), AgentEvent::Context(105, None), AgentEvent::TurnEnd { is_error: false, .. }] if d == "hello" && t == "hello")
-    );
+    use crate::runtime::agents::RequestState::{FirstEvent, Progress, Response};
+    assert!(matches!(&r.events[..], [
+            AgentEvent::RequestState(Response), AgentEvent::RequestState(FirstEvent), AgentEvent::ApiAttempt(ApiAttempt::Begin), AgentEvent::Delta(d),
+            AgentEvent::RequestState(Progress), AgentEvent::Text(t), AgentEvent::RequestState(Progress), AgentEvent::ApiAttempt(ApiAttempt::Commit),
+            AgentEvent::Context(105, None), AgentEvent::TurnEnd { is_error: false, .. }
+        ] if d == "hello" && t == "hello"));
     let req = &got.lock().unwrap()[0];
     assert_eq!((req["model"].as_str(), req["store"].as_bool(), req["stream"].as_bool()), (Some("gpt-test"), Some(false), Some(true)));
     assert_eq!((req["reasoning"]["effort"].as_str(), req["prompt_cache_key"].as_str()), (Some("low"), Some("s1")));
@@ -2035,13 +2038,43 @@ fn resends(events: &[AgentEvent]) -> Vec<bool> {
 }
 
 #[test]
-fn a_stream_silent_before_any_output_is_sent_once_more() {
+fn screen_progress_before_any_output_does_not_prevent_a_resend() {
+    use crate::runtime::agents::RequestState::{FirstEvent, Progress, Response};
     super::request::IDLE_FOR.set(Duration::from_millis(300));
     let (dir, store) = (tempfile::tempdir().unwrap(), db());
-    let (url, got) = server(vec![Some(format!("{HOLD}{STREAM}")), Some(answer("ok"))]);
+    let said = sse(&[
+        serde_json::json!({"type": "response.created", "sequence_number": 0, "response": {"id": "r1", "status": "in_progress", "output": []}}),
+        serde_json::json!({"type": "response.in_progress", "sequence_number": 1, "response": {"id": "r1", "status": "in_progress", "output": []}}),
+        serde_json::json!({"type": "response.output_item.added", "sequence_number": 2, "output_index": 0,
+            "item": {"type": "function_call", "id": "fc1", "call_id": "c1", "name": "shell", "arguments": "", "status": "in_progress"}}),
+        serde_json::json!({"type": "response.function_call_arguments.delta", "sequence_number": 3, "item_id": "fc1", "output_index": 0, "delta": "{"}),
+    ]);
+    let (url, got) = server(vec![Some(format!("{HOLD}{STREAM}{said}")), Some(answer("ok"))]);
     let r = turn(&url, dir.path(), &store, "auto", &AtomicBool::new(false), |_| {});
     assert_eq!(end(&r.events), (false, ""));
+    use AgentEvent::RequestState as State;
+    assert!(
+        matches!(
+            &r.events[..],
+            [
+                State(Response),
+                State(FirstEvent),
+                AgentEvent::ApiAttempt(ApiAttempt::Begin),
+                // Four stream events, then the end of the first attempt.
+                State(Progress),
+                State(Progress),
+                State(Progress),
+                State(Progress),
+                State(Progress),
+                AgentEvent::ApiAttempt(ApiAttempt::Discard(None)),
+                AgentEvent::Resending(true),
+                ..
+            ]
+        ),
+        "each stream event must advance the screen timer without a visible item"
+    );
     assert_eq!(resends(&r.events), [true, false]);
+    assert!(r.ran.is_empty(), "partial arguments must not start a tool");
     let got = got.lock().unwrap();
     // the same bytes, prompt_cache_key and session headers too
     assert_eq!(got.len(), 2);
@@ -2217,6 +2250,31 @@ fn plan_stream_retry_stops_before_or_during_its_wait() {
         assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
         assert_eq!((seen.lock().unwrap().len(), tried.tries, tried.api_failures[0].retried), (1, 1, false));
     }
+}
+
+pub(crate) const RETRY_FIXTURE_SECRETS: [&str; 3] = ["private account text", "person@private.example", "fixture-secret-key"];
+
+pub(crate) fn fake_busy_retry() -> AgentEvent {
+    use crate::runtime::agents::RequestState;
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let body = serde_json::json!({"error":{"code":"server_is_overloaded","message": RETRY_FIXTURE_SECRETS.join(" ")}});
+    let busy = format!("HTTP/1.1 503 Busy\r\ncontent-length: {}\r\n\r\n{body}", body.to_string().len());
+    let (url, seen) = server(vec![Some(busy), Some(answer("not sent"))]);
+    let stop = AtomicBool::new(false);
+    let mut login = super::super::api_key::ApiKey::parse("sk-test".into()).unwrap();
+    let r = turn_with_login("s1", Vec::new(), false, &url, home.path(), &db(), "auto", &stop, &Live::default(), &mut login, |e| {
+        if matches!(e, AgentEvent::RequestState(RequestState::Retry { .. })) {
+            stop.store(true, Ordering::Relaxed);
+        }
+    });
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let log = std::fs::read_to_string(super::super::failures::path().unwrap()).unwrap();
+    assert!(log.contains("503"));
+    for secret in RETRY_FIXTURE_SECRETS {
+        assert!(!log.contains(secret));
+    }
+    r.events.into_iter().find(|e| matches!(e, AgentEvent::RequestState(RequestState::Retry { status: Some(503), next: 1, limit: 3, .. }))).unwrap()
 }
 
 #[test]

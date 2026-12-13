@@ -6598,7 +6598,7 @@ fn api_attempt_lines_do_not_survive_a_restart_until_committed() {
     for waiting in [false, true] {
         if waiting {
             app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Discard(Some(Instant::now() + Duration::from_secs(59)))));
-            assert!(activity(&app.agents[0]).contains("retry in 59s"));
+            assert!(screen_activity(&app.agents[0]).contains("retry in 59s"));
             assert_eq!(app.entries.iter().filter(|e| app.visible(e)).count(), 1);
         }
         app.keep().unwrap();

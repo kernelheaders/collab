@@ -320,6 +320,13 @@ impl App {
     }
 
     pub(super) fn agent_event(&mut self, i: usize, e: AgentEvent) {
+        if let AgentEvent::RequestState(state) = e {
+            let a = &mut self.agents[i];
+            if a.status == Status::Working && !a.stopped {
+                a.request_state = Some((Instant::now(), state));
+            }
+            return;
+        }
         if matches!(e, AgentEvent::Exited | AgentEvent::TurnEnd { .. }) && (self.agents[i].api_attempt.is_some() || self.agents[i].api_wait.is_some()) {
             self.api_attempt(i, agents::ApiAttempt::Discard(None));
         }
@@ -331,6 +338,11 @@ impl App {
             a.works();
             a.since.get_or_insert_with(Instant::now);
             forget_suggestion(&mut self.ghosts, &name);
+        }
+        if matches!(a.status, Status::Working | Status::Asking)
+            && matches!(e, AgentEvent::Delta(_) | AgentEvent::Text(_) | AgentEvent::Thinking(_) | AgentEvent::ToolUse { .. } | AgentEvent::ToolResult { .. })
+        {
+            a.request_state = Some((Instant::now(), agents::RequestState::Progress));
         }
         if a.status == Status::Working && !self.surface.member_failures.is_empty() {
             self.surface.member_failures.remove(&i);
@@ -350,6 +362,7 @@ impl App {
             AgentEvent::RequestRetry(text) => self.member_notice(format!("@{name}: {text}"), "member notice"),
             AgentEvent::Notice(text) => self.member_notice(format!("@{name}: {text}"), "warned"),
             AgentEvent::ApiAttempt(attempt) => self.api_attempt(i, attempt),
+            AgentEvent::RequestState(_) => (),
             AgentEvent::LoginNeeded(provider, need, reply) => {
                 // signed out on purpose: no wake opens the window; the
                 // turn ends, and what comes next waits

@@ -173,6 +173,14 @@ pub enum ApiAttempt {
     Discard(Option<Instant>),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum RequestState {
+    Response,
+    FirstEvent,
+    Progress,
+    Retry { status: Option<u16>, next: usize, limit: usize, until: Instant },
+}
+
 pub enum AgentEvent {
     Text(String),
     /// An MCP recovery notice written with this member's ACP prompt.
@@ -185,6 +193,7 @@ pub enum AgentEvent {
     /// A piece of text as it is written; the whole of it comes as `Text`.
     Delta(String),
     ApiAttempt(ApiAttempt),
+    RequestState(RequestState),
     /// What it thought before it acted, as the model sums it up.
     Thinking(String),
     ToolUse {
@@ -423,6 +432,7 @@ pub struct Agent {
     pub doing_since: Option<Instant>,
     pub api_attempt: Option<Instant>,
     pub api_wait: Option<(Instant, u64, String)>,
+    pub request_state: Option<(Instant, RequestState)>,
     /// When the current turn began.
     pub since: Option<Instant>,
     /// The tokens its context holds, and the model's context size (0 until a
@@ -633,6 +643,7 @@ impl Agent {
             doing_since: None,
             api_attempt: None,
             api_wait: None,
+            request_state: None,
             since: None,
             context: 0,
             window: 0,
@@ -1076,6 +1087,7 @@ impl Agent {
             self.contexts.push(self.context);
         }
         self.since = None;
+        self.request_state = None;
         if self.status != Status::Exited {
             self.status = Status::Idle;
         }
@@ -1098,6 +1110,7 @@ impl Agent {
         (self.doing, self.doing_since) = (None, None);
         self.calls.clear();
         self.since = None;
+        self.request_state = None;
         self.jobs.clear();
         // a /compact or /context it died in never ends: its next start
         // would refuse a compaction and read its first reply as a sheet
@@ -1162,6 +1175,7 @@ impl Agent {
     pub fn works(&mut self) {
         if !matches!(self.status, Status::Working | Status::Asking) {
             self.paid_from = Some(self.paid());
+            self.request_state = None;
         }
         self.status = Status::Working;
     }

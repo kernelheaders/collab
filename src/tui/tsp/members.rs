@@ -158,7 +158,7 @@ impl App {
         let (status, _) = tray_status(a, failure.is_some());
         let working = matches!(a.status, Status::Working | Status::Asking);
         let me = format!("@{}", a.name);
-        let mut meta = vec![failure.map_or_else(|| activity(a), str::to_owned)];
+        let mut meta = vec![failure.map_or_else(|| screen_activity(a), str::to_owned)];
         meta.extend(super::super::context_span(a.context, a.window).map(|(share, _)| format!("context {share}")));
         let mut meta = meta.join(" · ");
         with_cache_state(a, |cache| {

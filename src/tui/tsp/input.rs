@@ -524,6 +524,7 @@ impl App {
             if !matches!(self.panel, Some((Panel::Inbox, _))) && self.reading.take().is_some() {
                 self.left_post();
             }
+            let drawn_at = Instant::now();
             if visible {
                 // a done's png goes to tern once, as the blob its card shows;
                 // looked for only when entries came
@@ -558,7 +559,11 @@ impl App {
                 // The transcript can roll over while hidden. Rescan the visible window once it returns.
                 scanned = 0;
             }
-            let input = s.next(if self.sign_in.is_some() { Some(Duration::from_millis(100)) } else { wait });
+            let mut timeout = if self.sign_in.is_some() { Some(Duration::from_millis(100)) } else { wait };
+            if visible && let Some(redraw) = crate::tui::wait_redraw(&self.agents, Instant::now(), drawn_at) {
+                timeout = Some(timeout.map_or(redraw, |t| t.min(redraw)));
+            }
+            let input = s.next(timeout);
             // a button of the person's, counted; typing and sending are not
             if let Ok(Some(Input::Msg(m, _))) = &input
                 && let Some(name) = button(m)

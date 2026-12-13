@@ -921,7 +921,7 @@ impl App {
         let busy: Vec<&Agent> = self.agents.iter().filter(|a| !a.removed && matches!(a.status, Status::Working | Status::Asking)).collect();
         if let Some(since) = busy.iter().filter_map(|a| a.since).min() {
             // one line: what each does, its own line ends as spaces
-            let label = busy.iter().map(|a| format!("@{} {}", a.name, activity(a).replace('\n', " "))).collect::<Vec<_>>().join(" · ");
+            let label = busy.iter().map(|a| format!("@{} {}", a.name, screen_activity(a).replace('\n', " "))).collect::<Vec<_>>().join(" · ");
             let head = format!(" {} {} ", spin(since.elapsed().as_millis(), true), elapsed(since.elapsed()));
             lines.push(Line::from(vec![
                 Span::styled(head.clone(), Style::default().fg(LOGO_BLUE)),

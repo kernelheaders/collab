@@ -661,7 +661,7 @@ impl App {
         let mut head = vec![
             Span::styled(format!("{dot} "), Style::default().fg(color)),
             Span::styled(a.name.clone(), Style::default().add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {}", activity(a)), Style::default().fg(Color::Gray)),
+            Span::styled(format!("  {}", screen_activity(a)), Style::default().fg(Color::Gray)),
         ];
         if let Some(t) = a.doing_for() {
             head.push(Span::styled(format!("  for {}", elapsed(t.elapsed())), Style::default().fg(Color::Yellow)));
@@ -738,7 +738,7 @@ impl App {
         let mut buttons: Vec<(&str, tsp::Msg)> = Vec::new();
         if let Some(a) = members.iter().find(|a| a.name == r) {
             let (dot, color) = dot(a);
-            let mut meta = vec![activity(a).replace('\n', " ")];
+            let mut meta = vec![screen_activity(a).replace('\n', " ")];
             meta.extend(context_span(a.context, a.window).map(|(share, _)| format!("context {share}")));
             head.push(Span::styled(format!("{dot} "), Style::default().fg(color)));
             head.push(Span::styled(format!("@{}", a.name), Style::default().add_modifier(Modifier::BOLD)));

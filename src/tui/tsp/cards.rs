@@ -265,7 +265,7 @@ pub(super) fn tray_card(a: &Agent, role: Option<Role>, board: &str, failure: Opt
     // a member in a loop says so first, its card in warning tone
     let (doing, mut tone) = failure.map_or_else(
         || {
-            let (call, tone) = if a.looping() { (format!("loop · {}", activity(a)), "warning") } else { (activity(a), tone) };
+            let (call, tone) = if a.looping() { (format!("loop · {}", screen_activity(a)), "warning") } else { (screen_activity(a), tone) };
             let call = if call.contains('\n') { call.replace('\n', " ") } else { call };
             let call = with_cache_state(a, |cache| match cache {
                 Some((text, cold)) => ui::text(vec![ui::span(call), ui::span(text).style(if cold { ui::Token::Warning } else { ui::Token::Dim })]),

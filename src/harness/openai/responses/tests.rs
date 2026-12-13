@@ -68,6 +68,7 @@ fn collect(url: &str, stop: &AtomicBool, idle: Duration) -> (Result<Usage, Error
             | Event::ApiLimits(_)
             | Event::ApiFailure(_)
             | Event::ApiAttempt(_)
+            | Event::RequestState(_)
             | Event::Resending(_)
             | Event::Retrying(_)
             | Event::RemoteTool => return,
