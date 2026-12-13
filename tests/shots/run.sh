@@ -1,39 +1,79 @@
 #!/bin/sh
-# run.sh SCENARIO... : shoots collab's tern screen headless, each scenario in
-# a fresh repo with the members ann and bob ($MEMBERS changes them), into
-# shots/<scenario>/ ($OUT changes it), out of target/ so a cargo clean or a
-# restart's cleanup leaves them, in the dark theme
-# ($THEME=light for the light one). Builds the release binary first.
-# $UI=terminal shoots the terminal UI in tern's terminal instead; $REPO
-# (acme/parser) puts the repo at /tmp/$REPO, which tern's footer shows
-# without the temp directory's random name. $PREPARE=1 runs NAME.sh before
-# startup instead of in the background. $MODEL puts the group on that
-# model (collab up --model), $MODE in that permission mode.
-#
-# A scenario is tests/shots/NAME.txt: tern scenario commands that start once
-# collab is up. Beside it, if present:
-#   NAME.sh    runs in the background in the repo as collab starts; it calls
-#              mcp.sh ($SHOTS/mcp.sh) to have members post, add tasks, vote
-#   NAME/      holds MEMBER.jsonl, the stream-json events that member's fake
-#              claude plays (bin/claude), $SHOTS_DELAY seconds apart (0.3;
-#              2 shows the calls' times, the scenario's waits then longer);
-#              MEMBER.next.jsonl, its reply to the next message it is sent
-# `settle N` in a scenario gives collab N rounds of 3 s to catch up: headless
-# waits are app time, and the screen follows the hub only between inputs.
-# Shots are 1200x700 unless $SIZE overrides it: clicks use that size. They
-# are taken at scale 1, a quarter of the pixels (and of the tokens a member
-# reading one spends) of 2; $SCALE=2 sharpens a done shot for the person.
-# $COLLAB can name a prebuilt binary for a before/after comparison.
 set -e
 SHOTS=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$SHOTS/../.." && pwd)
-if [ -z "$COLLAB" ]; then
-  (cd "$root" && cargo build --release -q)
-  COLLAB=$root/target/release/collab
+
+usage() {
+  cat <<'EOF'
+Usage: tests/shots/run.sh SCENARIO [SCENARIO ...]
+
+Pass a bare name (readme) from tests/shots/ or a path to a .txt file
+(tests/shots/readme.txt). Requires tern. Uses a fresh repository and fake
+members for each scenario. Beside NAME.txt, optional NAME.sh sets it up,
+NAME/ holds the fake member replies, and NAME.py serves fake OpenAI replies.
+
+Environment:
+  COLLAB           use a prebuilt executable instead of building debug
+  CARGO_TARGET_DIR Cargo output directory (default: target/ in the project)
+  OUT              output directory (default: shots/ in the project)
+  MEMBERS          comma-separated member names (default: ann,bob)
+  THEME            dark (default), light, or both
+  UI               terminal for the terminal UI; otherwise use Tern
+  REPO             fresh repository path under /tmp (default: random)
+  PREPARE          1 runs NAME.sh before startup instead of in the background
+  MODEL            model to pass to collab up
+  MODE             permission mode to pass to collab up
+  SHOTS_DELAY       seconds between fake member events (default: 0.3)
+  SIZE             viewport in pixels (default: 1200x700)
+  SCALE            image scale (default: 1)
+  PERSON           user name in the scenario (default: login name)
+  STOOLAP          Stoolap executable for PREPARE=1 (default: stoolap)
+EOF
+}
+
+scenario_path() {
+  case $1 in
+    ''|-*) return 1 ;;
+    /*.txt) path=$1 ;;
+    *.txt) path=$PWD/$1 ;;
+    */*) return 1 ;;
+    *) path=$SHOTS/$1.txt ;;
+  esac
+  [ -f "$path" ] && [ -r "$path" ] && [ -s "$path" ] || return 1
+  printf '%s\n' "$path"
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
+  usage
+  exit 0
 fi
+[ "$#" -gt 0 ] || { usage >&2; exit 2; }
+for scenario do
+  scenario_path "$scenario" >/dev/null || {
+    printf 'run.sh: not a readable, nonempty .txt scenario or known name: %s\n' "$scenario" >&2
+    usage >&2
+    exit 2
+  }
+done
+command -v tern >/dev/null || { echo 'run.sh: tern is required' >&2; exit 1; }
+
+if [ -z "$COLLAB" ]; then
+  target=${CARGO_TARGET_DIR:-target}
+  case $target in /*) ;; *) target=$root/$target ;; esac
+  (cd "$root" && cargo build -q --bin collab --target-dir "$target")
+  COLLAB=$target/debug/collab
+else
+  case $COLLAB in /*) ;; *) COLLAB=$PWD/$COLLAB ;; esac
+fi
+[ -f "$COLLAB" ] && [ -x "$COLLAB" ] || {
+  printf 'run.sh: not an executable collab binary: %s\n' "$COLLAB" >&2
+  exit 1
+}
+
 out=${OUT:-$root/shots}
 members=${MEMBERS:-ann,bob}
-for scenario in "$@"; do
+for scenario do
+  scenario=$(scenario_path "$scenario")
   name=$(basename "$scenario" .txt)
   dir=$(cd "$(dirname "$scenario")" && pwd)
   tmp=$(mktemp -d)
@@ -86,6 +126,8 @@ for scenario in "$@"; do
     echo "move 100 100"
     while IFS= read -r line; do
       case $line in
+        # Headless waits advance app time. Give collab N rounds of input
+        # and 3 s waits so the screen can follow the hub between inputs.
         "settle "*)
           for i in $(seq 1 "${line#settle }"); do
             printf '%s\n' 'type "a"' 'wait 3000' 'key BackSpace' 'wait 3000'

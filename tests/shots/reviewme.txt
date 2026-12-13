@@ -1,6 +1,5 @@
-# MEMBERS=ann: ann finishes task 1 and the person reviews it. Once the
-# done notice's toast is gone, the row over the composer keeps Review task 1,
-# which opens its Diff with Approve and Send back
+# MEMBERS=ann: ann finishes task 1 and the person reviews it. Review task 1
+# above the composer opens Diff with Approve and Send back.
 # real time for reviewme.sh and collab's git read: waits are app time
 split down
 run "sleep 18" done
@@ -14,6 +13,10 @@ split down
 run "sleep 2" done
 close
 settle 1
+# Dismiss the task notification that covers the Diff close button.
+hover .tn-nd-card
+click .tn-nd-x
+move 100 100
 shot diff
 # Approve: the composer holds /review 1 ok, the person writes only the note
 click 66 656

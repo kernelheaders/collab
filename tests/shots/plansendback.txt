@@ -4,6 +4,10 @@
 settle 10
 click 308 398
 settle 1
+# Dismiss Tern's notification, not the Plan window underneath it.
+hover .tn-nd-card
+click .tn-nd-x
+move 100 100
 shot open
 click 150 656
 settle 1
