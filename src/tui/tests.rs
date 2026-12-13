@@ -3332,6 +3332,16 @@ fn a_restart_between_the_plan_mode_call_and_the_plan_post_keeps_plan_mode() {
 }
 
 #[test]
+fn the_terminal_does_not_delegate_plan_approval_to_a_lone_member() {
+    let mut app = App::offline(&["alice"]);
+    app.hub.set_person("robin");
+    let root = app.hub.add_task("Parser", "robin", None, &[], i64::MAX, &mut String::new()).unwrap().unwrap();
+    app.submit(&format!("/plan-delegate {root}"));
+    assert!(!app.hub.read(|s| s.plan_delegation(root)).unwrap());
+    assert!(app.entries.iter().any(|e| e.text.contains("Delegation does not replace user approval in a one-member group.")));
+}
+
+#[test]
 fn a_member_verdict_uses_the_common_plan_exit_live_and_after_restart() {
     use crate::runtime::hub::MemberPlanVerdict;
 

@@ -577,6 +577,7 @@ pub fn plan(hub: &Hub, author: &str, plan: &str) -> stoolap::Result<String> {
             "Collab posted plan #{id}. @{r} reviews it under task {root}. Stay in plan mode until the verdict. Submit a new plan if it comes back."
         ));
     }
+    let has_reviewer = reviewer.is_some();
     let mut answer = match reviewer {
         Some(r) => {
             let body = format!(
@@ -596,7 +597,9 @@ pub fn plan(hub: &Hub, author: &str, plan: &str) -> stoolap::Result<String> {
     };
     if delegated {
         answer.push('\n');
-        answer.push_str(if named.is_some() || plan.starts_with("Task:") {
+        answer.push_str(if !has_reviewer {
+            "No other member can review this plan. The user must approve it."
+        } else if named.is_some() || plan.starts_with("Task:") {
             "Collab could not verify the task named on the first line. The user must approve this plan."
         } else {
             "Add Task: N on the first line to name the task you hold. The user must approve this plan."

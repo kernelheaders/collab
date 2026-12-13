@@ -61,6 +61,10 @@ fn plan_review_can_delegate_escalate_or_send_back() {
     assert!(!hub.change_plan_delegation(9, true).unwrap());
     send(id, true, false, &[], "plan.user");
     assert!(hub.change_plan_delegation(9, false).unwrap());
+    let (id, _) = submit("Task: 10\nPlan.");
+    hub.write(|s| assert!(s.hand_off(10, "alice", "A different member takes this part.", &mut String::new()).unwrap().is_none()));
+    send(id, true, false, &[], "plan.user");
+    hub.write(|s| assert!(s.claim(10, "alice", &mut String::new()).unwrap().is_none()));
     send(submit("Task: 10\nPlan.").0, true, false, &[], crate::store::PLAN_MEMBER);
 }
 
