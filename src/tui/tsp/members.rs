@@ -658,7 +658,7 @@ impl App {
             .rev()
             .map(|k| {
                 let t = &a.turns[k];
-                let mut item = PickerItem::new(k.to_string(), format!("{} · {}", t.at, super::super::first_line(&t.text)));
+                let mut item = PickerItem::new(k.to_string(), format!("{} · {}", self.surface.clock(&t.at), super::super::first_line(&t.text)));
                 item.icon = Some("history".into());
                 item
             })

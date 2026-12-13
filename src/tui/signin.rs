@@ -481,7 +481,7 @@ impl Window {
             body = body
                 .child(ui::text(self.api_prompt()).key("why"))
                 .child(field)
-                .child(ui::button("Save API key").key("submit").disabled(!self.can_save_key()).on_click(msg(Action::Submit)));
+                .child(ui::button("Save API key").key("submit").disabled(!self.can_save_key()).keys(["enter"]).on_click(msg(Action::Submit)));
             if self.submitted {
                 body = body.child(ui::text("Checking the API key…").key("verdict"));
             }
@@ -497,7 +497,8 @@ impl Window {
                         .key("links")
                         .gap(ui::Gap::Sm)
                         // Tern opens it on its own machine, which can be
-                        // another than collab's
+                        // another than collab's; Ctrl+O opens it on
+                        // collab's, so it draws no keycap
                         .child(
                             ui::button("Open sign-in page")
                                 .key("open")
@@ -505,7 +506,7 @@ impl Window {
                                 .title("Open in your browser")
                                 .actions(ui::Actions::new().click("open")),
                         )
-                        .child(ui::button("Copy sign-in link").key("copy").on_click(msg(Action::Copy))),
+                        .child(ui::button("Copy sign-in link").key("copy").keys(["ctrl", "C"]).on_click(msg(Action::Copy))),
                 )
                 .child(ui::text(second).key("second"));
             // a field the paste goes to, as the terminal's: Tern's keys
@@ -514,9 +515,13 @@ impl Window {
             if let Some((shown, count)) = self.shown() {
                 field = field.text(shown).suffix(count);
             }
-            body = body
-                .child(field)
-                .child(ui::button("Submit return address").key("submit").disabled(self.input.is_empty() || self.submitted).on_click(msg(Action::Submit)));
+            body = body.child(field).child(
+                ui::button("Submit return address")
+                    .key("submit")
+                    .disabled(self.input.is_empty() || self.submitted)
+                    .keys(["enter"])
+                    .on_click(msg(Action::Submit)),
+            );
             if let Some((said, error)) = self.verdict(*port) {
                 let span = ui::span(said);
                 body = body.child(ui::text(if error { span.style(ui::Token::Error) } else { span }).key("verdict"));
@@ -534,8 +539,8 @@ impl Window {
                 body = body.child(ui::text(ui::span(failure.clone()).style(ui::Token::Error)).key("failure"));
             }
             body = body
-                .child(ui::button("Sign in with ChatGPT").key("begin").variant(ui::ButtonVariant::Primary).on_click(msg(Action::Begin)))
-                .child(ui::button("Use an API key").key("api-key").on_click(msg(Action::ApiKey)));
+                .child(ui::button("Sign in with ChatGPT").key("begin").variant(ui::ButtonVariant::Primary).keys(["enter"]).on_click(msg(Action::Begin)))
+                .child(ui::button("Use an API key").key("api-key").keys(["ctrl", "K"]).on_click(msg(Action::ApiKey)));
         }
         body
     }
@@ -549,7 +554,7 @@ impl Window {
             .modal(true)
             .on_action("close", msg(Action::Cancel))
             .child(self.tern_body(waiting, &msg))
-            .end(ui::button("Cancel").key("cancel").on_click(msg(Action::Cancel)))
+            .end(ui::button("Cancel").key("cancel").keys(["esc"]).on_click(msg(Action::Cancel)))
             .into()
     }
 

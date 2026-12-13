@@ -879,6 +879,8 @@ fn view_cost() {
     use crate::runtime::agents::AgentEvent;
     use tern_sdk::reconcile::Doc;
     let mut app = app();
+    // a Tern that types the streamed reply out: its md is marked streaming
+    app.surface.pace = true;
     let edit = serde_json::json!({ "file_path": "/r/src/tui.rs", "old_string": "a\nb\nc", "new_string": "a\nB\nc\nd" });
     for t in 0..40 {
         app.entry("collab", None, Kind::Notice, format!("@bob approved task {t} by @alice (lexer): ok"), String::new());
@@ -5459,6 +5461,51 @@ fn tern_keys_reach_the_app_as_its_own() {
     assert_eq!(key_event(&Key::named("page_up")).map(|k| k.code), Some(KeyCode::PageUp));
     assert_eq!(key_event(&Key::named("f5")), None);
     assert_eq!(key_event(&Key { meta: true, ..Key::named("t") }), None);
+}
+
+#[test]
+fn times_follow_the_clock_tern_reports() {
+    let mut app = app();
+    app.tern = true;
+    let n = app.entry("carol", None, Kind::Post { to_me: false }, "[finding] hello".into(), "hello".into());
+    app.entries[n].at = "15:05".into();
+    let time = |app: &App| {
+        let view = app.view();
+        let [Some(main), ..] = view.regions() else { panic!("no main") };
+        main.child_nodes().last().unwrap().props()["time"].as_str().unwrap().to_owned()
+    };
+    // no hello's hour12, or a 24-hour one: today's
+    assert_eq!(time(&app), "15:05 · finding");
+    app.surface.hour12 = true;
+    assert_eq!(time(&app), "3:05 PM · finding");
+    assert_eq!(app.surface.clock("00:30"), "12:30 AM");
+    // what is no clock time stays
+    assert_eq!(app.surface.clock("Dec 3"), "Dec 3");
+    // a limit's reset on Spend, today
+    let soon = (chrono::Local::now() + chrono::TimeDelta::minutes(1)).timestamp();
+    let (mut h24, mut h12) = (String::new(), String::new());
+    super::super::limit_reset(&mut h24, Some(soon), false);
+    super::super::limit_reset(&mut h12, Some(soon), true);
+    assert!(!h24.ends_with('M') && (h12.ends_with(" AM") || h12.ends_with(" PM")), "{h24} / {h12}");
+}
+
+#[test]
+fn a_reply_streams_while_it_arrives_where_tern_paces_it() {
+    let mut app = app();
+    app.tern = true;
+    let stream = |app: &App| {
+        let view = app.view();
+        let [Some(main), ..] = view.regions() else { panic!("no main") };
+        main.child_nodes().last().unwrap().to_json()["c"].as_array().unwrap().iter().find(|c| c["p"]["key"] == "t").unwrap()["p"]["stream"].clone()
+    };
+    app.agent_event(0, AgentEvent::Delta("Fixed: the lexer ".into()));
+    // a Tern that does not pace: the text as it is
+    assert_eq!(stream(&app), serde_json::Value::Null);
+    app.surface.pace = true;
+    assert_eq!(stream(&app), serde_json::json!(true));
+    // the whole text ends it: Tern shows it whole
+    app.agent_event(0, AgentEvent::Text("Fixed: the lexer stops at EOF.".into()));
+    assert_eq!(stream(&app), serde_json::Value::Null);
 }
 
 #[test]

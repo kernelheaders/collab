@@ -427,10 +427,10 @@ pub(super) const RESET_PASSED: &str = "reset since · not updated yet";
 
 /// Adds a limit's words on Spend after its share to `words`, " · resets at
 /// 18:00", and says whether its share is stale: past its reset it adds
-/// RESET_PASSED; an unknown reset adds nothing.
-pub(super) fn limit_reset(words: &mut String, resets: Option<i64>) -> bool {
+/// RESET_PASSED; an unknown reset adds nothing. `hour12`: "at 6:00 PM".
+pub(super) fn limit_reset(words: &mut String, resets: Option<i64>, hour12: bool) -> bool {
     use std::fmt::Write as _;
-    match resets.map(|secs| resets_at(secs, chrono::Local::now())) {
+    match resets.map(|secs| resets_on_clock(secs, chrono::Local::now(), hour12)) {
         None => false,
         Some(Some(at)) => {
             let _ = write!(words, " · resets {at}");
@@ -451,13 +451,23 @@ pub(super) fn resets_at<Tz: chrono::TimeZone>(secs: i64, now: chrono::DateTime<T
 where
     Tz::Offset: std::fmt::Display,
 {
+    resets_on_clock(secs, now, false)
+}
+
+/// resets_at, on a 12-hour clock when `hour12`: "at 6:00 PM".
+fn resets_on_clock<Tz: chrono::TimeZone>(secs: i64, now: chrono::DateTime<Tz>, hour12: bool) -> Option<impl std::fmt::Display>
+where
+    Tz::Offset: std::fmt::Display,
+{
     let at = chrono::DateTime::from_timestamp(secs, 0)?.with_timezone(&now.timezone());
     let fmt = if at <= now {
         return None;
     } else if at.date_naive() == now.date_naive() {
-        "at %H:%M"
+        if hour12 { "at %-I:%M %p" } else { "at %H:%M" }
     } else if secs - now.timestamp() < chrono::TimeDelta::days(7).num_seconds() {
-        "%a %H:%M"
+        if hour12 { "%a %-I:%M %p" } else { "%a %H:%M" }
+    } else if hour12 {
+        "%b %-d %-I:%M %p"
     } else {
         "%b %-d %H:%M"
     };

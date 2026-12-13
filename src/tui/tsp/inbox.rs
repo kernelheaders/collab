@@ -81,7 +81,8 @@ impl App {
             .map(|j| {
                 let e = &self.entries[j];
                 let kind = e.text.strip_prefix('[').and_then(|t| t.split_once("] ")).map_or("", |(k, _)| k);
-                let time = if kind.is_empty() { e.at.clone() } else { format!("{} · {kind}", e.at) };
+                let at = self.surface.clock(&e.at);
+                let time = if kind.is_empty() { at } else { format!("{at} · {kind}") };
                 // the post as written, without its "[kind] "; the
                 // person's own is kept unmasked, to take back
                 let body = if e.kind == Kind::Mine { super::super::secrets::mask(&e.detail) } else { e.detail.clone() };

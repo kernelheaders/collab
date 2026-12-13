@@ -151,7 +151,7 @@ impl App {
         let e = &self.entries[i];
         // each member's own colors, from its name: the same on every message
         let head = |m: ui::Message<Msg>, part: &str| {
-            let m = m.key(i).prop("author", format!("@{}", e.who)).prop("time", e.at.clone()).prop("chatPart", part).prop("continued", continued);
+            let m = m.key(i).prop("author", format!("@{}", e.who)).prop("time", self.surface.clock(&e.at)).prop("chatPart", part).prop("continued", continued);
             // Copy on hover; on the latest reply always
             let m = with_copy(m);
             let m = if latest { m.prop("reveal", "always") } else { m };
@@ -170,7 +170,7 @@ impl App {
                 // the post's kind goes by the time, quiet: "21:25 · finding"
                 let m: Node<Msg> = match e.text.strip_prefix('[').and_then(|t| t.split_once("] ")) {
                     Some((kind, body)) => {
-                        let m = bubble().prop("time", format!("{} · {kind}", e.at)).child(ui::md(body.to_owned()).key("t"));
+                        let m = bubble().prop("time", format!("{} · {kind}", self.surface.clock(&e.at))).child(ui::md(body.to_owned()).key("t"));
                         // a plan, line by line to note and answer; from the
                         // notice that it waits for the person too
                         let plan = if kind == "plan" && e.post > 0 && self.plan_for_person(i) { Some(i) } else { self.approval_plan(e) };
@@ -197,6 +197,9 @@ impl App {
                         .child(ui::md(e.text.clone()).key("t")),
                 )
                 .into(),
+            // a reply still arriving: Tern types it out at a steady pace and
+            // shows it whole once it ends
+            Kind::Text if self.surface.pace && self.live.contains(&Some(i)) => bubble().child(ui::md(e.text.clone()).stream(true).key("t")).into(),
             Kind::Text => message(),
             Kind::Tool(_) if e.run > 0 && self.filter == Filter::All => self.run_trace(i),
             Kind::Tool(state) => {
@@ -299,7 +302,7 @@ impl App {
             // posts from before: a labeled rule across the stream, where what
             // came before ends
             Kind::Info if e.topic == "compacted" || e.topic == "restarted" => {
-                ui::rule().key(i).label(e.text.clone()).time(e.at.clone()).prop("chatPart", "notice").into()
+                ui::rule().key(i).label(e.text.clone()).time(self.surface.clock(&e.at)).prop("chatPart", "notice").into()
             }
             // a turn's receipt, as omp's for a finished agent: its name and
             // verb, the numbers, the files it changed; Show opens its closer look

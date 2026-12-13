@@ -149,7 +149,7 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
             app.agents[0].model = Some(model.to_owned());
             app.panel = Some((Panel::Model(0), app.picker_at(model)));
         }
-        "group" | "commands" | "tasks" | "members" | "messages" | "message" | "spend" | "tape" | "markdown" => {
+        "group" | "commands" | "tasks" | "members" | "messages" | "message" | "spend" | "tape" | "markdown" | "reply" => {
             // an edit is placed by the file it changes
             let dir = tempfile::tempdir()?;
             let file = dir.path().join("src/tui.rs");
@@ -237,6 +237,11 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
             if scene == "markdown" {
                 let text = "## Done\n\n| Task | Who | What |\n|---|---|---|\n| 575 | alice | a click selects the entry in place, the view staying |\n| 579 | bob | panels end above the composer |\n\n---\n- *italic*, ~~struck~~ and **bold**\n- the [PR](https://github.com/x/y/pull/1), `code`";
                 app.agent_event(0, AgentEvent::Text(text.into()));
+                app.input.clear();
+            }
+            // a member's reply still arriving
+            if scene == "reply" {
+                app.agent_event(0, AgentEvent::Delta("Fixed: the lexer now stops at EOF.\n\nRunning the tests on the".into()));
                 app.input.clear();
             }
             // the calls spread over the last five minutes, the task's claim before them

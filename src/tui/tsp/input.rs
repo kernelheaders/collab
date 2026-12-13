@@ -440,6 +440,8 @@ impl App {
     ) -> io::Result<()> {
         self.tern = true;
         self.surface.no_tray = !s.caps().has_feature("tray");
+        self.surface.hour12 = s.caps().hour12;
+        self.surface.pace = s.caps().has_feature("pace");
         let sf =
             s.open(SurfaceOptions::inline().title(self.opts.name.clone().unwrap_or_else(|| "collab".into())).role("omp.session")).map_err(io::Error::other)?;
         // the hub's and the members' events wake the wait for keys
@@ -681,6 +683,7 @@ impl App {
                     && features.iter().all(serde_json::Value::is_string)
                 {
                     self.surface.no_tray = !features.iter().any(|value| value.as_str() == Some("tray"));
+                    self.surface.pace = features.iter().any(|value| value.as_str() == Some("pace"));
                     if self.surface.no_tray {
                         self.peek = None;
                         self.tape = false;

@@ -187,7 +187,8 @@ impl App {
                 .sendable(true)
                 .on_send(|_| Msg::Cast)
                 .on_edit(|e| Msg::WhyEdit(e.from, e.to, e.text.clone(), e.cursor, e.len));
-            let vote = ui::button("Vote").key("vote").variant(ui::ButtonVariant::Primary).disabled(picked.is_none()).on_click(Msg::Cast);
+            // Enter sends the composer's "/vote N n why", as Vote does
+            let vote = ui::button("Vote").key("vote").variant(ui::ButtonVariant::Primary).disabled(picked.is_none()).keys(["enter"]).on_click(Msg::Cast);
             let foot = buttons_row("foot").child(later).child(vote);
             let tag = ui::text("Poll").key("tag").role("collab.ballot.tag");
             dock.push(ui::col().key("ballot").role("collab.ballot").child(tag).child(card).child(field).child(foot).into());
@@ -206,7 +207,7 @@ impl App {
                 .on_action("close", Msg::ClosePanel)
                 .children(rows)
                 // after the rows: a slot is a last child
-                .end(close_x())
+                .end(close_x(true))
                 .into()
         };
         // My messages: a wide window in the middle, as Spend, to read and
@@ -297,9 +298,10 @@ impl App {
                 let e = self.replying().unwrap_or(&self.entries[i]);
                 // in the head, so a long post needs no scroll back up to them
                 let nav = buttons_row("nav")
-                    .child(ui::button("← Back").key("back").size(ui::ButtonSize::Sm).on_click(Msg::Read(None)))
+                    // Esc goes back here, so the × draws no keycap
+                    .child(ui::button("← Back").key("back").size(ui::ButtonSize::Sm).keys(["esc"]).on_click(Msg::Read(None)))
                     .child(ui::button("Show in stream").key("goto").size(ui::ButtonSize::Sm).on_click(Msg::Goto(i)))
-                    .child(close_x().key("x"));
+                    .child(close_x(false).key("x"));
                 // under it the reply, written in the composer's text: tern
                 // sends the keys, not which field has them
                 let text = self.input.text();
@@ -342,9 +344,9 @@ impl App {
                         let (who, when) = match unread {
                             true => (
                                 vec![ui::span("● ").style(ui::Token::Accent), ui::span(who).style(ui::Token::Strong)],
-                                vec![ui::span("new").style(ui::Token::Warning), ui::span(format!(" · {}", e.at))],
+                                vec![ui::span("new").style(ui::Token::Warning), ui::span(format!(" · {}", self.surface.clock(&e.at)))],
                             ),
-                            false => (vec![ui::span(who).style(ui::Token::Muted)], vec![ui::span(e.at.clone())]),
+                            false => (vec![ui::span(who).style(ui::Token::Muted)], vec![ui::span(self.surface.clock(&e.at))]),
                         };
                         ui::item(who).key(i).detail(first).value(when).into()
                     })
@@ -354,7 +356,7 @@ impl App {
                 } else {
                     ui::list().key("posts").selected(picked).children(mine).on_select(|id| Msg::Read(id.rsplit('.').next().and_then(|n| n.parse().ok()))).into()
                 };
-                layer.push(inbox(vec![body], close_x().into()));
+                layer.push(inbox(vec![body], close_x(true).into()));
             }
             Some((Panel::Keys, _)) => layer.push(keys_panel(
                 self.paths.data.join(crate::rules::FILE).display().to_string(),
@@ -378,7 +380,7 @@ impl App {
                     .prop("actions", serde_json::json!({"outside": "close"}))
                     .on_action("close", Msg::ClosePanel)
                     .children(self.spend())
-                    .end(close_x())
+                    .end(close_x(true))
                     .into(),
             ),
             // a subagent's steps, following the newest as they come; its

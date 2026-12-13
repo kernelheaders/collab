@@ -108,7 +108,7 @@ pub(super) fn keys_panel(rules: String, allowed: String) -> Node<Msg> {
         .prop("actions", serde_json::json!({"outside": "close"}))
         .on_action("close", Msg::ClosePanel)
         .child(ui::col().key("groups").children(groups))
-        .end(close_x())
+        .end(close_x(true))
         .into()
 }
 
@@ -118,10 +118,12 @@ pub(super) fn buttons_row(key: &str) -> ui::Row<Msg> {
     ui::row().key(key.to_owned()).gap(ui::Gap::Sm)
 }
 
-/// The × at a sheet's head end: it closes the sheet, as Esc and a click
-/// outside it do.
-pub(super) fn close_x() -> ui::Button<Msg> {
-    ui::button("").icon("x").variant(ui::ButtonVariant::Quiet).size(ui::ButtonSize::Sm).on_click(Msg::ClosePanel)
+/// The × at a sheet's head end: it closes the sheet, as a click outside
+/// it does, and as Esc does where `esc` says so (not where Esc goes back
+/// or drops a note), its keycap then drawn after it.
+pub(super) fn close_x(esc: bool) -> ui::Button<Msg> {
+    let x = ui::button("").icon("x").variant(ui::ButtonVariant::Quiet).size(ui::ButtonSize::Sm).on_click(Msg::ClosePanel);
+    if esc { x.keys(["esc"]) } else { x }
 }
 
 /// The color of a notice of collab's that moves the work: a review's

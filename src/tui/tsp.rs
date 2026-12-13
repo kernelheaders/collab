@@ -71,6 +71,10 @@ pub(super) struct State {
     cols: u32,
     /// The terminal did not offer its Agents tray.
     no_tray: bool,
+    /// The person's system reads a 12-hour clock, as Tern's hello says.
+    hour12: bool,
+    /// Tern types a streaming `md`'s text out at a steady pace.
+    pace: bool,
     /// A local reply to a tray action Collab cannot carry out.
     tray_notice: Option<(usize, String, Instant)>,
     /// Turn and launch failures, or a process exit after /stop. No provider text.
@@ -96,6 +100,15 @@ pub(super) enum MemberFailure {
 }
 
 impl State {
+    /// A "15:05" the stream keeps, as the person's clock reads it: "3:05 PM"
+    /// on a 12-hour one. Any other text stays as it is.
+    pub(super) fn clock(&self, at: &str) -> String {
+        match chrono::NaiveTime::parse_from_str(at, "%H:%M") {
+            Ok(t) if self.hour12 => t.format("%-I:%M %p").to_string(),
+            _ => at.to_owned(),
+        }
+    }
+
     pub(super) fn reset_recall(&mut self) {
         self.recall = None;
     }

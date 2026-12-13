@@ -58,7 +58,8 @@ impl App {
                 buttons_row("actions")
                     .role("collab.setup.actions")
                     .child(keyed("Back", BACK).key("back").on_click(Msg::ExitDecision(false)))
-                    .child(keyed("Close", CLOSE).key("confirm").variant(ui::ButtonVariant::Primary).on_click(Msg::ExitDecision(true))),
+                    // closing stops every member's turn, which no key takes back
+                    .child(keyed("Close", CLOSE).key("confirm").variant(ui::ButtonVariant::Danger).on_click(Msg::ExitDecision(true))),
             );
         let card = body(self.logo.as_ref(), "Close Collab?").child(prompt);
         View::new().main(ui::col().child(card))

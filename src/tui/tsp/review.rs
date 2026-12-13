@@ -376,7 +376,14 @@ impl App {
         let empty = back && self.input.text().trim().is_empty() && notes.is_empty();
         let acts = buttons_row("acts")
             .child(ui::button(format!("Approve{with}")).key("ok").on_click(Msg::PlanVerdict(true)))
-            .child(ui::button(format!("Send back{with}")).key("back").disabled(empty).on_click(Msg::PlanVerdict(false)));
+            // Enter in its field sends it back
+            .child(
+                ui::button(format!("Send back{with}"))
+                    .key("back")
+                    .disabled(empty)
+                    .keys(if back { vec!["enter"] } else { vec![] })
+                    .on_click(Msg::PlanVerdict(false)),
+            );
         let body = body.child(ui::text(ui::span(step).style(ui::Token::Dim)).key("step"));
         Some(
             ui::overlay()
@@ -387,7 +394,7 @@ impl App {
                 .prop("actions", serde_json::json!({"outside": "close"}))
                 .on_action("close", Msg::ClosePanel)
                 .child(body.child(acts))
-                .end(close_x())
+                .end(close_x(self.noting.is_none()))
                 .into(),
         )
     }
@@ -824,7 +831,7 @@ impl App {
                 .on_action("close", Msg::ClosePanel)
                 // the buttons apart from the diff's box, not on its edge
                 .child(body)
-                .end(close_x())
+                .end(close_x(self.noting.is_none()))
                 .into(),
         )
     }
