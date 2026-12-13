@@ -908,6 +908,38 @@ fn context_panel_cost() {
     }
 }
 
+/// What one draw of tern's Spend panel costs: its nodes and their wire
+/// JSON, three members, three tiles and a merge line. FRAMES=0 for the
+/// setup alone, for `perf stat -e instructions:u`. Run alone:
+/// cargo test spend_panel_cost -- --ignored --nocapture
+#[test]
+#[ignore]
+fn spend_panel_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = app();
+    app.tern = true;
+    for name in ["bob", "carol"] {
+        app.agents.push(Agent::new(name, std::env::temp_dir(), None, None));
+    }
+    for (n, a) in app.agents.iter_mut().enumerate() {
+        a.on_turn_end(1.5 + n as f64, 0);
+        (a.context, a.window) = (120_000 + n as u64 * 10_000, 400_000);
+    }
+    for (task, name, v) in [(7, "group cost", 4.0), (8, "group cost", 2.0), (8, "cost", 1.0), (9, "cost", 0.5)] {
+        app.hub.add_metric(task, "collab", name, v, Some("$"), None, None).unwrap();
+    }
+    let n: u64 = std::env::var("FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(2000);
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = Instant::now();
+    let mut sent = 0;
+    for _ in 0..n {
+        sent += app.spend().iter().map(|node| node.to_json().to_string().len()).sum::<usize>();
+    }
+    let took = start.elapsed() / n.max(1) as u32;
+    let (allocs, bytes) = ((crate::ALLOCS.load(Relaxed) - allocs) / n.max(1), (crate::ALLOC_BYTES.load(Relaxed) - bytes) / n.max(1));
+    println!("Spend panel: {allocs} allocations, {bytes} bytes, {took:?}, {} JSON bytes per draw", sent / n.max(1) as usize);
+}
+
 /// What the model pickers cost each frame with 20 OpenAI models kept:
 /// tern's /model and Members pickers, the terminal's Members
 /// window and /model sheet. PART picks one, for `perf stat -e
@@ -1409,9 +1441,11 @@ fn the_spend_seg_opens_what_the_group_spent() {
     (app.agents[0].context, app.agents[0].window) = (130_000, 1_000_000);
     app.panel = Some((Panel::Spend, 0));
     let o = sheet(&app);
-    let tiles = o["c"][0]["c"].as_array().unwrap();
+    // tern's documented stat tiles, not omp's usage roles
+    assert_eq!(o["c"][0]["k"], serde_json::json!("stats"));
+    let tiles = o["c"][0]["p"]["items"].as_array().unwrap();
     assert_eq!(tiles.len(), 1);
-    assert_eq!((&tiles[0]["c"][1]["p"]["text"], &tiles[0]["p"]["role"]), (&serde_json::json!("$1.50"), &serde_json::json!("omp.usage.stat")));
+    assert_eq!(tiles[0]["value"], serde_json::json!("$1.50"));
     let members = o["c"][1].to_string();
     // alice's route is not known: her row has no dollars
     assert!(members.contains("@alice") && members.contains("login not known") && members.contains("130k of 1m tokens"), "{members}");
@@ -1424,8 +1458,8 @@ fn the_spend_seg_opens_what_the_group_spent() {
     // a part a member gave back is no task's cost
     app.hub.add_cost_part(8, 50.0, crate::store::Paid::Api).unwrap();
     let o = sheet(&app);
-    let tiles = o["c"][0]["c"].as_array().unwrap();
-    let said: Vec<_> = tiles.iter().map(|t| (t["c"][0]["p"]["text"].clone(), t["c"][1]["p"]["text"].clone(), t["c"][2]["p"]["text"].clone())).collect();
+    let tiles = o["c"][0]["p"]["items"].as_array().unwrap();
+    let said: Vec<_> = tiles.iter().map(|t| (t["label"].clone(), t["value"].clone(), t["sub"].clone())).collect();
     assert_eq!(
         said,
         [
@@ -1467,7 +1501,7 @@ fn the_spend_seg_opens_what_the_group_spent() {
         app.hub.add_metric(task, "collab", "group cost", task as f64, Some("$"), None, None).unwrap();
     }
     let o = sheet(&app);
-    assert_eq!(o["c"][0]["c"][1]["c"][2]["p"]["text"], serde_json::json!(format!("mean of {}", MERGE_POINTS + 2)));
+    assert_eq!(o["c"][0]["p"]["items"][1]["sub"], serde_json::json!(format!("mean of {}", MERGE_POINTS + 2)));
     let p = &o["c"][1]["p"];
     assert_eq!(p["series"].as_array().unwrap().len(), MERGE_POINTS);
     let summary = format!("each merge's group cost, the {MERGE_POINTS} highest-numbered tasks, $10.00 → ${:.2}", (9 + MERGE_POINTS) as f64);
@@ -1476,7 +1510,7 @@ fn the_spend_seg_opens_what_the_group_spent() {
     // line of the highest-numbered tasks, as its summary says
     app.hub.add_metric(5, "collab", "group cost", 50.0, Some("$"), None, None).unwrap();
     let o = sheet(&app);
-    assert_eq!(o["c"][0]["c"][1]["c"][2]["p"]["text"], serde_json::json!(format!("mean of {}", MERGE_POINTS + 3)));
+    assert_eq!(o["c"][0]["p"]["items"][1]["sub"], serde_json::json!(format!("mean of {}", MERGE_POINTS + 3)));
     let p = &o["c"][1]["p"];
     assert_eq!((p["series"].as_array().unwrap().len(), &p["summary"]), (MERGE_POINTS, &serde_json::json!(summary)));
     app.key(KeyEvent::from(KeyCode::Esc));

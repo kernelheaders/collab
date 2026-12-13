@@ -67,29 +67,21 @@ impl App {
         let (merges, tasks) = self.costs();
         let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
         let members: Vec<_> = self.agents.iter().filter(|a| !a.removed).collect();
-        let stat = |key: &str, label: &str, value: String, sub: String| -> Node<Msg> {
-            ui::col()
-                .key(key.to_owned())
-                .role("omp.usage.stat")
-                .child(ui::text(label.to_owned()).key("label").role("omp.usage.stat.label"))
-                .child(ui::text(value).key("value").role("omp.usage.stat.value"))
-                .child(ui::text(sub).key("sub").role("omp.usage.stat.sub"))
-                .into()
-        };
+        let stat = |label: &str, value: String, sub: String| ui::StatItem::new(label.to_owned(), value).sub(sub);
         // short words: the sheet's tiles are narrow
         let mut stats = Vec::new();
         if let Some((label, total)) = super::super::spend_total(&members) {
-            stats.push(stat("total", label, format!("${total:.2}"), "in all".to_owned()));
+            stats.push(stat(label, format!("${total:.2}"), "in all".to_owned()));
         }
         if !merges.is_empty() {
-            stats.push(stat("merge", "Merge", format!("${:.2}", mean(&merges)), format!("mean of {}", merges.len())));
+            stats.push(stat("Merge", format!("${:.2}", mean(&merges)), format!("mean of {}", merges.len())));
         }
         if !tasks.is_empty() {
-            stats.push(stat("task", "Task", format!("${:.2}", mean(&tasks)), format!("mean of {}", tasks.len())));
+            stats.push(stat("Task", format!("${:.2}", mean(&tasks)), format!("mean of {}", tasks.len())));
         }
         let mut rows: Vec<Node<Msg>> = Vec::new();
         if !stats.is_empty() {
-            rows.push(ui::row().key("stats").role("omp.usage.stats").children(stats).into());
+            rows.push(ui::stats(stats).key("stats").into());
         }
         // a section per provider under its heading, of the login used now;
         // one with nothing to show has none
