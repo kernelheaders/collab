@@ -47,6 +47,11 @@ pub const MERGE_TIME: Duration = Duration::from_secs(120);
 /// `merge`, its `git merge` stopped after `limit` or once `stop` says so.
 /// A git stopped after HEAD moved merged: only its hook was cut.
 pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>, limit: Duration, stop: &dyn Fn() -> bool) -> Merged {
+    // stopped before it starts: no git runs, and the mark stays for /merge
+    if stop() {
+        return Merged::Failed(stopped(who));
+    }
+    let start = std::time::Instant::now();
     let branch = format!("collab/{who}");
     let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&paths.root).args(args).output();
     let head =
@@ -118,12 +123,10 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
         }
         Merged::Failed(why)
     };
-    // stopped before git starts: no git of collab's left anything
-    if stop() {
-        return fail(stopped(who));
-    }
+    // a lock there now is another git's, never one collab's stop left
+    let locked = has_lock(&paths.root);
     let secs = limit.as_secs();
-    let cut = match run_limited(&mut cmd, limit, stop) {
+    let cut = match run_limited(&mut cmd, limit.saturating_sub(start.elapsed()), stop) {
         Ok((End::Exit(s), _)) if s.success() => String::new(),
         Ok((End::Exit(_), out)) => return fail(format!("git merge {branch}: {}", out.trim())),
         Err(e) => return Merged::Failed(format!("could not run git: {e}")),
@@ -138,7 +141,7 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
                         true => format!("{branch} was not merged: git merge did not end in {secs} s, so collab stopped it. /merge @{who} tries again."),
                         false => stopped(who),
                     };
-                    return fail(why + &left_behind(&paths.root));
+                    return fail(why + &left_behind(&paths.root, locked));
                 }
             }
         }
@@ -157,22 +160,39 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
         .zip(head(git(&["rev-list", "--count", "@{upstream}..HEAD"])))
         .map_or(String::new(), |(up, n)| format!("; {base} is {n} commit{} ahead of {up}", if n == "1" { "" } else { "s" }));
     let _ = hub.notice_to("merge", &format!("merged {branch} into {base} ({range}): {stat}{ahead}{cut}"), None, about);
-    crate::runtime::agents::main_tree(paths);
+    // its post-checkout hook can hang as well: it gets the time left
+    if let Some((mut cmd, dir, head)) = crate::runtime::agents::main_tree_git(paths) {
+        let why = match run_limited(&mut cmd, limit.saturating_sub(start.elapsed()), stop) {
+            Ok((End::Exit(s), _)) if s.success() => None,
+            Ok((End::Exit(_), out)) => Some(out.trim().to_owned()),
+            Ok((End::Late, _)) => Some(format!("git did not end in {secs} s")),
+            Ok((End::Stopped, _)) => Some("/stop @all stopped git".to_owned()),
+            Err(e) => Some(format!("could not run git: {e}")),
+        };
+        if let Some(why) = why {
+            crate::log!("collab: {} could not be put at {head}: {why}", dir.display());
+        }
+    }
     Merged::Done { task, left: marked.is_some() && head(git(&["rev-parse", &branch])) != marked }
 }
 
 /// What a `git merge` collab stopped can leave in the main checkout at
 /// `root`, and what the person does about it; empty when it is clean. Only
-/// after such a stop: a lock otherwise can be another git's.
-pub(super) fn left_behind(root: &Path) -> String {
-    let lock = git(root, &["rev-parse", "--git-path", "index.lock"]).map(|p| root.join(p));
-    if lock.is_some_and(|l| l.exists()) {
+/// after such a stop. `locked`: a lock was there before collab's git
+/// started, so it is another git's and not named.
+pub(super) fn left_behind(root: &Path, locked: bool) -> String {
+    if !locked && has_lock(root) {
         return " The main checkout has .git/index.lock left: remove it before the next merge.".into();
     }
     match git(root, &["status", "--porcelain", "--untracked-files=no"]) {
         Some(changed) if changed.is_empty() => String::new(),
         _ => " The main checkout has changed files. Run git status there before the next merge.".into(),
     }
+}
+
+/// Whether the checkout at `root` has its index locked.
+fn has_lock(root: &Path) -> bool {
+    git(root, &["rev-parse", "--git-path", "index.lock"]).is_some_and(|p| root.join(p).exists())
 }
 
 /// Under `collab serve`, with no screen to do it: each branch marked ready

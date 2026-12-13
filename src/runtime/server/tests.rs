@@ -545,11 +545,26 @@ fn a_merge_whose_hook_hangs_is_done_once_and_a_stop_before_it_runs_no_git() {
     let base = at("HEAD");
     // marked ready: its notice merges that commit
     hub.set_ready("ann", &ann);
-    // stopped before it starts
+    // stopped before it starts: no git runs, so even no repository is no matter
+    let nowhere = Paths::new(paths.root.join("nowhere"), paths.sock.clone());
+    match merge_within(&hub, &nowhere, "ann", Some(&ann), Duration::from_secs(30), &|| true) {
+        Merged::Failed(why) => assert_eq!(why, stopped("ann")),
+        _ => panic!("a stopped merge merged"),
+    }
     match merge_within(&hub, &paths, "ann", Some(&ann), Duration::from_secs(30), &|| true) {
         Merged::Failed(why) => assert_eq!(why, stopped("ann")),
         _ => panic!("a stopped merge merged"),
     }
+    assert_eq!(at("HEAD"), base);
+    // the mark stays, for /merge @ann
+    assert_eq!(hub.ready_at("ann").as_deref(), Some(ann.as_str()));
+    // no time: git does not start, and another git's lock is not named
+    std::fs::write(paths.root.join(".git/index.lock"), "").unwrap();
+    match merge_within(&hub, &paths, "ann", Some(&ann), Duration::ZERO, &|| false) {
+        Merged::Failed(why) => assert!(!why.contains("index.lock"), "{why}"),
+        _ => panic!("a merge with no time merged"),
+    }
+    std::fs::remove_file(paths.root.join(".git/index.lock")).unwrap();
     assert_eq!(at("HEAD"), base);
     // its member was told to call ready again, as after any failed merge
     hub.set_ready("ann", &ann);
@@ -577,11 +592,46 @@ fn a_stopped_merge_names_what_it_left_in_the_main_checkout() {
     std::fs::write(root.join("f"), "base").unwrap();
     git(&["add", "f"]);
     git(&["commit", "-q", "-m", "base"]);
-    assert_eq!(left_behind(root), "");
+    assert_eq!(left_behind(root, false), "");
     std::fs::write(root.join("f"), "half written").unwrap();
-    assert!(left_behind(root).contains("changed files"));
+    assert!(left_behind(root, false).contains("changed files"));
     std::fs::write(root.join(".git/index.lock"), "").unwrap();
-    assert!(left_behind(root).contains(".git/index.lock left"));
+    assert!(left_behind(root, false).contains(".git/index.lock left"));
+    // there before collab's git started: another git's, not to be removed
+    assert!(!left_behind(root, true).contains("index.lock"));
+}
+
+/// The main tree moves after a merge, and its post-checkout hook can hang
+/// too: the time left or a /stop ends it, and the merge is told once.
+#[cfg(unix)]
+#[test]
+fn a_merge_whose_main_tree_hook_hangs_ends_and_is_told_once() {
+    let (_tmp, hub, paths) = merge_repo();
+    let at = |r: &str| git(&paths.root, &["rev-parse", r]).unwrap();
+    let wait = paths.root.join(".git/wait-checkout");
+    let hook = paths.root.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, format!("#!/bin/sh\nexec sleep \"$(cat '{}' 2>/dev/null || echo 0)\"\n", wait.display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(&wait, "60").unwrap();
+    let (ann, bob) = (at("collab/ann"), at("collab/bob"));
+    hub.set_ready("ann", &ann);
+    hub.set_ready("bob", &bob);
+    // the time left ends it
+    let start = std::time::Instant::now();
+    assert!(matches!(merge_within(&hub, &paths, "ann", Some(&ann), Duration::from_secs(2), &|| false), Merged::Done { .. }));
+    assert!(start.elapsed() < Duration::from_secs(6), "{:?}", start.elapsed());
+    assert_eq!(at("HEAD"), ann);
+    assert!(matches!(merge_within(&hub, &paths, "ann", Some(&ann), Duration::from_secs(2), &|| false), Merged::Not(why) if why.is_empty()));
+    // a /stop while it hangs ends it
+    let start = std::time::Instant::now();
+    let stop = || start.elapsed() > Duration::from_secs(1);
+    assert!(matches!(merge_within(&hub, &paths, "bob", Some(&bob), Duration::from_secs(60), &stop), Merged::Done { .. }));
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    assert_eq!(at("HEAD"), bob);
+    let mut rows = Vec::new();
+    hub.read(|s| s.messages_before(i64::MAX, 10, &mut rows)).unwrap();
+    let merged = rows.iter().filter(|m| m.kind == "merge" && m.body.starts_with("merged ")).count();
+    assert_eq!(merged, 2);
 }
 
 /// The worker merges one at a time in order. A merge that runs long is

@@ -126,20 +126,35 @@ pub fn finish_tree(paths: &Paths, old: &str, new: &str) -> Result<(), String> {
 /// build of their own. Made at start, moved on each merge; its untracked
 /// files (a build) stay. Outside a git repository there is none.
 pub fn main_tree(paths: &Paths) {
-    let dir = paths.data.join("main");
-    let git = |at: &Path, args: &[&str]| Command::new("git").arg("-C").arg(at).args(args).stderr(Stdio::null()).output().ok().filter(|o| o.status.success());
-    let Some(head) = git(&paths.root, &["rev-parse", "--verify", "HEAD"]) else {
+    let Some((mut cmd, dir, head)) = main_tree_git(paths) else {
         return;
     };
-    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-    let moved = if dir.exists() {
-        git(&dir, &["checkout", "--quiet", "--force", "--detach", &head])
-    } else {
-        git(&paths.root, &["worktree", "add", "--quiet", "--detach", &dir.to_string_lossy(), &head])
-    };
-    if moved.is_none() {
+    if !cmd.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
         crate::log!("collab: {} could not be put at {head}", dir.display());
     }
+}
+
+/// The git command that puts `main` at the main checkout's HEAD, with its
+/// directory and that HEAD, for a caller that bounds it: a merge, whose
+/// post-checkout hook can hang. None outside a git repository.
+pub fn main_tree_git(paths: &Paths) -> Option<(Command, PathBuf, String)> {
+    let dir = paths.data.join("main");
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(&paths.root)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    let mut cmd = Command::new("git");
+    if dir.exists() {
+        cmd.arg("-C").arg(&dir).args(["checkout", "--quiet", "--force", "--detach", &head]);
+    } else {
+        cmd.arg("-C").arg(&paths.root).args(["worktree", "add", "--quiet", "--detach"]).arg(&dir).arg(&head);
+    }
+    Some((cmd, dir, head))
 }
 
 /// How big a build may grow before a restart removes it.
