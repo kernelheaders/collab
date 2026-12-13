@@ -1,0 +1,15 @@
+# partsreview.txt on the terminal screen (UI=terminal, MEMBERS=ann,bob):
+# the shot is taken with the split open, as a terminal shot after the
+# split closes is blank (PITFALLS.md)
+split down
+run "sleep 18" done
+run "sleep 18" done
+run "sleep 18" done
+run "sleep 18" done
+shot partsreviewterm
+# a click on the done card's head opens its folded lines: the parts block
+click 210 185
+# back to the split for real time: the terminal redraws then
+click 600 550
+run "sleep 2" done
+shot partsreviewtermopen

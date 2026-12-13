@@ -1,0 +1,15 @@
+# MEMBERS=ann,bob: ann finishes a task of three parts; its done card lists
+# each part's status, note, checked lines and the criteria no review covered
+# real time for partsreview.sh: waits are app time
+split down
+run "sleep 18" done
+run "sleep 18" done
+run "sleep 18" done
+run "sleep 18" done
+close
+settle 3
+shot main
+# open the done card's folded lines: the parts block
+click 236 401
+settle 1
+shot open
