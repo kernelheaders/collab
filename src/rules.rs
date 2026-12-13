@@ -309,10 +309,16 @@ fn command_at(args: &[&str]) -> usize {
     let mut at = 0;
     let mut prefixed = false;
     while let Some(w) = args.get(at) {
-        if program(w) == "command" && args.get(at + 1).is_some_and(|flag| matches!(*flag, "-v" | "-V")) {
+        let name = program(w);
+        if name == "command" && args.get(at + 1).is_some_and(|flag| matches!(*flag, "-v" | "-V")) {
             break;
         }
-        let prefix = matches!(program(w), "sudo" | "command" | "env" | "nice" | "nohup" | "time" | "timeout" | "exec" | "xargs" | "busybox" | "taskset");
+        if name == "time" {
+            let Some(n) = timed_command(&args[at + 1..]) else { break };
+            at += n + 1;
+            continue;
+        }
+        let prefix = matches!(name, "sudo" | "command" | "env" | "nice" | "nohup" | "timeout" | "exec" | "xargs" | "busybox" | "taskset");
         let numeric = w.starts_with(|c: char| c.is_ascii_digit());
         if !(prefix || matches!(*w, "{" | "!") || (w.contains('=') && !w.starts_with('-')) || (prefixed && (w.starts_with('-') || numeric || *w == "{}"))) {
             break;
@@ -321,6 +327,23 @@ fn command_at(args: &[&str]) -> usize {
         at += 1;
     }
     at
+}
+
+/// The words GNU time consumes before the command it measures. Output
+/// options can write, so leave that call to the normal protected-path rule.
+fn timed_command(mut args: &[&str]) -> Option<usize> {
+    let len = args.len();
+    while let Some((&arg, rest)) = args.split_first() {
+        args = match arg {
+            "-f" | "--format" => rest.get(1..)?,
+            "-p" | "--portability" | "-v" | "--verbose" | "-q" | "--quiet" => rest,
+            "--" => return Some(len - rest.len()),
+            a if a.starts_with("--format=") || a.starts_with("-f") => rest,
+            a if a.starts_with('-') => return None,
+            _ => return Some(len - args.len()),
+        };
+    }
+    None
 }
 
 /// The command a shell's -c or eval runs, its words `rest`.

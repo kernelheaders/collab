@@ -53,6 +53,9 @@ fn known_reads_pass_in_a_protected_directory() {
         "taskset -c 7 df -h /",
         "timeout 5s ps -ef",
         "env LC_ALL=C time du /home",
+        "/usr/bin/time -f '%e s' df -h /",
+        "/usr/bin/time --format '%e s' df -h /",
+        "/usr/bin/time --format='%e s' df -h /",
         "tern --version",
         "git tag --list 'v*'",
         "git tag",
@@ -70,6 +73,7 @@ fn known_reads_pass_in_a_protected_directory() {
     }
     for command in [
         "date -s noon",
+        "/usr/bin/time -o time.log df -h /",
         "not-a-known-reader --version",
         "git tag v1",
         "git tag --list --delete v1",
@@ -106,6 +110,8 @@ fn known_reads_pass_in_a_protected_directory() {
     assert!(why.contains("rm") && why.contains("3") && !why.contains("null"), "{why}");
     let why = check("cd ../../main && >/dev/null rm x").unwrap();
     assert!(why.contains("rm") && why.contains("2") && !why.contains("null"), "{why}");
+    let why = check("cd ../../main && /usr/bin/time -f '%e s' rm x").unwrap();
+    assert!(why.contains("Command 2 (rm)") && !why.contains("%e s"), "{why}");
     let why = check("cd ../../main && for f in $(ls); do cat \"$f\"; done").unwrap();
     assert!(why.contains("command 2 (for)") && why.contains("Run plain reads in separate calls"), "{why}");
 }
