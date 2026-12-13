@@ -70,11 +70,14 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     // a newer release, installed in the background, hourly till one is:
     // the restart seg then offers it
     if crate::cli::update::automatic() {
-        thread::Builder::new().name("update".into()).spawn(|| {
-            loop {
-                match crate::cli::update::once() {
+        let hub = Arc::downgrade(&hub);
+        thread::Builder::new().name("update".into()).spawn(move || {
+            let stopped = || hub.upgrade().is_none_or(|hub| hub.is_stopping());
+            while !stopped() {
+                match crate::cli::update::once(&stopped) {
                     Ok(Some(_)) => break,
                     Ok(None) => {}
+                    Err(_) if stopped() => break,
                     Err(e) => crate::log!("collab: update: {e}"),
                 }
                 thread::sleep(Duration::from_secs(3600));

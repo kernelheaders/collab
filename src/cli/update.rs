@@ -17,10 +17,13 @@
 //! place of the running file; the screen then offers the restart. No HTTP
 //! client of its own.
 
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Where releases are tagged.
 pub const REPO: &str = "https://github.com/stoolap/collab";
+const LOOKUP: Duration = Duration::from_secs(15);
+const DOWNLOAD: Duration = Duration::from_secs(120);
 
 /// A version as its numbers, to compare.
 pub type Version = (u64, u64, u64);
@@ -44,18 +47,13 @@ pub fn newest(refs: &str) -> Option<Version> {
 
 /// The newest release of the repository, None while it has none.
 pub fn latest() -> Result<Option<Version>, String> {
+    latest_until(&|| false)
+}
+
+fn latest_until(stopped: &dyn Fn() -> bool) -> Result<Option<Version>, String> {
     // no password prompt: a repository it cannot read is an error
-    let out = Command::new("git")
-        .args(["ls-remote", "--tags", "--refs", REPO])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("running git: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("could not read the releases of {REPO}"));
-    }
-    Ok(newest(&String::from_utf8_lossy(&out.stdout)))
+    let out = output(Command::new("git").args(["ls-remote", "--tags", "--refs", REPO]).env("GIT_TERMINAL_PROMPT", "0"), LOOKUP, stopped)?;
+    Ok(newest(&String::from_utf8_lossy(&out)))
 }
 
 /// This platform as the release archives name it: "x86_64-unknown-linux-gnu".
@@ -76,15 +74,25 @@ fn archive() -> (String, &'static str) {
     if cfg!(windows) { (format!("collab-{}.zip", target()), "collab.exe") } else { (format!("collab-{}.tar.gz", target()), "collab") }
 }
 
-/// Runs a command, its stderr the error.
-fn run(cmd: &mut Command) -> Result<(), String> {
-    let o = cmd.stdin(Stdio::null()).output().map_err(|e| format!("running {:?}: {e}", cmd.get_program()))?;
-    o.status.success().then_some(()).ok_or_else(|| String::from_utf8_lossy(&o.stderr).trim().to_owned())
+fn check_active(stopped: &dyn Fn() -> bool) -> Result<(), String> {
+    if stopped() { Err("update cancelled".into()) } else { Ok(()) }
+}
+
+/// Runs a command in its own group, with a deadline and a stop check.
+fn output(cmd: &mut Command, timeout: Duration, stopped: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
+    check_active(stopped)?;
+    let start = Instant::now();
+    let ran = crate::harness::run_command(cmd, &|| stopped() || start.elapsed() >= timeout);
+    check_active(stopped)?;
+    let name = cmd.get_program().to_string_lossy();
+    let (bytes, status) = ran.map_err(|e| format!("running {name}: {e}"))?.ok_or_else(|| format!("{name} did not finish within {}s", timeout.as_secs()))?;
+    status.success().then_some(bytes).ok_or_else(|| format!("{name} ended with {status}"))
 }
 
 /// Release `v`'s build for this platform, downloaded and put in place of
 /// the running file (a rename, so the running collab is not touched).
-pub fn install(v: Version) -> Result<(), String> {
+fn install(v: Version, stopped: &dyn Fn() -> bool) -> Result<(), String> {
+    check_active(stopped)?;
     let exe = crate::platform::paths::exe().map_err(|e| format!("this collab's file: {e}"))?;
     let dir = exe.parent().ok_or("this collab's file has no directory")?;
     // beside it, so the rename stays on one file system
@@ -97,17 +105,18 @@ pub fn install(v: Version) -> Result<(), String> {
     // download is not. SHA256SUMS is a download, which GitHub's API limit
     // (60 an hour for a network) does not stop; a release without it has
     // the API's digest
-    let want = sums(v)
-        .and_then(|s| summed(&s, &name))
-        .or_else(|| release(v, 10).and_then(|r| digest(&r, &name)))
-        .ok_or_else(|| format!("GitHub gives no sha256 for {name}"));
     // tar -m: the file's time is now, which the restart seg compares on macOS;
     // Windows' tar (bsdtar) reads the zip as it is
-    let done = want
-        .and_then(|want| run(Command::new("curl").args(["-fsSL", "-o"]).arg(&tgz).arg(&url)).map(|()| want))
-        .and_then(|want| matches(&tgz, &want))
-        .and_then(|()| run(Command::new("tar").arg(if cfg!(windows) { "-xmf" } else { "-xzmf" }).arg(&tgz).arg("-C").arg(&tmp).arg(file)))
-        .and_then(|()| put(&tmp.join(file), &exe).map_err(|e| format!("{}: {e}", exe.display())));
+    let done = (|| {
+        let want = sums(v, stopped).and_then(|s| summed(&s, &name)).or_else(|| release(v, 10, stopped).and_then(|r| digest(&r, &name)));
+        check_active(stopped)?;
+        let want = want.ok_or_else(|| format!("GitHub gives no sha256 for {name}"))?;
+        output(Command::new("curl").args(["-fsSL", "-o"]).arg(&tgz).arg(&url), DOWNLOAD, stopped)?;
+        matches(&tgz, &want)?;
+        output(Command::new("tar").arg(if cfg!(windows) { "-xmf" } else { "-xzmf" }).arg(&tgz).arg("-C").arg(&tmp).arg(file), DOWNLOAD, stopped)?;
+        check_active(stopped)?;
+        put(&tmp.join(file), &exe).map_err(|e| format!("{}: {e}", exe.display()))
+    })();
     let _ = std::fs::remove_dir_all(&tmp);
     done
 }
@@ -153,9 +162,9 @@ pub fn automatic() -> bool {
 
 /// Installs a newer release than this one, if there is one: the release
 /// installed, or None.
-pub fn once() -> Result<Option<Version>, String> {
-    match latest()? {
-        Some(v) if v > current() => install(v).map(|()| {
+pub fn once(stopped: &dyn Fn() -> bool) -> Result<Option<Version>, String> {
+    match latest_until(stopped)? {
+        Some(v) if v > current() => install(v, stopped).map(|()| {
             let _ = INSTALLED.set(v);
             Some(v)
         }),
@@ -187,21 +196,22 @@ pub fn page(v: Version) -> String {
 /// such release.
 pub fn notes(v: Version) -> Option<String> {
     // it is read as collab starts: a slow network does not hold it long
-    let release = release(v, 3)?;
+    let release = release(v, 3, &|| false)?;
     let body = release["body"].as_str()?.trim();
     (!body.is_empty()).then(|| body.to_owned())
 }
 
 /// Release `v` as GitHub's API gives it, waiting at most `secs`; None
 /// offline or with no such release.
-fn release(v: Version, secs: u32) -> Option<serde_json::Value> {
+fn release(v: Version, secs: u32, stopped: &dyn Fn() -> bool) -> Option<serde_json::Value> {
     let url = format!("https://api.github.com/repos/stoolap/collab/releases/tags/v{}.{}.{}", v.0, v.1, v.2);
-    let out = Command::new("curl")
-        .args(["-fsS", "--max-time", &secs.to_string(), "-H", "Accept: application/vnd.github+json", &url])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    out.status.success().then(|| serde_json::from_slice(&out.stdout).ok())?
+    let out = output(
+        Command::new("curl").args(["-fsS", "--max-time", &secs.to_string(), "-H", "Accept: application/vnd.github+json", &url]),
+        Duration::from_secs(u64::from(secs)),
+        stopped,
+    )
+    .ok()?;
+    serde_json::from_slice(&out).ok()
 }
 
 /// The sha256 GitHub computed for a release's asset, its `digest` without
@@ -213,10 +223,10 @@ fn digest(release: &serde_json::Value, name: &str) -> Option<String> {
 
 /// Release `v`'s SHA256SUMS, as release.yml wrote it; None offline or with
 /// no such file.
-fn sums(v: Version) -> Option<String> {
+fn sums(v: Version, stopped: &dyn Fn() -> bool) -> Option<String> {
     let url = format!("{REPO}/releases/download/v{}.{}.{}/SHA256SUMS", v.0, v.1, v.2);
-    let out = Command::new("curl").args(["-fsSL", "--max-time", "10", &url]).stdin(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = output(Command::new("curl").args(["-fsSL", "--max-time", "10", &url]), Duration::from_secs(10), stopped).ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The sha256 of `name` in sha256sum's output: "HASH  NAME" lines.
@@ -276,6 +286,24 @@ fn short(notes: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn update_commands_finish_timeout_or_stop_before_spawn() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf 'tag\\trefs/tags/v999.1.0\\n'"]);
+        let got = output(&mut cmd, Duration::from_secs(5), &|| false).unwrap();
+        assert_eq!(newest(std::str::from_utf8(&got).unwrap()), Some((999, 1, 0)));
+
+        let mut sleeper = Command::new("/bin/sleep");
+        sleeper.arg("10");
+        let start = Instant::now();
+        assert!(output(&mut sleeper, Duration::from_millis(80), &|| false).unwrap_err().contains("did not finish"));
+        assert!(start.elapsed() < Duration::from_secs(5));
+
+        let mut missing = Command::new("/no-update-test-command");
+        assert_eq!(output(&mut missing, Duration::from_secs(5), &|| true), Err("update cancelled".into()));
+    }
 
     #[test]
     fn the_newest_release_is_the_highest_version_tag() {

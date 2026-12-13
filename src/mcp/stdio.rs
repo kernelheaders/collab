@@ -359,6 +359,11 @@ impl Interrupt {
         unsafe {
             libc::signal(libc::SIGINT, interrupted as *const () as libc::sighandler_t);
         }
+        #[cfg(windows)]
+        // SAFETY: the static handler only sets an atomic on Ctrl+C.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(console_interrupt), 1);
+        }
         Self(())
     }
 
@@ -374,12 +379,26 @@ impl Drop for Interrupt {
         unsafe {
             libc::signal(libc::SIGINT, libc::SIG_DFL);
         }
+        #[cfg(windows)]
+        // SAFETY: removes the same static handler installed by catch.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(console_interrupt), 0);
+        }
     }
 }
 
 #[cfg(unix)]
 extern "C" fn interrupted(_: libc::c_int) {
     INTERRUPTED.store(true, Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn console_interrupt(event: u32) -> i32 {
+    if event != windows_sys::Win32::System::Console::CTRL_C_EVENT {
+        return 0;
+    }
+    INTERRUPTED.store(true, Ordering::Relaxed);
+    1
 }
 
 #[cfg(all(test, unix))]

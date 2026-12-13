@@ -82,6 +82,74 @@ fn program_resume_token_does_not_reach_a_child_or_change_non_tern_output() {
     assert_eq!(run(false), run(true));
 }
 
+#[cfg(unix)]
+#[test]
+fn ctrl_c_in_an_update_cleans_the_partial_download() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("collab");
+    if std::fs::hard_link(env!("CARGO_BIN_EXE_collab"), &bin).is_err() {
+        std::fs::copy(env!("CARGO_BIN_EXE_collab"), &bin).unwrap();
+    }
+    let ino = std::fs::metadata(&bin).unwrap().ino();
+    let script = |name, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    script("git", "#!/bin/sh\nprintf 'tag\trefs/tags/v999.0.0\n'\n");
+    script(
+        "curl",
+        r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+  -o) shift; printf partial > "$1"; : > started
+      while [ ! -f release ]; do /bin/sleep 0.05; done; exit 1;;
+  */SHA256SUMS) printf 'hash  %s\n' "$ARCHIVE"; exit;;
+  esac
+  shift
+done
+exit 1
+"#,
+    );
+    let archive = format!("collab-{}.tar.gz", collab::cli::update::target());
+    let mut child = Command::new(&bin)
+        .arg("update")
+        .env("PATH", dir.path())
+        .env("ARCHIVE", archive)
+        .current_dir(dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stop = Instant::now() + Duration::from_secs(5);
+    while !dir.path().join("started").exists() && child.try_wait().unwrap().is_none() && Instant::now() < stop {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = dir.path().join("started").exists();
+    let staging = dir.path().join(format!(".collab-update-{}", child.id()));
+    // SAFETY: the child is still ours; send the same signal as Ctrl+C.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    let stop = Instant::now() + Duration::from_secs(3);
+    while child.try_wait().unwrap().is_none() && Instant::now() < stop {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stopped = child.try_wait().unwrap().is_some();
+    // Release the fixture even when testing the old, uncancelled path.
+    std::fs::write(dir.path().join("release"), b"").unwrap();
+    if !stopped {
+        let _ = child.kill();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(started && stopped && !out.status.success());
+    assert!(!staging.exists(), "partial download left in {}", staging.display());
+    assert_eq!(std::fs::metadata(&bin).unwrap().ino(), ino);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("update cancelled"));
+}
+
 #[test]
 fn mcp_server_ignores_repository_settings_and_refuses_unattended_mutations() {
     let home = tempfile::tempdir().unwrap();
