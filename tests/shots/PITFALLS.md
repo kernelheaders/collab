@@ -23,7 +23,7 @@ Each item says what happens, how to avoid it, and the task that found it.
 - **A narrow window is not the phone view.** In the scene, write
   `size 390 844`, then `phone on`. This opens Tern's phone shell and the
   `tn-phone tn-touch` classes. A rule under `html:not(.tn-phone)` in
-  collab's style layer also matched on the desktop; use the component's own
+  collab's style layer did not match even on the desktop; use the component's own
   class (`.sf-picker.ph`). (1540)
 - **A simulated touch does not open every button.** The open poll did not
   open on a simulated touch, but it opened on a mouse click. Check touch
