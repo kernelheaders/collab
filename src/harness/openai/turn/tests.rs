@@ -1490,13 +1490,16 @@ fn a_web_search_is_a_line_on_the_screen_and_goes_back_as_it_came() {
     let said = serde_json::json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "found"}]});
     let items: Vec<Value> =
         [&search, &open, &find, &other, &said].iter().map(|i| serde_json::json!({"type": "response.output_item.done", "item": i})).collect();
-    let mut stream = items;
+    let mut stream = vec![serde_json::json!({"type":"response.web_search_call.in_progress","item_id":"ws_1","output_index":0,"sequence_number":2})];
+    stream.extend(items);
     stream.push(done(100));
     let (url, got) = server(vec![Some(sse(&stream)), Some(answer("ok"))]);
     let (events, ..) = web_turn(&url, &store, "s1", 0);
     assert_eq!(end(&events), (false, ""));
+    let timed = events.iter().filter(|e| matches!(e, AgentEvent::RemoteTool { timing: Some(_), .. })).count();
+    assert_eq!(timed, 1, "only the search with a start event has a duration");
     let shown: Vec<(&str, Value)> =
-        events.iter().filter_map(|e| if let AgentEvent::ToolUse { name, input, .. } = e { Some((&**name, input.clone())) } else { None }).collect();
+        events.iter().filter_map(|e| if let AgentEvent::RemoteTool { name, input, .. } = e { Some((&**name, input.clone())) } else { None }).collect();
     assert_eq!(
         shown,
         [

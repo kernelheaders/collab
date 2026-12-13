@@ -473,13 +473,17 @@ impl App {
             AgentEvent::Thinking(t) => {
                 self.entry(&name, Some(i), Kind::Thinking, t, String::new());
             }
-            // Only service-run searches occur inside an API attempt. Show
-            // them without changing the local tool run or tool counters.
-            AgentEvent::ToolUse { name: tool, input, .. } if self.agents[i].api_attempt.is_some() => {
+            // Show service-run searches without changing the local tool
+            // run or tool counters.
+            AgentEvent::RemoteTool { name: tool, input, timing } => {
                 let ix = self.call_entry(i, &tool, &input);
-                self.entries[ix].kind = Kind::Tool(ToolState::Ok);
+                let e = &mut self.entries[ix];
+                e.kind = Kind::Tool(ToolState::Ok);
+                if let Some((start, end)) = timing {
+                    e.remote_start = Some(start);
+                    e.took = Some(end.saturating_duration_since(start));
+                }
             }
-            AgentEvent::ToolResult { .. } if self.agents[i].api_attempt.is_some() => {}
             AgentEvent::ToolUse { id, name: tool, input } => {
                 // a Codex member's way into plan mode: its next turn is one
                 // once the call succeeds (an OpenAI member's too: its calls

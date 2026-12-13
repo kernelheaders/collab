@@ -18,7 +18,7 @@
 
 use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -38,7 +38,7 @@ pub enum Event<'a> {
     SummaryPart,
     /// An output item whole: a message, a reasoning, a function call; as
     /// the model sent it, to be sent back as it is.
-    Item(&'a RawValue),
+    Item(&'a RawValue, Option<(Instant, Instant)>),
     /// The answer's HTTP status, before any other event.
     Status(u16),
     /// The code of the error the service refused or failed the request
@@ -704,6 +704,7 @@ fn stream_upto(
         return Err(Error::Status(res.status, refusal(res.status, r.error, headers, body, &mut on)));
     }
     let (mut line, mut data) = (Vec::with_capacity(4 << 10), Vec::with_capacity(4 << 10));
+    let mut searches = Vec::new();
     let ended = loop {
         line.clear();
         match res.line(&mut line) {
@@ -715,7 +716,7 @@ fn stream_upto(
         let l = l.strip_suffix(b"\r").unwrap_or(l);
         if l.is_empty() {
             if !data.is_empty() {
-                match event(&data, &mut on) {
+                match event(&data, &mut searches, &mut on) {
                     Ok(Some(usage)) => return Ok(usage),
                     Ok(None) => {}
                     Err(Failed::Stream(failure)) => {
@@ -783,8 +784,15 @@ impl From<Error> for Failed {
     }
 }
 
+fn search_began(searches: &mut Vec<(String, Instant)>, id: &str) {
+    // Keep the first observation and bound incomplete calls in one response.
+    if !id.is_empty() && searches.len() < 16 && !searches.iter().any(|(seen, _)| seen == id) {
+        searches.push((id.to_owned(), Instant::now()));
+    }
+}
+
 /// One event's data told to `on`; the usage once the response completed.
-fn event(data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Option<Usage>, Failed> {
+fn event(data: &[u8], searches: &mut Vec<(String, Instant)>, on: &mut impl FnMut(Event<'_>)) -> Result<Option<Usage>, Failed> {
     let d: Data = serde_json::from_slice(data).map_err(|_| Error::Bad("an event that is not JSON as the Responses API sends it"))?;
     match &*d.kind {
         "response.created" | "response.in_progress" | "response.function_call_arguments.delta" => on(Event::RequestState(RequestState::Progress)),
@@ -793,17 +801,36 @@ fn event(data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Option<Usage>, F
         // codex-api/src/sse/responses.rs: each part of the summary, a
         // section with its own bold title, begins with this
         "response.reasoning_summary_part.added" => on(Event::SummaryPart),
-        "response.web_search_call.in_progress" | "response.web_search_call.searching" | "response.web_search_call.completed" => on(Event::RemoteTool),
+        "response.web_search_call.in_progress" => {
+            #[derive(Deserialize)]
+            struct Search<'a> {
+                item_id: &'a str,
+            }
+            if let Ok(search) = serde_json::from_slice::<Search<'_>>(data) {
+                search_began(searches, search.item_id);
+            }
+            on(Event::RemoteTool);
+        }
+        "response.web_search_call.searching" | "response.web_search_call.completed" => on(Event::RemoteTool),
         "response.output_item.added" | "response.output_item.done" => {
             if let Some(item) = d.item {
-                let remote =
-                    item.get().contains("web_search_call") && serde_json::from_str::<ItemType>(item.get()).is_ok_and(|item| item.kind == "web_search_call");
-                if remote {
+                let remote = item
+                    .get()
+                    .contains("web_search_call")
+                    .then(|| serde_json::from_str::<ItemType>(item.get()).ok())
+                    .flatten()
+                    .filter(|item| item.kind == "web_search_call");
+                let done = d.kind == "response.output_item.done";
+                if remote.is_some() {
                     on(Event::RemoteTool);
                 }
-                if d.kind == "response.output_item.done" {
-                    on(Event::Item(item));
-                } else if !remote {
+                if done {
+                    let timing =
+                        remote.and_then(|item| searches.iter().position(|(id, _)| id == item.id.as_ref())).map(|i| (searches.swap_remove(i).1, Instant::now()));
+                    on(Event::Item(item, timing));
+                } else if let Some(remote) = remote {
+                    search_began(searches, &remote.id);
+                } else {
                     on(Event::RequestState(RequestState::Progress));
                 }
             }
@@ -840,6 +867,8 @@ fn event(data: &[u8], on: &mut impl FnMut(Event<'_>)) -> Result<Option<Usage>, F
 struct ItemType<'a> {
     #[serde(rename = "type", borrow)]
     kind: Cow<'a, str>,
+    #[serde(borrow, default)]
+    id: Cow<'a, str>,
 }
 
 /// The error line of a refused API request; turn::keep ends it with its

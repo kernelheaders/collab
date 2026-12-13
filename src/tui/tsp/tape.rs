@@ -275,7 +275,7 @@ impl App {
             let mut spans: Vec<TapeSpan> = Vec::new();
             for &n in calls[i].iter().rev() {
                 let e = &self.entries[n];
-                let t0 = ms(e.since);
+                let t0 = ms(e.remote_start.unwrap_or(e.since));
                 start = start.min(t0);
                 // a permission it waited on: open while it waits, red once denied
                 let state = match e.kind {

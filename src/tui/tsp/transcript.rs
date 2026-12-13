@@ -274,8 +274,9 @@ impl App {
                 let out = if self.carries(i) { output(&e.detail) } else { "" };
                 let tail = state == ToolState::Failed && e.diff.is_empty() && !out.is_empty();
                 let run = if self.filter == Filter::All { 0 } else { e.run };
-                let mut t = timed(tool_card(&e.who, &e.text, status, run, !tail, named).key(i), e.since, e.took, state == ToolState::Running)
-                    .on_toggle(move |c| Msg::Unfold(i, !c));
+                let mut t =
+                    timed(tool_card(&e.who, &e.text, status, run, !tail, named).key(i), e.remote_start.unwrap_or(e.since), e.took, state == ToolState::Running)
+                        .on_toggle(move |c| Msg::Unfold(i, !c));
                 // a search's head says what it found: "5 matches in 4 files"
                 if let Some(m) = &e.matches {
                     t = t.prop("note", m.summary());

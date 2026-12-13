@@ -5812,11 +5812,8 @@ fn completed_tools_without_a_duration_do_not_keep_counting() {
     app.agents[0].harness = crate::harness::Kind::OpenAi;
     app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Begin));
     let first = app.entries.len();
-    for (id, name, input) in
-        [("ws1", "WebSearch", serde_json::json!({"query": "lexer"})), ("ws2", "WebFetch", serde_json::json!({"url": "https://example.invalid/lexer"}))]
-    {
-        app.agent_event(0, AgentEvent::ToolUse { id: id.into(), name: name.into(), input });
-        app.agent_event(0, AgentEvent::ToolResult { id: id.into(), is_error: false, text: String::new() });
+    for (name, input) in [("WebSearch", serde_json::json!({"query": "lexer"})), ("WebFetch", serde_json::json!({"url": "https://example.invalid/lexer"}))] {
+        app.agent_event(0, AgentEvent::RemoteTool { name: name.into(), input, timing: None });
     }
     app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Commit));
     for e in &mut app.entries[first..first + 2] {
@@ -5838,6 +5835,39 @@ fn completed_tools_without_a_duration_do_not_keep_counting() {
         }
     }
     assert!(now - lane.spans.iter().find(|span| span.key == first).unwrap().t0 >= 3_599_000);
+}
+
+#[test]
+fn an_observed_search_wait_is_shared_by_both_front_ends_but_not_saved() {
+    use crate::runtime::agents::ApiAttempt;
+    let mut app = app();
+    app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Begin));
+    let i = app.entries.len();
+    let end = Instant::now();
+    let start = end - Duration::from_secs(3);
+    app.agent_event(0, AgentEvent::RemoteTool { name: "WebSearch".into(), input: serde_json::json!({"query":"lexer"}), timing: Some((start, end)) });
+    app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Commit));
+    assert!(app.runs[0].is_none() && app.tools.is_empty() && app.agents[0].calls.is_empty());
+    let span = |app: &App| {
+        let (begin, now, lanes) = app.tape_lanes();
+        let span = lanes.into_iter().find(|lane| lane.key == "alice").unwrap().spans.pop().unwrap();
+        (span.t1.unwrap() - span.t0, now - begin)
+    };
+    let (width, timeline) = span(&app);
+    assert_eq!(width, 3000);
+    assert!(timeline >= 3000);
+    let node = app.transcript_node(i, false, false, true).to_json();
+    assert_eq!(node["p"]["took"], 3000);
+    let (rows, _) = app.render_entry(&app.entries[i], false, false, 6, 80);
+    assert!(rows[0].to_string().contains("WebSearch lexer · 3.0s"));
+
+    app.keep().unwrap();
+    app.entries.clear();
+    assert!(app.restore());
+    assert_eq!(span(&app).0, 1, "history falls back to a closed point");
+    let i = app.entries.iter().position(|e| e.text.starts_with("WebSearch lexer")).unwrap();
+    assert!(app.transcript_node(i, false, false, true).to_json()["p"].get("took").is_none());
+    assert!(!app.render_entry(&app.entries[i], false, false, 6, 80).0[0].to_string().contains("3.0s"));
 }
 
 #[test]

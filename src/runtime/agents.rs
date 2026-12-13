@@ -215,6 +215,12 @@ pub enum AgentEvent {
         is_error: bool,
         text: String,
     },
+    /// A completed provider tool. It did not run on this computer.
+    RemoteTool {
+        name: String,
+        input: Value,
+        timing: Option<(std::time::Instant, std::time::Instant)>,
+    },
     Ask {
         request_id: String,
         tool: String,

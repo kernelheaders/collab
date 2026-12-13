@@ -184,7 +184,7 @@ impl Member<'_> {
         emit(AgentEvent::CredentialTransition(note.into()));
         let mut summary = None;
         let (got, row, _) = self.request("transition", set, &body, |event| {
-            if let Event::Item(raw) = event
+            if let Event::Item(raw, _) = event
                 && let Some(text) = text_of(raw, "assistant", "output_text")
             {
                 summary = Some(text);
@@ -322,7 +322,7 @@ impl Member<'_> {
                     emit(AgentEvent::ApiAttempt(attempt));
                 }
                 Event::Retrying(text) => emit(AgentEvent::RequestRetry(text)),
-                Event::Item(raw) => match text_of(raw, "assistant", "output_text") {
+                Event::Item(raw, _) => match text_of(raw, "assistant", "output_text") {
                     Some(text) => summary = Some(text),
                     None => called |= serde_json::from_str::<Item>(raw.get()).is_ok_and(|it| it.kind.ends_with("call")),
                 },

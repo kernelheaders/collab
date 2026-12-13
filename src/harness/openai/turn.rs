@@ -625,7 +625,7 @@ impl Member<'_> {
                     }
                     emit(AgentEvent::RequestState(crate::runtime::agents::RequestState::Progress));
                 }
-                Event::Item(raw) => {
+                Event::Item(raw, timing) => {
                     emit(AgentEvent::RequestState(crate::runtime::agents::RequestState::Progress));
                     let Ok(it) = serde_json::from_str::<Item>(raw.get()) else { return };
                     match &*it.kind {
@@ -649,9 +649,7 @@ impl Member<'_> {
                         // of collab's to run
                         "web_search_call" => {
                             let (name, input) = web_call(raw);
-                            let id = format!("ws{}", items.len());
-                            emit(AgentEvent::ToolUse { id: id.clone(), name, input });
-                            emit(AgentEvent::ToolResult { id, is_error: false, text: String::new() });
+                            emit(AgentEvent::RemoteTool { name, input, timing });
                         }
                         _ => {}
                     }

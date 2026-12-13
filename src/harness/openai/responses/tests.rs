@@ -61,7 +61,7 @@ fn collect(url: &str, stop: &AtomicBool, idle: Duration) -> (Result<Usage, Error
             Event::Text(t) => format!("text {t}"),
             Event::Summary(t) => format!("summary {t}"),
             Event::SummaryPart => "part".into(),
-            Event::Item(i) => format!("item {}", i.get()),
+            Event::Item(i, _) => format!("item {}", i.get()),
             Event::Limits(l) => format!("limits {l:?}"),
             Event::Status(_)
             | Event::Code(_)
@@ -75,6 +75,36 @@ fn collect(url: &str, stop: &AtomicBool, idle: Duration) -> (Result<Usage, Error
         })
     });
     (r, got)
+}
+
+#[test]
+fn web_search_time_matches_the_item_and_does_not_cross_streams() {
+    let added = r#"data: {"type":"response.output_item.added","item":{"id":"a","type":"web_search_call","status":"in_progress"}}"#;
+    let start = r#"data: {"type":"response.web_search_call.in_progress","item_id":"b","output_index":1,"sequence_number":2}"#;
+    let done_a = r#"data: {"type":"response.output_item.done","item":{"id":"a","type":"web_search_call","status":"completed"}}"#;
+    let done_b = r#"data: {"type":"response.output_item.done","item":{"id":"b","type":"web_search_call","status":"completed"}}"#;
+    let done = r#"data: {"type":"response.completed","response":{}}"#;
+    let call = |data: String| {
+        let url = serve(move |s, _| chunked(s, &data, 31));
+        let mut items = Vec::new();
+        let end = stream(Route::Api, &url, &[], b"{}", &AtomicBool::new(false), Duration::from_secs(3), |e| {
+            if let Event::Item(raw, timing) = e {
+                items.push((raw.get().to_owned(), timing));
+            }
+        });
+        (end, items)
+    };
+    let (end, cut) = call(format!("{added}\n\n"));
+    assert!(end.is_err() && cut.is_empty(), "no finished item on disconnect");
+    let (end, items) = call(format!("{start}\n\n{done_b}\n\n{done_a}\n\n{done}\n\n"));
+    assert!(end.is_ok());
+    assert!(items[0].0.contains(r#""id":"b""#) && items[0].1.is_some());
+    assert!(items[1].0.contains(r#""id":"a""#) && items[1].1.is_none(), "start belonged to the cut stream");
+    let (end, items) = call(format!("{added}\n\n{start}\n\n{done_b}\n\n{done_a}\n\n{done}\n\n"));
+    assert!(end.is_ok());
+    let (began_b, ended_b) = items[0].1.unwrap();
+    let (began_a, ended_a) = items[1].1.unwrap();
+    assert!(began_a <= began_b && began_b <= ended_b && ended_b <= ended_a);
 }
 
 #[test]

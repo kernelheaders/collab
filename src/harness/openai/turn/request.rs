@@ -210,7 +210,7 @@ pub(super) fn send_on(
                 remote_tool = true;
                 on(Event::RequestState(RequestState::Progress));
             }
-            e @ (Event::Text(_) | Event::Summary(_) | Event::Item(_)) if !heard => {
+            e @ (Event::Text(_) | Event::Summary(_) | Event::Item(..)) if !heard => {
                 heard = true;
                 if resending {
                     resending = false;

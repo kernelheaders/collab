@@ -696,7 +696,7 @@ fn the_fake_service_sends_what_the_live_one_sent() {
         });
         let mut items = 0;
         let got = responses::stream(Route::Plan, &url, &[], b"{}", &AtomicBool::new(false), Duration::from_secs(10), |e| {
-            if let Event::Item(_) = e {
+            if let Event::Item(..) = e {
                 items += 1;
             }
         });

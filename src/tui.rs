@@ -318,6 +318,8 @@ struct Entry {
     about: About,
     /// How long a tool call took, once it ended.
     took: Option<std::time::Duration>,
+    /// Start observed on the provider stream, separate from entry order.
+    remote_start: Option<Instant>,
     /// A message's id in the group, 0 for the rest: a reply names it.
     post: i64,
     /// A shell call's test run, read from its output once it ended.

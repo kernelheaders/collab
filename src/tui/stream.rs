@@ -300,6 +300,10 @@ impl App {
         };
         let text = match e.kind {
             Kind::Tool(_) if e.run > 0 && self.filter == Filter::All => format!("+{} · {}", e.run, e.text),
+            Kind::Tool(_) if e.remote_start.is_some() => match e.took.and_then(took) {
+                Some(t) => format!("{} · {t}", e.text),
+                None => e.text.clone(),
+            },
             _ => e.text.clone(),
         };
         let max_lines = if open {
