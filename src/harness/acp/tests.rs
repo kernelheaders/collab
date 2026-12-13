@@ -334,7 +334,7 @@ fn stop_cancels_collabs_own_running_acp_compaction() {
     member.interrupt().unwrap();
     // cancelled: no compaction said, the turn ends as stopped
     assert!(matches!(event(&rx), AgentEvent::TurnEnd { is_error: true, .. }));
-    member.on_turn_end(0., 0);
+    member.on_turn_end(None, 0);
     member.flush(0, || None).unwrap();
     assert!(!member.compacting);
     assert!(matches!(event(&rx), AgentEvent::Exited));
@@ -356,11 +356,11 @@ fn a_queued_acp_compaction_and_the_group_wake_use_separate_prompts() {
     member.compact().unwrap();
     member.flush(0, || panic!("still in its turn")).unwrap();
     assert!(matches!(event(&rx), AgentEvent::TurnEnd { is_error: false, .. }));
-    member.on_turn_end(0., 0);
+    member.on_turn_end(None, 0);
     member.flush(0, || panic!("compaction goes before the group read")).unwrap();
     assert!(matches!(event(&rx), AgentEvent::Compacted { .. }));
     assert!(matches!(event(&rx), AgentEvent::TurnEnd { is_error: false, .. }));
-    member.on_turn_end(0., 0);
+    member.on_turn_end(None, 0);
     member.flush(0, || Some("Board state.".into())).unwrap();
     assert!(matches!(event(&rx), AgentEvent::TurnEnd { is_error: false, .. }));
     assert!(matches!(event(&rx), AgentEvent::Exited));

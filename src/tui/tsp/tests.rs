@@ -201,7 +201,7 @@ fn waiting_member_timer_starts_at_the_threshold_and_keeps_normal_activity() {
     assert_eq!(screen_activity(&app.agents[0]), "thinking");
     app.agent_event(0, AgentEvent::Delta("Checking".into()));
     assert_eq!(screen_activity(&app.agents[0]), "thinking");
-    app.agent_event(0, AgentEvent::TurnEnd { cost: 0.0, window: 0, is_error: false, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { cost: None, window: 0, is_error: false, error: String::new(), retry: Never });
     assert!(app.agents[0].request_state.is_none());
     assert!(wait_redraw(&app.agents, now, now).is_none());
 }
@@ -997,7 +997,7 @@ fn the_context_list_its_table_and_the_card_say_one_size() {
         app.agent_event(0, AgentEvent::Init(crate::runtime::agents::Init { model: model.into(), ..Default::default() }));
         app.agents[0].context_asked = true;
         app.agent_event(0, AgentEvent::Text(crate::tui::tests::context_table(model, said)));
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_000_000, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 1_000_000, error: String::new(), retry: Never });
         app.submit("/context");
         let picker = app.context_picker().to_json().to_string();
         let size = format!("129.5k of {said}");
@@ -1126,7 +1126,7 @@ fn view_cost() {
         app.agent_event(0, AgentEvent::ToolUse { id: format!("{t}.e"), name: "Edit".into(), input: edit.clone() });
         app.agent_event(0, AgentEvent::ToolResult { id: format!("{t}.e"), is_error: false, text: "ok".into() });
         app.agent_event(0, AgentEvent::Text("Fixed: the lexer now stops at EOF. Tests pass.".into()));
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.01, window: 200_000, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(0.01), window: 200_000, error: String::new(), retry: Never });
     }
     app.agents[0].since = Some(Instant::now());
     let mut last = Doc::from_view(app.view()).unwrap();
@@ -1319,7 +1319,7 @@ fn spend_panel_cost() {
     }
     for (n, a) in app.agents.iter_mut().enumerate() {
         a.init = Some(crate::runtime::agents::Init { key_source: "ANTHROPIC_API_KEY".into(), ..Default::default() });
-        a.on_turn_end(1.5 + n as f64, 0);
+        a.on_turn_end(Some(1.5 + n as f64), 0);
         (a.context, a.window) = (120_000 + n as u64 * 10_000, 400_000);
     }
     for (task, name, v) in [(7, "group cost", 4.0), (8, "group cost", 2.0), (8, "cost", 1.0), (9, "cost", 0.5)] {
@@ -1328,8 +1328,8 @@ fn spend_panel_cost() {
     if std::env::var_os("BENCH_WITH_RECAP").is_some() {
         // Seed the same archived row on commits before and after recap support.
         app.hub.read(|s| {
-            s.add_turn("(recap)", 0.0, 0.0, 0, [0; 4], None, Some("claude"), false).unwrap();
-            s.add_turn("(recap)", 0.25, 0.0, 0, [1, 100, 0, 10], Some(true), Some("claude"), false).unwrap();
+            s.add_turn("(recap)", 0.0, 0.0, 0, [0; 4], None, Some("claude"), None, false).unwrap();
+            s.add_turn("(recap)", 0.25, 0.0, 0, [1, 100, 0, 10], Some(true), Some("claude"), None, false).unwrap();
         });
     }
     app.open_spend();
@@ -1564,14 +1564,14 @@ fn a_turn_ends_with_a_receipt() {
     let mut app = app();
     // a turn without a tool call leaves none
     app.agents[0].since = Some(Instant::now());
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     assert!(!app.entries.iter().any(|e| e.topic.starts_with("receipt")));
     app.agents[0].since = Some(Instant::now());
     let input = serde_json::json!({ "file_path": "/r/src/tui.rs", "old_string": "a", "new_string": "b" });
     app.agent_event(0, AgentEvent::ToolUse { id: "1".into(), name: "Edit".into(), input: input.clone() });
     app.agent_event(0, AgentEvent::ToolUse { id: "2".into(), name: "Edit".into(), input });
     app.agent_event(0, AgentEvent::ToolUse { id: "3".into(), name: "Bash".into(), input: serde_json::json!({ "command": "cargo test" }) });
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     let e = app.entries.last().unwrap();
     assert_eq!(e.topic, "receipt");
     assert!(e.text.starts_with("@alice · turn ended · ") && e.text.ends_with(" · 3 tool calls · changed tui.rs"), "{}", e.text);
@@ -1592,7 +1592,7 @@ fn a_turn_ends_with_a_receipt() {
         app.agents[0].since = Some(Instant::now());
         app.agents[0].stopped = stopped;
         app.agent_event(0, AgentEvent::Text("Partial reply.".into()));
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: error.into(), retry: Never });
         let n = app.entries.iter().rposition(|e| e.topic.starts_with("receipt")).unwrap();
         let r = app.node(n, false, false).to_json();
         (app.entries[n].text.split(" · ").next().unwrap().to_owned(), r["c"][0]["p"]["status"].as_str().unwrap().to_owned())
@@ -1612,7 +1612,7 @@ fn a_reply_without_tools_keeps_its_usage_without_a_receipt() {
         app.entry("alice", None, Kind::Post { to_me: false }, "A group update.".into(), String::new());
         app.agent_event(1, AgentEvent::ToolUse { id: "other".into(), name: "Bash".into(), input: serde_json::json!({ "command": "pwd" }) });
         app.agent_event(0, AgentEvent::Used([1, 30_000, 28_000, 500]));
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(cost), window: 0, error: String::new(), retry: Never });
     }
     assert!(!app.entries.iter().any(|e| e.topic == "receipt"));
     assert_eq!(app.hub.read(|s| s.turns("alice", 1)).unwrap()[0].0, 0.42);
@@ -1637,7 +1637,7 @@ fn a_receipt_counts_the_turns_tokens_and_spend_where_known() {
         if let Some(used) = used {
             app.agent_event(0, AgentEvent::Used(used));
         }
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(cost), window: 0, error: String::new(), retry: Never });
         let e = app.entries.iter().rfind(|e| e.topic == "receipt").unwrap();
         e.detail.lines().next().unwrap().split_once(" · ").map_or(String::new(), |(_, rest)| rest.to_owned())
     };
@@ -1669,7 +1669,7 @@ fn a_receipt_counts_the_turns_tokens_and_spend_where_known() {
             add(app, turn, kind, input, cached, output);
         }
         receipt_tool(app);
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
         let detail = app.entries.iter().rfind(|e| e.topic == "receipt").unwrap().detail.lines().next().unwrap();
         detail.strip_suffix(" · 1 tool call").unwrap().to_owned()
     };
@@ -1691,7 +1691,7 @@ fn a_receipt_counts_the_turns_tokens_and_spend_where_known() {
     // a turn with neither a call nor a reply leaves none
     let n = app.entries.len();
     app.agents[0].since = Some(Instant::now());
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     assert_eq!(app.entries.len(), n);
 }
 
@@ -1703,7 +1703,7 @@ fn a_turn_the_member_began_itself_counts_its_spend_from_its_start() {
     app.agents[0].status = Status::Idle;
     let turn = |app: &mut App, cost: f64| {
         receipt_tool(app);
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(cost), window: 0, error: String::new(), retry: Never });
         let e = app.entries.iter().rfind(|e| e.topic == "receipt").unwrap();
         e.detail.lines().next().unwrap().rsplit(" · ").nth(1).unwrap().to_owned()
     };
@@ -1721,7 +1721,7 @@ fn a_receipt_comes_back_the_same_after_a_restart() {
     app.agents[0].since = Some(Instant::now());
     receipt_tool(&mut app);
     app.agent_event(0, AgentEvent::Used([1, 30_000, 28_000, 500]));
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.02, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(0.02), window: 0, error: String::new(), retry: Never });
     let kept = |app: &App| app.entries.iter().filter(|e| e.topic == "receipt").map(|e| (e.text.clone(), e.detail.clone())).collect::<Vec<_>>();
     let before = kept(&app);
     assert_eq!(before.len(), 2);
@@ -1766,7 +1766,7 @@ fn turn_receipt_cost() {
             app.agent_event(0, AgentEvent::ToolUse { id: k.to_string(), name: "Edit".into(), input: input.clone() });
         }
         app.agent_event(0, AgentEvent::Used([1, 30_000, 28_000, 500]));
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.02 * f64::from(k + 1), window: 0, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(0.02 * f64::from(k + 1)), window: 0, error: String::new(), retry: Never });
     };
     if !draw {
         let (t, before) = (Instant::now(), counts());
@@ -2068,7 +2068,7 @@ fn the_spend_seg_opens_what_the_group_spent() {
         o
     };
     // nothing measured yet: the spend tile and the members, no means
-    app.agents[0].on_turn_end(1.5, 0);
+    app.agents[0].on_turn_end(Some(1.5), 0);
     (app.agents[0].context, app.agents[0].window) = (130_000, 1_000_000);
     app.panel = Some((Panel::Spend, 0));
     let o = sheet(&app);
@@ -2103,9 +2103,9 @@ fn the_spend_seg_opens_what_the_group_spent() {
     assert!(chart.contains("$4.00 → $2.00"), "{chart}");
     // each member's context at its turns' ends: a compaction is a drop,
     // the merge's threshold a mark
-    app.agents[0].on_turn_end(1.5, 0);
+    app.agents[0].on_turn_end(Some(1.5), 0);
     app.agents[0].context = 40_000;
-    app.agents[0].on_turn_end(1.6, 0);
+    app.agents[0].on_turn_end(Some(1.6), 0);
     let o = sheet(&app);
     let p = &o["c"].as_array().unwrap().iter().find(|n| n["p"]["key"] == "contexts").expect("the context chart")["p"];
     assert_eq!(p["series"], serde_json::json!([{"label": "@alice", "token": "accent", "values": [130.0, 40.0]}]));
@@ -2787,7 +2787,7 @@ fn a_failed_turn_offers_retry_once() {
     let mut app = app();
     let failed = |app: &mut App| {
         app.agents[0].status = Status::Working;
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "API Error: 529 Overloaded".into(), retry: ProviderText });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: "API Error: 529 Overloaded".into(), retry: ProviderText });
     };
     failed(&mut app);
     let ix = app.entries.iter().rposition(|e| e.topic == "failed").expect("the failed card");
@@ -2825,7 +2825,7 @@ fn an_unseen_failure_and_pending_permission_survive_stream_trims() {
     let mut app = App::offline(&["alice", "bob"]);
     app.tern = true;
     app.agents[0].status = Status::Working;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "fixture turn error".into(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: "fixture turn error".into(), retry: Never });
     app.agent_event(
         1,
         AgentEvent::Ask {
@@ -2877,7 +2877,7 @@ fn a_turn_failed_on_a_passing_error_is_retried_on_its_own() {
     app.tx = Some(tx);
     let failed = |app: &mut App, error: &str| {
         app.agents[0].status = Status::Working;
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: ProviderText });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: error.into(), retry: ProviderText });
         app.entries.iter().rposition(|e| e.topic == "failed").unwrap()
     };
     let ix = failed(&mut app, "API Error: 529 Overloaded");
@@ -2900,13 +2900,13 @@ fn a_turn_failed_on_a_passing_error_is_retried_on_its_own() {
     assert_eq!(app.agents[0].queue.len(), 1);
     // a turn that ends well starts the count again
     app.agents[0].status = Status::Working;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     assert!(!app.events.retries.contains_key("alice"));
     // a turn of its own (a wake) ended since a failure: no retry comes, so
     // the card offers none
     let ix = failed(&mut app, "API Error: 529 Overloaded");
     app.agents[0].status = Status::Working;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     let card = app.node(ix, false, false).to_json().to_string();
     assert!(!card.contains("retries at") && !card.contains("\"Retry\""), "{card}");
     // an error a retry would repeat is left to the person
@@ -2962,7 +2962,7 @@ fn rewind_goes_back_to_before_a_message_with_a_note_and_the_read_then() {
     // and its read then, what it read in the rest of the turn too
     app.hub.set_seen(0, 7);
     app.agents[0].queue.clear();
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     app.agents[0].status = Status::Working;
     app.hub.set_seen(0, 9);
     app.tell(0, 0, "[collab] #3 @robin wrote to you:\nsecond".into());
@@ -3013,7 +3013,7 @@ fn the_spend_sheet_charts_the_days_once_a_turn_spent() {
     assert!(!sheet(&app).contains("spent each day"));
     // a member's first turn counts none: its cost may be from before
     let end = |app: &mut App, cost: f64| {
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost, window: 0, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(cost), window: 0, error: String::new(), retry: Never });
     };
     end(&mut app, 1.0);
     assert!(!sheet(&app).contains("spent each day"));
@@ -4209,7 +4209,7 @@ fn mixed_tray() -> App {
     for (a, status) in app.agents.iter_mut().zip([Status::Idle, Status::Working, Status::Working, Status::Working, Status::Working]) {
         a.status = status;
     }
-    app.agent_event(2, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "Private account fixture".into(), retry: Never });
+    app.agent_event(2, AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: "Private account fixture".into(), retry: Never });
     app.agent_event(
         3,
         AgentEvent::Ask {
@@ -4273,7 +4273,7 @@ fn tern_member_priority_is_stable_in_all_three_views() {
         assert_eq!(order(&app), expected);
         app.agents[4].doing = Some(format!("Call {round}"));
         assert_eq!(order(&app), expected);
-        app.agent_event(1, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+        app.agent_event(1, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
         assert_eq!(order(&app), ["approval", "broken", "second", "idle", "first"]);
         assert_eq!(order(&app), ["approval", "broken", "second", "idle", "first"]);
     }
@@ -4292,7 +4292,7 @@ fn tern_tray_failure_clears_after_recovery_and_does_not_treat_stop_as_failure() 
 
     app.agents[0].works();
     assert_eq!(tray_cards(&app)[0]["p"]["status"], "running");
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     assert!(app.quiet());
     assert_eq!(tray_cards(&app)[0]["p"]["status"], "done");
     app.agents[0].limited = true;
@@ -4302,7 +4302,7 @@ fn tern_tray_failure_clears_after_recovery_and_does_not_treat_stop_as_failure() 
     assert!(app.quiet());
     app.agents[0].works();
     app.agents[0].stopped = true;
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "interrupted".into(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: "interrupted".into(), retry: Never });
     assert!(app.quiet());
     assert_eq!(tray_cards(&app)[0]["p"]["status"], "done");
 
@@ -4342,7 +4342,7 @@ fn tern_member_event_cost() {
     let mut pair = || {
         app.agent_event(1, AgentEvent::Text("A reply".into()));
         std::hint::black_box(app.tray(""));
-        app.agent_event(1, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+        app.agent_event(1, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
         std::hint::black_box(app.tray(""));
     };
     pair();
@@ -5084,7 +5084,7 @@ fn a_folded_tray_still_says_a_context_near_its_compaction() {
 fn the_composer_bar_shows_what_the_group_has_spent() {
     let mut app = app();
     assert!(!app.composer_bar(true).to_json().to_string().contains(r#""key":"spend""#));
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 1.754, window: 200_000, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: Some(1.754), window: 200_000, error: String::new(), retry: Never });
     let bar = app.composer_bar(true).to_json().to_string();
     assert!(bar.contains(r#""key":"spend""#) && bar.contains("$1.75"), "{bar}");
 }
@@ -5719,7 +5719,7 @@ fn a_background_subagent_is_a_job_card_in_the_tray() {
     let input = serde_json::json!({ "description": "Review the branch", "subagent_type": "general-purpose", "run_in_background": true });
     app.agent_event(0, AgentEvent::ToolUse { id: "t1".into(), name: "Agent".into(), input });
     app.agent_event(0, AgentEvent::ToolResult { id: "t1".into(), is_error: false, text: "Async agent launched successfully.".into() });
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     app.agent_event(0, AgentEvent::SubAgent { id: "t1".into(), doing: "Reading tui.rs".into(), last: "Read".into(), calls: 3 });
     let t = tray(&app);
     assert_eq!(t["p"]["quiet"], false);
@@ -5956,7 +5956,7 @@ fn the_members_are_tern_tray_over_the_composer() {
         AgentEvent::Ask { request_id: "r".into(), tool: "Bash".into(), input: serde_json::json!({"command":"git push"}), suggestions: serde_json::Value::Null },
     );
     let ix = *app.asks.front().unwrap();
-    app.agents[0].on_turn_end(1.2, 0);
+    app.agents[0].on_turn_end(Some(1.2), 0);
     let lane = tape(&app)["c"][0].clone();
     let span = lane["c"][1]["p"].clone();
     assert!(span["state"] == "run" && span.get("t1").is_none() && span["label"] == "asks: Run a command: git push" && span["tool"] == "ask", "{span}");
@@ -6264,7 +6264,7 @@ fn pause_holds_what_members_are_sent_until_resume() {
     // at work, its turn ends: what it got meanwhile waits too
     app.agents[0].status = Status::Working;
     app.tell(0, 6, "second".into());
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
     assert!(app.agents[0].queue.is_empty());
     let held: Vec<(&str, i64)> = app.held.iter().map(|(n, a, _)| (n.as_str(), *a)).collect();
     assert_eq!(held, [("alice", 5), ("alice", 6)]);
@@ -7056,7 +7056,7 @@ fn antigravity_spend_reuses_recent_quota_and_shares_quota_and_tokens() {
     app.panel = None;
     app.agents[0].harness = crate::harness::Kind::Antigravity;
     (app.agents[0].context, app.agents[0].window) = (12_000, 1_000_000);
-    app.hub.write(|s| s.add_turn("gemini", 0.0, 0.0, 0, [0, 12000, 7000, 900], None, crate::harness::Kind::Antigravity.provider(), true)).unwrap();
+    app.hub.write(|s| s.add_turn("gemini", 0.0, 0.0, 0, [0, 12000, 7000, 900], None, crate::harness::Kind::Antigravity.provider(), None, true)).unwrap();
     app.submit("/spend");
     app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     app.on_msg(Msg::SpendDetail(0));
@@ -7142,7 +7142,7 @@ fn antigravity_quota_stop_releases_the_next_turn_and_timeout_is_silent() {
     let view = |app: &App| app.spend().iter().map(|n| n.to_json().to_string()).collect::<String>();
     assert!(view(&app).contains("Weekly quota read stopped"));
 
-    let end = || AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never };
+    let end = || AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never };
     let quota = dir.path().join("quota.json");
     std::fs::write(&quota, include_bytes!("../../../tests/fixtures/agy-usage.json")).unwrap();
     app.agents[0].stopped = false;
@@ -7174,7 +7174,7 @@ fn antigravity_quota_says_each_group_state_and_rearms_at_reset() {
     fake_agy(&mut app, dir.path(), "cat quota.json");
     let (tx, rx) = std::sync::mpsc::channel();
     app.tx = Some(tx);
-    let end = || AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never };
+    let end = || AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never };
     let fixture: serde_json::Value = serde_json::from_slice(include_bytes!("../../../tests/fixtures/agy-usage.json")).unwrap();
     let write = |remaining, reset: chrono::DateTime<chrono::Utc>| {
         let mut body = fixture.clone();
@@ -7275,9 +7275,9 @@ fn antigravity_spend_isolates_platforms_and_omits_empty_tokens() {
     // must not be counted as Antigravity tokens after switching @alex to Antigravity.
     app.hub
         .write(|s| {
-            s.add_turn("alex", 1.2, 0.0, 40_000, [4, 200_000, 190_000, 8_000], None, None, false)?;
-            s.add_turn("alex", 2.5, 0.0, 80_000, [2, 80_000, 75_000, 3_000], Some(false), Kind::Claude.provider(), false)?;
-            s.add_turn("alex", 2.5, 0.0, 30_000, [1, 40_000, 35_000, 1_500], None, Kind::OpenAi.provider(), false)
+            s.add_turn("alex", 1.2, 0.0, 40_000, [4, 200_000, 190_000, 8_000], None, None, None, false)?;
+            s.add_turn("alex", 2.5, 0.0, 80_000, [2, 80_000, 75_000, 3_000], Some(false), Kind::Claude.provider(), None, false)?;
+            s.add_turn("alex", 2.5, 0.0, 30_000, [1, 40_000, 35_000, 1_500], None, Kind::OpenAi.provider(), None, false)
         })
         .unwrap();
     for a in &mut app.agents {
@@ -7300,7 +7300,7 @@ fn antigravity_spend_isolates_platforms_and_omits_empty_tokens() {
     // End-to-end Antigravity turn on @alex records only Antigravity tokens; @idle stays omitted.
     app.panel = None;
     app.agent_event(0, AgentEvent::Used([0, 12_000, 7_000, 900]));
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_000_000, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 1_000_000, error: String::new(), retry: Never });
     app.submit("/spend");
     app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     let line = "12K in, 7K cached, 900 out in all recorded turns";
@@ -7416,7 +7416,7 @@ fn task_usage_metrics_record_antigravity_tokens_without_requests() {
         mentions: Vec::new(),
         about: About::of("alex", Some(id), None),
     });
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 1_000_000, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 1_000_000, error: String::new(), retry: Never });
 
     assert_eq!(
         metrics_of(&app, id),
@@ -7510,7 +7510,7 @@ fn antigravity_spend_frame() {
     a.harness = crate::harness::Kind::Antigravity;
     a.model = Some("google/gemini-fixture".into());
     (a.context, a.window) = (12_000, 1_000_000);
-    app.hub.write(|s| s.add_turn("gemini", 0.0, 0.0, 0, [0, 12_000, 7_000, 900], None, crate::harness::Kind::Antigravity.provider(), true)).unwrap();
+    app.hub.write(|s| s.add_turn("gemini", 0.0, 0.0, 0, [0, 12_000, 7_000, 900], None, crate::harness::Kind::Antigravity.provider(), None, true)).unwrap();
     let dir = tempfile::tempdir().unwrap();
     fake_agy(&mut app, dir.path(), "cat quota.json");
     std::fs::write(

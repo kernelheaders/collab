@@ -61,7 +61,7 @@ impl App {
             panel: None,
             crew: None,
             spend_detail: None,
-            spend: spend::State::new(0.0),
+            spend: spend::State::new(),
             tape: false,
             peek: None,
             panel_end: std::cell::Cell::new(0),

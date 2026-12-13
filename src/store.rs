@@ -693,7 +693,8 @@ impl Session {
                  ORDER BY task, name, id",
             )?,
             turn_add: db.prepare(
-                "INSERT INTO turns (name, cost, base, context, requests, input, cached, output, api, provider) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                "INSERT INTO turns (name, cost, base, context, requests, input, cached, output, api, provider, reported_usd) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             )?,
             antigravity_tokens_add: db.prepare(
                 "INSERT INTO agents (name, antigravity_input, antigravity_cached, antigravity_output) VALUES ($1, $2, $3, $4) \
@@ -710,7 +711,7 @@ impl Session {
                 "SELECT cost, at FROM turns WHERE name = $1 AND id >= COALESCE((SELECT MAX(id) FROM turns WHERE name = $1 AND at <= $2), 0) ORDER BY id",
             )?,
             turns_of: db.prepare("SELECT cost, context FROM turns WHERE name = $1 ORDER BY id DESC LIMIT $2")?,
-            turn_base_of: db.prepare("SELECT base FROM turns WHERE name = $1 ORDER BY id DESC LIMIT 1")?,
+            turn_base_of: db.prepare("SELECT base, provider, reported_usd FROM turns WHERE name = $1 ORDER BY id DESC LIMIT 1")?,
             // a turn on another provider writes NULL: the Claude total
             // before it holds
             turn_api_of: db.prepare("SELECT api FROM turns WHERE name = $1 AND api IS NOT NULL ORDER BY id DESC LIMIT 1")?,
@@ -1153,6 +1154,7 @@ impl Session {
         used: [u64; 4],
         api: Option<bool>,
         provider: Option<&str>,
+        reported_usd: Option<f64>,
         keep_tokens: bool,
     ) -> Result<(f64, Option<f64>)> {
         let before = self.turns(name, 1)?.first().map_or(cost, |t| t.0);
@@ -1173,6 +1175,7 @@ impl Session {
             Value::Integer(output),
             api.map_or_else(Value::null_unknown, Value::Float),
             provider.map_or_else(Value::null_unknown, Value::text),
+            reported_usd.map_or_else(Value::null_unknown, Value::Float),
         ];
         if keep_tokens && (input > 0 || cached > 0 || output > 0) {
             self.db.execute("BEGIN", ())?;
@@ -1200,11 +1203,11 @@ impl Session {
             let before = match self.turns(RECAP, 1)?.first() {
                 Some(t) => t.0,
                 None => {
-                    self.add_turn(RECAP, 0.0, 0.0, 0, [0; 4], None, provider, false)?;
+                    self.add_turn(RECAP, 0.0, 0.0, 0, [0; 4], None, provider, None, false)?;
                     0.0
                 }
             };
-            self.add_turn(RECAP, before + cost, 0.0, 0, used, api, provider, false).map(drop)
+            self.add_turn(RECAP, before + cost, 0.0, 0, used, api, provider, None, false).map(drop)
         })
     }
 
@@ -1303,12 +1306,17 @@ impl Session {
         rows.error().map_or(Ok(out), Err)
     }
 
-    /// What member `name` had spent in the sessions it left, as its last
-    /// turn ended: none for a turn from before it was kept.
-    pub fn turn_base(&self, name: &str) -> Result<Option<f64>> {
+    /// Restore the base for historical accounting and reported USD for the
+    /// active harness. A different harness's latest turn has no report here.
+    pub fn turn_cost(&self, name: &str, provider: Option<&str>) -> Result<(Option<f64>, Option<f64>)> {
         let mut rows = self.turn_base_of.query((name,))?;
-        let base = if rows.advance() { rows.current_row().get(0).and_then(Value::as_float64) } else { None };
-        rows.error().map_or(Ok(base), Err)
+        if !rows.advance() {
+            return rows.error().map_or(Ok((None, None)), Err);
+        }
+        let row = rows.current_row();
+        let base = row.get(0).and_then(Value::as_float64);
+        let usd = if provider.is_some() && row.get(1).and_then(Value::as_str) == provider { row.get(2).and_then(Value::as_float64) } else { None };
+        rows.error().map_or(Ok((base, usd)), Err)
     }
 
     /// What Claude member `name` had spent on the API in all, as its last

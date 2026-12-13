@@ -86,7 +86,6 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     // only a member going on with its session: a new one's table is not it
     let resumed: Vec<String> = agents.iter().filter(|a| a.session.is_some()).map(|a| a.name.clone()).collect();
     let usages = kept_usages(&paths, &resumed);
-    let spent = agents.iter().map(Agent::cost).sum();
     let close_screen = close_screen::State { openai_before: hub.api_spend.group().api, ..Default::default() };
     let merged = tx.clone();
     let merges = server::Merges::start(hub.clone(), paths.clone(), server::MERGE_TIME, move |news| {
@@ -113,8 +112,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         panel: None,
         crew: None,
         spend_detail: None,
-        // what they spent before a restart is no merge's after it
-        spend: spend::State::new(spent),
+        spend: spend::State::new(),
         tape: false,
         peek: None,
         panel_end: std::cell::Cell::new(0),

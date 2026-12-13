@@ -522,7 +522,7 @@ impl Member<'_> {
         if let Err(e) = self.store.items_add(&self.session, std::slice::from_ref(&user)) {
             emit(AgentEvent::TurnEnd {
                 is_error: true,
-                cost: 0.0,
+                cost: None,
                 window: 0,
                 error: format!("collab cannot keep the conversation: {e}"),
                 retry: TurnRetry::Never,
@@ -531,13 +531,13 @@ impl Member<'_> {
         }
         if let Err(e) = self.web_check() {
             items.push(user);
-            emit(AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: e, retry: TurnRetry::Never });
+            emit(AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: e, retry: TurnRetry::Never });
             return true;
         }
         if self.auto && self.history_route == self.login.route() && self.context.max(self.estimate) >= compact_at(set.window, self.login.route()) {
             if let Err(error) = self.compact_before(set, items, true, Some(&user), emit) {
                 items.push(user);
-                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: self.retry });
+                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: None, window: 0, error, retry: self.retry });
                 return true;
             }
         } else {
@@ -818,7 +818,7 @@ impl Member<'_> {
             if let Err(e) = self.store.items_add(&self.session, &items[kept..]) {
                 emit(AgentEvent::TurnEnd {
                     is_error: true,
-                    cost: 0.0,
+                    cost: None,
                     window: 0,
                     error: format!("collab cannot keep the conversation: {e}"),
                     retry: TurnRetry::Never,
@@ -829,7 +829,7 @@ impl Member<'_> {
                 && self.context >= compact_at(set.window, self.login.route())
                 && let Err(error) = self.compact(set, items, true, emit)
             {
-                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: self.retry });
+                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: None, window: 0, error, retry: self.retry });
                 return true;
             }
             kept = items.len();
@@ -847,7 +847,7 @@ impl Member<'_> {
             }
             error.push_str(&format!("collab cannot keep the conversation: {e}"));
         }
-        emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: self.retry });
+        emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: None, window: 0, error, retry: self.retry });
         kept.is_ok()
     }
 }

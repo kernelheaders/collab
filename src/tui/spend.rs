@@ -83,16 +83,14 @@ pub(super) struct State {
     pub(super) quota_read: Option<Instant>,
     quota: Quota,
     antigravity_read: Option<Arc<AtomicBool>>,
-    /// What all the members had spent at the last merge: the next one
-    /// keeps what the group spent since.
-    pub(super) spent_merged: f64,
+    /// USD reported by member turns since the last merge or restart.
+    pub(super) unmerged_usd: f64,
     /// What the Claude recaps paid the API, as Spend last opened.
     pub(super) recaps: f64,
 }
 
 impl State {
-    /// `spent_merged`: what the members had spent when collab started.
-    pub(super) fn new(spent_merged: f64) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             list_top: Default::default(),
             context_selection: Vec::new(),
@@ -105,7 +103,7 @@ impl State {
             quota_read: None,
             quota: Quota::Idle,
             antigravity_read: None,
-            spent_merged,
+            unmerged_usd: 0.0,
             recaps: 0.0,
         }
     }
@@ -683,11 +681,9 @@ impl App {
         self.spend.codex_missing = true;
     }
 
-    /// What the whole group spent since the last merge, reviews and reads
-    /// too; from now on, the next merge's is counted.
+    /// What reporting members spent since the last merge.
     pub(super) fn spent_since_merge(&mut self) -> f64 {
-        let spent: f64 = self.agents.iter().map(Agent::cost).sum();
-        (spent - std::mem::replace(&mut self.spend.spent_merged, spent)).max(0.0)
+        std::mem::take(&mut self.spend.unmerged_usd).max(0.0)
     }
 
     /// The terminal line at which Spend's member list starts, as drawn.

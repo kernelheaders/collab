@@ -84,9 +84,10 @@ pub(super) fn kept_agent(paths: &Paths, hub: &Hub, opts: &Options, route: harnes
     let mut a = Agent::new(n, dir, origin, session);
     kept_pick(&mut a, paths, opts.model.as_deref());
     // its spend and contexts before a restart
-    match hub.write(|s| stoolap::Result::Ok((s.turns(n, agents::CONTEXTS)?, s.turn_base(n)?, s.turn_api(n)?))) {
-        Ok((turns, base, api)) => {
+    match hub.write(|s| stoolap::Result::Ok((s.turns(n, agents::CONTEXTS)?, s.turn_cost(n, a.harness.provider())?, s.turn_api(n)?))) {
+        Ok((turns, (base, reported_usd), api)) => {
             a.carry(&turns, base);
+            a.reported_usd = reported_usd;
             a.api_spent = api;
             openai_card(&mut a, hub, opts.model.as_deref(), route);
         }

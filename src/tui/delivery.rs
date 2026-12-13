@@ -756,13 +756,14 @@ impl App {
     /// Keeps member i's turn, and adds its spend to today's on the Spend
     /// sheet: the days are read in all only as collab starts.
     /// `api`: whether a Claude member's turn paid the API (turn_paid_api).
-    pub(super) fn keep_turn(&mut self, i: usize, api: Option<bool>) {
+    pub(super) fn keep_turn(&mut self, i: usize, api: Option<bool>, reported: f64) {
         let a = &mut self.agents[i];
         let (spent, base, context, used, provider) = (a.cost(), a.base(), a.context, std::mem::take(&mut a.used), a.harness.provider());
         let (name, keep_tokens) = (&a.name, a.harness.features().turn_tokens);
         let paid_api = api == Some(true);
-        match self.hub.write(|s| s.add_turn(name, spent, base, context, used, api, provider, keep_tokens)) {
+        match self.hub.write(|s| s.add_turn(name, spent, base, context, used, api, provider, a.reported_usd, keep_tokens)) {
             Ok((turn, api)) => {
+                self.spend.unmerged_usd += reported;
                 if paid_api {
                     self.close_screen.claude_api += turn;
                 }

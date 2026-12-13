@@ -812,7 +812,7 @@ pub(crate) fn events(m: Value) -> Vec<AgentEvent> {
             }
             out.push(AgentEvent::TurnEnd {
                 is_error: m["is_error"] == true,
-                cost: m["total_cost_usd"].as_f64().unwrap_or(0.0),
+                cost: m["total_cost_usd"].as_f64(),
                 retry: TurnRetry::ProviderText,
                 window: m["modelUsage"].as_object().into_iter().flatten().filter_map(|(_, u)| u["contextWindow"].as_u64()).max().unwrap_or(0),
                 error: match m["is_error"] == true {

@@ -19,7 +19,7 @@ fn merged(app: &mut App, task: i64) -> i64 {
 }
 
 fn end(app: &mut App) {
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: false, cost: None, window: 0, error: String::new(), retry: Never });
 }
 
 fn recaps(app: &App) -> Vec<String> {

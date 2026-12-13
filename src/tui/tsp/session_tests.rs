@@ -158,7 +158,7 @@ fn a_hidden_turn_error_is_sent_once_until_opened_in_my_messages() {
             2,
             Ev::Agent(
                 0,
-                AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "Raw provider account: fixture-123".into(), retry: TurnRetry::Never },
+                AgentEvent::TurnEnd { is_error: true, cost: None, window: 0, error: "Raw provider account: fixture-123".into(), retry: TurnRetry::Never },
             ),
         )),
     );

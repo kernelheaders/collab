@@ -861,7 +861,7 @@ impl App {
                 {
                     self.error(format!("could not reach @{name}: {e}"));
                 }
-                self.agents[i].on_turn_end(cost, window);
+                let reported = self.agents[i].on_turn_end(cost, window);
                 self.tokens(i);
                 if let Some((since, verb)) = receipt {
                     self.turn_receipt(i, since, verb);
@@ -897,7 +897,7 @@ impl App {
                     self.error(format!("could not reach @{name}: {e}"));
                 }
                 if record {
-                    self.keep_turn(i, api);
+                    self.keep_turn(i, api, reported);
                 } else {
                     self.delivery.ended.insert(name.clone(), chrono::Utc::now());
                 }
@@ -1285,7 +1285,7 @@ impl App {
                 // TurnEnd comes for it, and the next turn is not its task's
                 if self.agents[i].used != [0; 4] {
                     let api = self.turn_paid_api(i);
-                    self.keep_turn(i, api);
+                    self.keep_turn(i, api, 0.0);
                 }
                 // a part it gave back in that turn has no price: none came
                 self.end_parts(&name, None, false);

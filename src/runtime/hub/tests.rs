@@ -466,39 +466,39 @@ fn a_members_spend_and_contexts_outlive_a_restart() {
     let hub = Hub::new(Session::new(db.clone()).unwrap()).unwrap();
     let mut a = crate::runtime::agents::Agent::new("alice", std::env::temp_dir(), None, None);
     a.context = 40_000;
-    a.on_turn_end(1.5, 0);
-    hub.write(|s| s.add_turn("alice", a.cost(), a.base(), a.context, [0; 4], None, None, false)).unwrap();
+    a.on_turn_end(Some(1.5), 0);
+    hub.write(|s| s.add_turn("alice", a.cost(), a.base(), a.context, [0; 4], None, None, None, false)).unwrap();
     // a turn with no context known yet adds no point to the line
     a.context = 0;
-    a.on_turn_end(2.25, 0);
-    hub.write(|s| s.add_turn("alice", a.cost(), a.base(), a.context, [0; 4], None, None, false)).unwrap();
-    hub.write(|s| s.add_turn("bob", 9.0, 0.0, 5_000, [0; 4], None, None, false)).unwrap();
+    a.on_turn_end(Some(2.25), 0);
+    hub.write(|s| s.add_turn("alice", a.cost(), a.base(), a.context, [0; 4], None, None, None, false)).unwrap();
+    hub.write(|s| s.add_turn("bob", 9.0, 0.0, 5_000, [0; 4], None, None, None, false)).unwrap();
     drop(hub);
     let hub = Hub::new(Session::new(db.clone()).unwrap()).unwrap();
     let mut a = crate::runtime::agents::Agent::new("alice", std::env::temp_dir(), None, None);
-    let base = hub.write(|s| s.turn_base("alice")).unwrap();
+    let (base, _) = hub.write(|s| s.turn_cost("alice", None)).unwrap();
     a.carry(&hub.write(|s| s.turns("alice", crate::runtime::agents::CONTEXTS)).unwrap(), base);
     assert_eq!((a.cost(), a.base(), a.contexts.clone()), (2.25, 0.0, vec![40_000]));
     // its resumed session reports its spend from the session's start,
     // the $2.25 before the restart included: not added again
-    a.on_turn_end(2.75, 0);
+    a.on_turn_end(Some(2.75), 0);
     assert_eq!(a.cost(), 2.75);
     // a turn kept before the base was has none: all it spent counts as
     // sessions left
     db.execute("INSERT INTO turns (name, cost, context) VALUES ('carol', 4.0, 0)", ()).unwrap();
-    assert_eq!(hub.write(|s| s.turn_base("carol")).unwrap(), None);
+    assert_eq!(hub.write(|s| s.turn_cost("carol", None)).unwrap().0, None);
     let mut c = crate::runtime::agents::Agent::new("carol", std::env::temp_dir(), None, None);
     c.carry(&[(4.0, 0)], None);
     assert_eq!((c.cost(), c.base()), (4.0, 4.0));
     // its session's first report holds that $4 again, and adds nothing
-    c.on_turn_end(4.25, 0);
+    c.on_turn_end(Some(4.25), 0);
     assert_eq!(c.cost(), 4.0);
-    c.on_turn_end(4.5, 0);
+    c.on_turn_end(Some(4.5), 0);
     assert_eq!(c.cost(), 4.25);
     // only the last n are read
     assert_eq!(hub.write(|s| s.turns("alice", 1)).unwrap(), vec![(2.25, 0)]);
     assert_eq!(hub.write(|s| s.turns("dave", 5)).unwrap(), vec![]);
-    assert_eq!(hub.write(|s| s.turn_base("dave")).unwrap(), None);
+    assert_eq!(hub.write(|s| s.turn_cost("dave", None)).unwrap().0, None);
 }
 
 #[test]
@@ -534,7 +534,7 @@ fn the_groups_spend_is_summed_by_day() {
     assert_eq!(hub.write(|s| s.days(3)).unwrap(), vec![0.0, 2.0, 4.25]);
     // a turn kept now gives its spend as days counts it, which the
     // Spend sheet adds to today's
-    let add = |name: &str, cost: f64| hub.write(|s| s.add_turn(name, cost, 0.0, 0, [0; 4], None, None, false)).unwrap().0;
+    let add = |name: &str, cost: f64| hub.write(|s| s.add_turn(name, cost, 0.0, 0, [0; 4], None, None, None, false)).unwrap().0;
     assert_eq!(add("dave", 90.5), 1.5);
     assert_eq!(add("carol", 0.5), 0.0);
     assert_eq!(add("erin", 7.0), 0.0);

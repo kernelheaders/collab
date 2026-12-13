@@ -701,7 +701,7 @@ fn a_compaction_asked_mid_turn_waits_for_its_end() {
     assert!(a.compact_due);
     // the turn ends: the compaction goes first (here no process takes
     // it), what was queued stays for the turn after
-    a.on_turn_end(0.0, 0);
+    a.on_turn_end(None, 0);
     assert!(a.flush(0, || None).is_err());
     assert!(!a.compact_due && a.queue.len() == 1);
     // a /compact running: a merge or its own turn's end asks none more
@@ -711,7 +711,7 @@ fn a_compaction_asked_mid_turn_waits_for_its_end() {
     a.compact().unwrap();
     assert!(!a.compact_due);
     // its end: the next one may come
-    a.on_turn_end(0.0, 0);
+    a.on_turn_end(None, 0);
     a.status = Status::Working;
     a.compact().unwrap();
     assert!(a.compact_due);
@@ -727,7 +727,7 @@ fn a_compaction_asked_mid_turn_waits_for_its_end() {
     a.status = Status::Idle;
     a.compact().unwrap();
     assert_eq!((a.doing.as_deref(), a.doing_since.is_some()), (Some(COMPACTING), true));
-    a.on_turn_end(0.0, 0);
+    a.on_turn_end(None, 0);
     assert_eq!((a.doing.as_deref(), a.doing_since), (None, None));
 }
 
@@ -744,7 +744,7 @@ fn an_antigravity_compaction_waits_for_the_turn_and_stop_clears_it() {
     a.compact_automatically().unwrap();
     assert!(a.compact_due && a.compact_auto);
     a.interrupt().unwrap();
-    a.on_turn_end(0., 0);
+    a.on_turn_end(None, 0);
     a.flush(0, || None).unwrap();
     assert!(!a.compacting && !a.compact_due);
     a.status = Status::Working;
@@ -752,14 +752,14 @@ fn an_antigravity_compaction_waits_for_the_turn_and_stop_clears_it() {
     a.compact_automatically().unwrap();
     a.compact().unwrap();
     assert!(a.compact_due && !a.compacting && !a.compact_auto);
-    a.on_turn_end(0., 0);
+    a.on_turn_end(None, 0);
     a.flush(0, || None).unwrap();
     assert!(a.compacting && !a.compact_due);
-    a.on_turn_end(0., 0);
+    a.on_turn_end(None, 0);
     a.status = Status::Working;
     a.compact().unwrap();
     a.interrupt().unwrap();
-    a.on_turn_end(0., 0);
+    a.on_turn_end(None, 0);
     a.flush(0, || None).unwrap();
     assert!(!a.compacting && !a.compact_due);
 }
@@ -926,7 +926,7 @@ fn a_context_asked_mid_turn_waits_for_its_end() {
     a.ask_context().unwrap();
     assert!(a.context_due && !a.context_asked);
     // the turn ends: it goes then (here no process takes it)
-    a.on_turn_end(0.0, 0);
+    a.on_turn_end(None, 0);
     assert!(a.flush(0, || None).is_err());
     assert!(!a.context_due);
 }
@@ -1142,7 +1142,8 @@ fn reads_context_and_window() {
             "input_tokens": 2, "cache_read_input_tokens": 14_603, "cache_creation_input_tokens": 9_796, "output_tokens": 3}});
     assert!(matches!(events(used)[..], [AgentEvent::Used([3, 24_401, 14_603, 3]), AgentEvent::TurnEnd { .. }]));
     let bare = json!({"type": "result"});
-    assert!(matches!(events(bare)[..], [AgentEvent::TurnEnd { window: 0, .. }]));
+    assert!(matches!(events(bare)[..], [AgentEvent::TurnEnd { cost: None, window: 0, .. }]));
+    assert!(matches!(events(json!({"type":"result", "total_cost_usd":0}))[..], [AgentEvent::TurnEnd { cost: Some(0.0), .. }]));
     // a failed turn says what it ended on, its first line; a good one nothing
     let failed = json!({"type": "result", "subtype": "success", "is_error": true, "result": "\nAPI Error: 529 Overloaded\n{\"type\":\"error\"}"});
     assert!(matches!(&events(failed)[..], [AgentEvent::TurnEnd { is_error: true, error, .. }] if error == "API Error: 529 Overloaded"));

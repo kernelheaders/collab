@@ -293,7 +293,7 @@ pub enum AgentEvent {
     /// `error`: what a failed turn ended on ("API Error: 529 …"), its first line.
     TurnEnd {
         is_error: bool,
-        cost: f64,
+        cost: Option<f64>,
         window: u64,
         error: String,
         retry: TurnRetry,
@@ -521,6 +521,8 @@ pub struct Agent {
     /// session counts from that session's start, earlier processes' spend
     /// included.
     cost_now: f64,
+    /// The active harness's reported USD, separate from historical task accounting.
+    pub(crate) reported_usd: Option<f64>,
     /// Carried on from a turn kept with no base: what its session spent
     /// before is in `cost_before` already, so its first report adds nothing.
     base_unknown: bool,
@@ -692,6 +694,7 @@ impl Agent {
             compaction_usage_reported: false,
             cost_before: 0.0,
             cost_now: 0.0,
+            reported_usd: None,
             base_unknown: false,
             api_spent: 0.0,
             paid_from: None,
@@ -992,6 +995,7 @@ impl Agent {
             }
             self.rewind_at = None;
             self.harness = to;
+            self.reported_usd = None;
             // the old conversation's points to rewind to went with it
             self.turns.clear();
             self.last_reply.clear();
@@ -1126,14 +1130,22 @@ impl Agent {
         running(&mut self.proc)?.answer(request_id, answer)
     }
 
-    pub fn on_turn_end(&mut self, cost: f64, window: u64) {
-        // its session's spend before, counted again: this one turn's is lost
-        if std::mem::take(&mut self.base_unknown) {
-            self.cost_before -= cost;
-            // and its receipt has no spend
-            self.turn_from.0 = f64::INFINITY;
+    /// Ends the turn and returns newly reported USD for the merge counter.
+    pub fn on_turn_end(&mut self, cost: Option<f64>, window: u64) -> f64 {
+        let mut reported = 0.0;
+        if let Some(cost) = cost {
+            let change = cost - self.cost_now;
+            self.reported_usd = Some(self.reported_usd.map_or(cost, |total| (total + change).max(0.0)));
+            // Its session's spend before, counted again: this one turn's
+            // historical delta is unknown.
+            if std::mem::take(&mut self.base_unknown) {
+                self.cost_before -= cost;
+                self.turn_from.0 = f64::INFINITY;
+            } else {
+                reported = change;
+            }
+            self.cost_now = cost;
         }
-        self.cost_now = cost;
         self.context_asked = false;
         self.compacting = false;
         if window > 0 && self.told_window == 0 {
@@ -1154,6 +1166,7 @@ impl Agent {
         // a call cut off with its turn gets no result
         self.calls.clear();
         self.stopped = false;
+        reported
     }
 
     pub fn on_exit(&mut self) {

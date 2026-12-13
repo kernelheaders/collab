@@ -157,6 +157,8 @@ pub fn init_schema(db: &Database) -> Result<()> {
         "ALTER TABLE turns ADD COLUMN api FLOAT",
         // which platform ran the turn; NULL for turns recorded before this column
         "ALTER TABLE turns ADD COLUMN provider TEXT",
+        // the active harness's verified cumulative USD; NULL without a report
+        "ALTER TABLE turns ADD COLUMN reported_usd FLOAT",
         // cumulative tokens recorded on Antigravity turns for Spend; NULL when none
         "ALTER TABLE agents ADD COLUMN antigravity_input INTEGER",
         "ALTER TABLE agents ADD COLUMN antigravity_cached INTEGER",
