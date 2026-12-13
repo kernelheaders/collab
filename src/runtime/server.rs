@@ -18,7 +18,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -79,6 +79,9 @@ const HELLO: &[u8] = b"collab-hello ";
 pub const CLI: &[u8] = b"collab-cli ";
 /// The messages `collab read` shows unless told how many.
 const READ_DEFAULT: i64 = 20;
+/// The most bytes in an incoming IPC line, including its newline.
+const FRAME_MAX: usize = 4 << 20;
+const FRAME_TOO_LONG: &str = "The request exceeds 4 MiB. Send a shorter request.";
 
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -371,10 +374,19 @@ impl Bufs {
     }
 }
 
+fn read_frame(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<usize> {
+    line.clear();
+    let n = reader.take(FRAME_MAX as u64).read_until(b'\n', line)?;
+    if n == FRAME_MAX && line.last() != Some(&b'\n') {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, FRAME_TOO_LONG));
+    }
+    Ok(n)
+}
+
 fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: Stream) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(64 << 10, stream.try_clone()?);
     let mut line = Vec::with_capacity(64 << 10);
-    reader.read_until(b'\n', &mut line)?;
+    read_frame(&mut reader, &mut line)?;
     if let Some(cmd) = line.strip_prefix(CLI) {
         let cmd = String::from_utf8_lossy(cmd).trim_end().to_owned();
         return cli(&hub, db, &root, &cmd, reader, stream);
@@ -448,10 +460,15 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
     };
 
     let result = loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
+        match read_frame(&mut reader, &mut line) {
             Ok(0) => break Ok(()),
             Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                b.out.clear();
+                mcp::error(&mut b.out, None, mcp::PARSE_ERROR, FRAME_TOO_LONG);
+                conn.write(&b.out);
+                break Err(e);
+            }
             Err(e) => break Err(e),
         }
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -633,9 +650,16 @@ fn serve_btw(hub: &Hub, session: &Session, name: &str, mut reader: BufReader<Str
     let mut line = Vec::new();
     let mut b = Bufs::new();
     loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
+        match read_frame(&mut reader, &mut line) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                b.out.clear();
+                mcp::error(&mut b.out, None, mcp::PARSE_ERROR, FRAME_TOO_LONG);
+                stream.write_all(&b.out)?;
+                return Err(e);
+            }
+            Err(e) => return Err(e),
         }
         let Ok(msg) = serde_json::from_slice::<mcp::Message>(&line) else { continue };
         let Some(method) = msg.method else { continue };
@@ -669,8 +693,14 @@ fn cli(hub: &Hub, db: Database, root: &Path, cmd: &str, mut reader: BufReader<St
     if cmd == "say" && hub::valid_name(&person) {
         // Read outside admission. An incomplete body must not hold the DB open.
         match arg.parse::<u64>() {
-            Ok(n) => _ = io::Read::read_to_string(&mut io::Read::take(&mut reader, n), &mut body)?,
-            Err(_) => _ = io::Read::read_to_string(&mut reader, &mut body)?,
+            Ok(n) if n > FRAME_MAX as u64 => return write!(stream, "error: {FRAME_TOO_LONG}"),
+            Ok(n) => _ = reader.by_ref().take(n).read_to_string(&mut body)?,
+            Err(_) => {
+                reader.by_ref().take(FRAME_MAX as u64).read_to_string(&mut body)?;
+                if body.len() == FRAME_MAX && !reader.fill_buf()?.is_empty() {
+                    return write!(stream, "error: {FRAME_TOO_LONG}");
+                }
+            }
         }
     }
     let Some(work) = hub.admit() else { return stream.write_all(b"error: collab is closing") };

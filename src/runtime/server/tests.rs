@@ -1,6 +1,92 @@
 use super::*;
 use crate::runtime::hub::Pays;
 
+#[cfg(unix)]
+#[test]
+fn members_get_a_limit_error_without_finishing_an_oversize_frame() {
+    use std::io::Read;
+    const LIMIT: usize = 4 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned(), dir.path().join("s.sock"));
+    let (_hub, _server) = start(&paths).unwrap();
+    for hello in ["alice managed", "alice btw"] {
+        let mut stream = ipc::connect(&paths.sock).unwrap();
+        ipc::read_timeout(&stream, Some(Duration::from_secs(2))).unwrap();
+        writeln!(stream, "collab-hello {hello}").unwrap();
+        let mut frame = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_vec();
+        frame.resize(LIMIT - 1, b' ');
+        frame.push(b'\n');
+        stream.write_all(&frame).unwrap();
+        let mut reader = BufReader::new(ipc::clone(&stream).unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&line).unwrap().get("result").is_some(), "{line}");
+
+        // The connection stays open on our side. The server must not wait
+        // for a newline, another byte, or EOF once this prefix fills its limit.
+        frame[LIMIT - 1] = b' ';
+        stream.write_all(&frame).unwrap();
+        let mut answer = String::new();
+        reader.read_to_string(&mut answer).unwrap();
+        assert!(answer.contains("Send a shorter request"), "{answer}");
+    }
+}
+
+#[test]
+fn the_first_frame_reader_stops_at_the_limit() {
+    let mut bytes = vec![b'a'; FRAME_MAX + 1];
+    bytes[FRAME_MAX] = b'\n';
+    let mut reader = io::Cursor::new(&bytes);
+    let mut line = Vec::with_capacity(64 << 10);
+    assert_eq!(read_frame(&mut reader, &mut line).unwrap_err().to_string(), FRAME_TOO_LONG);
+    assert_eq!(reader.position(), FRAME_MAX as u64);
+    assert_eq!(line.len(), FRAME_MAX);
+}
+
+#[test]
+#[ignore = "measure on a quiet core"]
+fn ipc_frame_read_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n: u64 = std::env::var("COLLAB_BENCH_LOOPS").unwrap().parse().unwrap();
+    let before = std::env::var_os("COLLAB_IPC_UNBOUNDED").is_some();
+    let frame = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"post\",\"arguments\":{\"body\":\"A small tool call.\"}}}\n";
+    let mut reader = io::Cursor::new(&frame[..]);
+    let mut line = Vec::with_capacity(64 << 10);
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = std::time::Instant::now();
+    for _ in 0..n {
+        reader.set_position(0);
+        if before {
+            line.clear();
+            reader.read_until(b'\n', &mut line).unwrap();
+        } else {
+            read_frame(&mut reader, &mut line).unwrap();
+        }
+        std::hint::black_box(&line);
+    }
+    let took = start.elapsed().as_nanos();
+    println!("COLLAB_BENCH {} {} {took}", crate::ALLOCS.load(Relaxed) - allocs, crate::ALLOC_BYTES.load(Relaxed) - bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_say_bounds_the_body_with_or_without_a_byte_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned(), dir.path().join("s.sock"));
+    let (_hub, _server) = start(&paths).unwrap();
+    for count in [String::new(), (FRAME_MAX + 1).to_string()] {
+        let mut stream = ipc::connect(&paths.sock).unwrap();
+        ipc::read_timeout(&stream, Some(Duration::from_secs(2))).unwrap();
+        writeln!(stream, "collab-cli alice say {count}").unwrap();
+        if count.is_empty() {
+            stream.write_all(&vec![b'x'; FRAME_MAX + 1]).unwrap();
+        }
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, format!("error: {FRAME_TOO_LONG}"));
+    }
+}
+
 #[test]
 fn shutdown_drains_a_write_without_waiting_for_an_idle_client() {
     let dir = tempfile::tempdir().unwrap();

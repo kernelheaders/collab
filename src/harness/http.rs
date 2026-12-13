@@ -29,8 +29,9 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(100);
 /// The longest a connect, or a write that moves nothing, may take.
 const CONNECT: Duration = Duration::from_secs(15);
-/// The most an answer's head, or a line of it, may be.
+/// The byte limit for the whole response head and for a body line.
 const LINE_MAX: usize = 1 << 20;
+const HEAD_TOO_LONG: &str = "the answer's head is too long";
 
 #[derive(Debug)]
 pub enum Error {
@@ -445,12 +446,14 @@ fn send<'a>(
     clock.heard = Instant::now();
     let mut res = Response { status: 0, headers: Vec::new(), r: BufReader::with_capacity(16 << 10, conn), framing: Framing::Close, clock, size: Vec::new() };
     head.clear();
-    res.raw_line(&mut head)?;
+    res.raw_line(&mut head, LINE_MAX, HEAD_TOO_LONG)?;
+    let mut remaining = LINE_MAX - head.len();
     let status = std::str::from_utf8(&head).ok().and_then(|l| l.split_ascii_whitespace().nth(1)).and_then(|s| s.parse().ok());
     res.status = status.ok_or(Error::Bad("an answer with no status"))?;
     loop {
         head.clear();
-        res.raw_line(&mut head)?;
+        res.raw_line(&mut head, remaining, HEAD_TOO_LONG)?;
+        remaining -= head.len();
         let line = head.trim_ascii();
         if line.is_empty() {
             break;
@@ -499,20 +502,23 @@ impl Response<'_> {
     }
 
     /// A line of the connection as it comes, its `\n` kept, onto `out`.
-    fn raw_line(&mut self, out: &mut Vec<u8>) -> Result<(), Error> {
+    fn raw_line(&mut self, out: &mut Vec<u8>, limit: usize, too_long: &'static str) -> Result<(), Error> {
         loop {
+            if out.len() >= limit {
+                return Err(Error::Bad(too_long));
+            }
             if self.fill()? == 0 {
                 return Err(Error::Bad("the answer ended within a line"));
             }
             let buf = self.r.buffer();
             let (n, done) = buf.iter().position(|b| *b == b'\n').map_or((buf.len(), false), |i| (i + 1, true));
+            if n > limit - out.len() {
+                return Err(Error::Bad(too_long));
+            }
             out.extend_from_slice(&buf[..n]);
             self.r.consume(n);
             if done {
                 return Ok(());
-            }
-            if out.len() > LINE_MAX {
-                return Err(Error::Bad("a line of the answer is too long"));
             }
         }
     }
@@ -543,7 +549,7 @@ impl Response<'_> {
                     let mut size = std::mem::take(&mut self.size);
                     size.clear();
                     let read = loop {
-                        if let Err(e) = self.raw_line(&mut size) {
+                        if let Err(e) = self.raw_line(&mut size, LINE_MAX, "a line of the answer is too long") {
                             break Err(e);
                         }
                         if !size.trim_ascii().is_empty() {
@@ -799,6 +805,45 @@ mod tests {
         assert_eq!(res.status, 307);
         assert_eq!(res.header("Location"), None);
         assert!(b.accept().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock), "the redirect's target got a connection");
+    }
+
+    #[test]
+    fn the_whole_response_head_has_a_byte_limit() {
+        use std::net::TcpListener;
+        for extra in [0, 1] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&mut conn);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    assert!(reader.read_until(b'\n', &mut line).unwrap() > 0);
+                    if line == b"\r\n" {
+                        break;
+                    }
+                }
+                let mut head = b"HTTP/1.1 200 OK\r\n".to_vec();
+                for _ in 0..3 {
+                    head.extend_from_slice(b"X-Pad: ");
+                    head.resize(head.len() + LINE_MAX / 4, b'a');
+                    head.extend_from_slice(b"\r\n");
+                }
+                head.extend_from_slice(b"X-Pad: ");
+                head.resize(LINE_MAX + extra - 4, b'a');
+                head.extend_from_slice(b"\r\n\r\n");
+                let _ = conn.write_all(&head);
+            });
+            let stop = AtomicBool::new(false);
+            let reply = get(&url, &[], &stop, Duration::from_secs(5));
+            server.join().unwrap();
+            if extra == 0 {
+                assert_eq!(reply.unwrap().status, 200);
+            } else {
+                assert!(matches!(reply, Err(Error::Bad("the answer's head is too long"))));
+            }
+        }
     }
 
     /// A connect its wait left tries no further address.
