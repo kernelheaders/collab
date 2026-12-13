@@ -231,6 +231,7 @@ impl App {
                 self.input.set(text);
                 focus_editor = true;
             }
+            Msg::Unsuggest(g) => self.ghosts.retain(|o| *o != g),
             Msg::Tape(on) => self.tape = on,
             Msg::Peek(name) => self.peek = Some(name).filter(|n| !n.is_empty()),
             Msg::Thread(name) => {

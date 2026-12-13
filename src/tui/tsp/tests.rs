@@ -9,6 +9,17 @@ fn tray_card(a: &Agent, role: Option<crate::runtime::hub::Role>, board: &str) ->
     super::cards::tray_card(a, role, board, None)
 }
 
+/// The next-message chips among a node's children, each chip's item in
+/// order: the dock's row of them, or the reply's one.
+fn next_items(parent: &Value) -> Vec<Value> {
+    let kids = parent["c"].as_array().unwrap();
+    let chips: Vec<&Value> = match kids.iter().find(|n| n["p"]["role"] == "collab.next") {
+        Some(row) => row["c"].as_array().unwrap().iter().collect(),
+        None => kids.iter().filter(|n| n["p"]["role"] == "collab.next.chip").collect(),
+    };
+    chips.iter().map(|c| c["c"][0]["p"]["items"][0].clone()).collect()
+}
+
 #[test]
 fn next_suggestion_is_not_repeated_in_the_editor_placeholder() {
     let mut app = App::offline(&["ann"]);
@@ -33,8 +44,7 @@ fn suggestions_show_the_newest_three_with_full_activation_text() {
     }
     let view = app.view();
     let dock = view.regions()[1].unwrap().to_json();
-    let chips = dock["c"].as_array().unwrap().iter().find(|c| c["k"] == "suggestions").unwrap();
-    let items = chips["p"]["items"].as_array().unwrap();
+    let items = next_items(&dock);
     assert_eq!(items.len(), 3);
     for (i, (item, name)) in items.iter().zip(["erin", "dave", "carol"]).enumerate() {
         assert_eq!(item["id"], format!("@{name} {text}"));
@@ -1457,8 +1467,8 @@ fn what_members_think_comes_next_are_chips_over_the_composer() {
     use crate::runtime::agents::AgentEvent;
     let chips = |app: &App| {
         let dock = app.view().regions()[1].unwrap().to_json();
-        let next = dock["c"].as_array().unwrap().iter().find(|n| n["k"] == "suggestions").cloned();
-        next.map(|n| n["p"]["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
+        let next = next_items(&dock);
+        (!next.is_empty()).then(|| next.iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
     };
     let mut app = app();
     app.spawn("bob");
@@ -1471,6 +1481,39 @@ fn what_members_think_comes_next_are_chips_over_the_composer() {
     // not while something is written
     app.input.set("hi".into());
     assert_eq!(chips(&app), None);
+}
+
+#[test]
+fn a_closed_suggestion_stays_closed_until_its_member_makes_a_new_one() {
+    use crate::runtime::agents::AgentEvent;
+    let texts = |app: &App| next_items(&app.view().regions()[1].unwrap().to_json()).iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let mut app = App::offline(&["ann", "bob", "carol"]);
+    app.agent_event(0, AgentEvent::Suggestion("look at the lexer".into()));
+    app.agent_event(1, AgentEvent::Suggestion("run the tests".into()));
+    app.agent_event(2, AgentEvent::Suggestion("merge it".into()));
+    assert_eq!(texts(&app), ["⇥ Tab  @carol merge it", "@bob run the tests", "@ann look at the lexer"]);
+    // each chip has its own close button, which names that chip
+    let dock = app.view().regions()[1].unwrap().to_json();
+    let row = dock["c"].as_array().unwrap().iter().find(|n| n["p"]["role"] == "collab.next").unwrap();
+    for chip in row["c"].as_array().unwrap() {
+        assert_eq!((&chip["c"][1]["p"]["role"], &chip["c"][1]["p"]["icon"]), (&serde_json::json!("collab.next.close"), &serde_json::json!("x")));
+    }
+    // closing the first: the composer stays empty, Tab's hint goes to the next
+    app.on_msg(Msg::Unsuggest("@carol merge it".into()));
+    assert_eq!(app.input.text(), "");
+    assert_eq!(texts(&app), ["⇥ Tab  @bob run the tests", "@ann look at the lexer"]);
+    // a new frame, a resize or a new view after a reconnect does not bring it back
+    app.surface.cols = 40;
+    assert_eq!(texts(&app).len(), 2);
+    app.surface.cols = 0;
+    assert!(!texts(&app).iter().any(|t| t.contains("merge it")));
+    // Tab takes what the hint names
+    app.key(crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Tab));
+    assert_eq!(app.input.text(), "@bob run the tests");
+    app.input.clear();
+    // carol's next suggestion shows
+    app.agent_event(2, AgentEvent::Suggestion("tag it".into()));
+    assert_eq!(texts(&app), ["⇥ Tab  @carol tag it", "@ann look at the lexer"]);
 }
 
 #[test]
@@ -2467,8 +2510,13 @@ fn a_message_for_the_person_stands_out() {
     // bob's next-message guess is a chip over the reply, without the name
     app.ghosts = vec!["@bob either way".into()];
     let sheet = app.view().regions()[2].unwrap().child_nodes()[0].to_json();
-    let chips = sheet["c"].as_array().unwrap().iter().find(|c| c["k"] == "suggestions").expect("a chip");
-    assert_eq!((&chips["p"]["items"][0]["text"], &chips["p"]["items"][0]["id"]), (&serde_json::json!("either way"), &serde_json::json!("@bob either way")));
+    let chips = next_items(&sheet);
+    assert_eq!((&chips[0]["text"], &chips[0]["id"]), (&serde_json::json!("either way"), &serde_json::json!("@bob either way")));
+    // its close button drops it and writes nothing in the reply
+    app.on_msg(Msg::Unsuggest("@bob either way".into()));
+    let sheet = app.view().regions()[2].unwrap().child_nodes()[0].to_json();
+    assert!(next_items(&sheet).is_empty());
+    assert_eq!(app.input.text(), "");
     app.ghosts.clear();
     // Back is the list again; Show in stream shows it there, the inbox closed
     app.read(None);

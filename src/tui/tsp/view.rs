@@ -375,7 +375,7 @@ impl App {
                     && text.is_empty()
                 {
                     let chip = ui::Suggestion::new(suggestion_label(&g[theirs.len()..], suggestion_width)).id(g.clone()).icon("sparkles");
-                    parts.push(ui::suggestions().key("next").items(vec![chip]).on_activate(|g| Msg::Suggest(g.to_owned())).into());
+                    parts.push(next_chip("next".into(), chip, g));
                 }
                 parts.push(reply.into());
                 layer.push(inbox(parts, nav.into()));
@@ -620,10 +620,10 @@ impl App {
                     } else {
                         suggestion_label(g, suggestion_width)
                     };
-                    ui::Suggestion::new(label).id(g.clone()).icon("sparkles")
+                    next_chip(format!("next{i}"), ui::Suggestion::new(label).id(g.clone()).icon("sparkles"), g)
                 })
                 .collect();
-            dock.push(ui::suggestions().key("next").role("collab.next").items(items).on_activate(|g| Msg::Suggest(g.to_owned())).into());
+            dock.push(ui::row().key("next").role("collab.next").children(items).into());
         }
         if !fresh && !self.surface.no_tray {
             dock.push(self.tray(&board));
@@ -944,4 +944,26 @@ impl App {
             .map(|(s, e, scheme, n)| ui::Decor { from: u16_at(s), to: u16_at(e), s: super::super::refs::style(scheme, n, &gh.refs).into(), fx: None })
             .collect()
     }
+}
+
+/// One member's next-message chip and its close button at the top right:
+/// a click on the chip takes it, a click on the button drops it. Tern's
+/// `suggestions` has no close action, so each chip is its own node beside
+/// its own button.
+fn next_chip(key: String, chip: ui::Suggestion, id: &str) -> Node<Msg> {
+    ui::row()
+        .key(key)
+        .role("collab.next.chip")
+        .child(ui::suggestions().key("chip").items(vec![chip]).on_activate(|g| Msg::Suggest(g.to_owned())))
+        .child(
+            ui::button("")
+                .icon("x")
+                .variant(ui::ButtonVariant::Quiet)
+                .key("close")
+                .role("collab.next.close")
+                .size(ui::ButtonSize::Sm)
+                .prop("title", "Close this suggestion")
+                .on_click(Msg::Unsuggest(id.to_owned())),
+        )
+        .into()
 }
