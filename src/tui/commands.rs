@@ -214,6 +214,7 @@ impl App {
                     Ok(sent) => {
                         if sent {
                             self.notes.retain(|x| x.task != id);
+                            self.read_task_verdict(id, i64::MAX);
                         }
                         self.info(out);
                     }

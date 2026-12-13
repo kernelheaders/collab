@@ -55,8 +55,8 @@ pub(super) use cards::{EDIT_LINES, KEYS, ToolLine, diff_hunks, input, loud, noti
 pub(super) use cards::{job_ref, tail, with_cache_state};
 pub(super) use text::{closing, done_task, measure, presence, shot_of, thought_head};
 // the TUI's Diff, Plan and Branch panels read their rows as tern's do
+pub(super) use text::{answers, subject, task_named};
 pub(super) use text::{commit_parts, patch_rows, plan_rows, short_age};
-pub(super) use text::{subject, task_named};
 
 /// Tern's pane, composer recall, and display caches.
 #[derive(Default)]

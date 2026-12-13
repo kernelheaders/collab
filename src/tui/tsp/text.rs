@@ -387,7 +387,7 @@ pub(super) fn opened(text: &str) -> Option<i64> {
 
 /// The message a post answers: its first "re #N", or re://N as a pick
 /// writes it, as a word of its own ("more #5" is none).
-pub(super) fn answers(text: &str) -> Option<i64> {
+pub(in crate::tui) fn answers(text: &str) -> Option<i64> {
     let mut first: Option<(usize, i64)> = None;
     for mark in ["re #", "re://"] {
         let found = text.match_indices(mark).find_map(|(at, _)| {

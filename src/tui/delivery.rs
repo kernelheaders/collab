@@ -16,6 +16,10 @@
 
 use super::*;
 
+fn waiting_plan_post(body: &str) -> Option<i64> {
+    body.split_once("plan #")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
 /// What delivery keeps between posts: each task's claims and spend, and
 /// what each member works on.
 pub(super) struct State {
@@ -78,11 +82,33 @@ impl App {
         if about.step.as_deref() != Some(crate::runtime::server::PLAN_WAITS) {
             return None;
         }
-        let n: i64 = body.split_once("plan #")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        let n = waiting_plan_post(body)?;
         let ix = self.entries.iter().rposition(|e| e.post == n && is_plan(e))?;
         self.entries[ix].kind = Kind::Post { to_me: true };
         // A verdict can arrive before its earlier notice is drawn.
         self.review.formal_plans.entry(n).or_insert(true).then_some(ix)
+    }
+
+    pub(super) fn read_plan_verdict(&mut self, post: i64) {
+        self.review.formal_plans.insert(post, false);
+        self.unread.retain(|&i| {
+            let e = &self.entries[i];
+            e.post != post
+                && !(e.about.step.as_deref() == Some(crate::runtime::server::PLAN_WAITS) && waiting_plan_post(&e.detail) == Some(post))
+                && !(e.text.starts_with("[review] ") && tsp::answers(&e.detail) == Some(post))
+        });
+    }
+
+    /// Read the delivery this verdict answers, not a later one for the same task.
+    pub(super) fn read_task_verdict(&mut self, task: i64, verdict: i64) {
+        if self.unread.is_empty() {
+            return;
+        }
+        let Some(done) = self.entries.iter().rposition(|e| e.post < verdict && e.topic == "done" && tsp::done_task(e) == Some(task)) else { return };
+        self.unread.retain(|&i| {
+            let e = &self.entries[i];
+            i != done && !(i > done && e.post < verdict && e.about.task == Some(task) && e.about.step.as_deref() == Some("check.pass"))
+        });
     }
 
     /// Settles the notice an earlier one of the same task or branch waited
@@ -160,6 +186,15 @@ impl App {
             self.bell();
             self.unread.push(done);
         }
+        if kind == Kind::Mine
+            && p.kind == "say"
+            && let Some(plan) = tsp::answers(&p.body)
+            && self.review.formal_plans.get(&plan) == Some(&true)
+            && self.hub.write(|s| s.plan(plan)).is_ok_and(|p| p.is_some_and(|(_, step, _)| matches!(step.as_str(), "plan.approved" | "plan.back")))
+        {
+            // The reply may come from another window after it saved the verdict.
+            self.read_plan_verdict(plan);
+        }
         if let Some(i) = self.agents.iter().position(|a| a.name == p.author) {
             // only what the member says after its post repeats it
             self.turns[i] = (true, None);
@@ -168,6 +203,12 @@ impl App {
         // a task went into review or out of it: the review cards follow now
         if p.kind == "done" || p.kind == "review" {
             self.checked = None;
+            if p.author == SYSTEM
+                && matches!(p.about.step.as_deref(), Some("review.approve" | "review.back"))
+                && let Some(task) = p.about.task
+            {
+                self.read_task_verdict(task, p.id);
+            }
         }
         // a branch marked ready (its work approved) is merged at once
         if p.author == SYSTEM
@@ -1005,7 +1046,7 @@ impl App {
             self.error(format!("could not settle plan #{post}: {e}"));
             return None;
         }
-        self.review.formal_plans.insert(post, false);
+        self.read_plan_verdict(post);
         if ok
             && let Some(a) = self.agents.iter_mut().find(|a| a.name == author)
             && let Err(e) = a.leave_plan(&self.opts)

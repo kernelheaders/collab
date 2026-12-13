@@ -3546,6 +3546,51 @@ fn a_task_only_the_person_can_review_waits_in_my_messages_with_its_buttons() {
 }
 
 #[test]
+fn task_verdicts_read_only_the_delivery_they_answer() {
+    use crate::runtime::hub::{About, SYSTEM};
+    for (tern, verdict, status) in [(true, "ok", "done"), (true, "back", "claimed"), (false, "ok", "done"), (false, "back", "claimed")] {
+        let mut app = App::offline(&["alice"]);
+        app.tern = tern;
+        app.preview.quiet = true;
+        let human = app.opts.human.clone();
+        app.submit("/task Lexer");
+        app.hub.write(|s| s.claim(1, "alice", &mut String::new())).unwrap();
+        app.hub.write(|s| s.done_as(1, "alice", Some("Measured"), Some(&human), true, &mut String::new())).unwrap();
+        let announce = |app: &mut App, author, kind, body: &str, about: About| {
+            let id = app.hub.post_about(author, kind, body, &about).unwrap();
+            app.posted(crate::tui::Posted { id, author: author.into(), kind: kind.into(), body: body.into(), mentions: vec![human.clone()], about });
+            app.entries.len() - 1
+        };
+        let about = |step| About { whom: Some(human.clone()), ..About::of("alice", Some(1), Some(step)) };
+        let done = announce(&mut app, SYSTEM, "done", "@alice finished task 1 (no commit); you review it after its check", about("done.check"));
+        let check = announce(&mut app, SYSTEM, "check", "Task 1's check passed", about("check.pass"));
+        let other = announce(&mut app, "alice", "say", "The parser also needs a test.", About::default());
+        assert_eq!(app.unread, [done, other]);
+        app.unread.push(check); // If its linked check notice is also unread, read it with the delivery.
+        app.submit("/review 1 ok");
+        assert_eq!(app.unread, [done, other, check]);
+        if tern {
+            app.on_msg(Msg::Review(1, verdict.into()));
+            assert_eq!(app.unread, [done, other, check]);
+            let text = format!("{}Reviewed the result.", app.input.text());
+            app.on_msg(Msg::Send(text));
+        } else {
+            app.submit(&format!("/review 1 {verdict} Reviewed the result."));
+        }
+        assert_eq!(app.hub.write(|s| s.task(1)).unwrap().unwrap().0, status);
+        draw_plan_posts(&mut app, 1);
+        assert_eq!(app.unread, [other], "{tern} {verdict}");
+        app.keep().unwrap();
+        let post = app.entries[other].post;
+        let mut resumed = App::offline(&["alice"]);
+        std::mem::swap(&mut app.paths, &mut resumed.paths);
+        resumed.hub = app.hub.clone();
+        assert!(resumed.replay());
+        assert_eq!(resumed.unread.iter().map(|&i| resumed.entries[i].post).collect::<Vec<_>>(), [post]);
+    }
+}
+
+#[test]
 fn a_task_in_the_persons_review_keeps_a_button_to_its_diff_over_the_composer() {
     let mut app = app();
     app.tern = true;
@@ -4353,6 +4398,93 @@ fn draw_plan_posts(app: &mut App, count: i64) {
     app.hub.write(|s| s.recent(count, &mut recent)).unwrap();
     for p in recent {
         app.posted(crate::runtime::hub::Posted { id: p.id, author: p.author, kind: p.kind, body: p.body, mentions: Vec::new(), about: p.about });
+    }
+}
+
+#[test]
+fn approving_a_plan_in_the_stream_reads_its_inbox_entry() {
+    let (mut app, id) = reviewed_plan();
+    let plan = app.entries.iter().position(|e| e.post == id).unwrap();
+    assert_eq!(app.unread, [plan]);
+    app.on_msg(Msg::PlanApprove(plan));
+    assert_eq!(app.hub.write(|s| s.plan(id)).unwrap().unwrap().1, "plan.approved");
+    assert!(app.unread.is_empty(), "an approved plan is still unread in My messages");
+    // The saved reply and a late copy of the waiting notice cannot mark it new again.
+    draw_plan_posts(&mut app, 1);
+    let notice = app.entries.iter().find(|e| e.about.step.as_deref() == Some(crate::runtime::server::PLAN_WAITS)).unwrap();
+    app.posted(crate::tui::Posted {
+        id: notice.post,
+        author: crate::runtime::hub::SYSTEM.into(),
+        kind: "review".into(),
+        body: notice.detail.clone(),
+        mentions: Vec::new(),
+        about: notice.about.clone(),
+    });
+    assert!(app.unread.is_empty());
+}
+
+#[test]
+fn plan_verdicts_read_only_the_answered_plan_and_its_review_notice() {
+    for (path, step) in
+        [("panel", "plan.approved"), ("written", "plan.approved"), ("terminal", "plan.back"), ("back", "plan.back"), ("other window", "plan.approved")]
+    {
+        let (mut app, id) = reviewed_plan();
+        let human = app.opts.human.clone();
+        let plan = app.entries.iter().position(|e| e.post == id).unwrap();
+        let mut message = |kind: &str, body: String| {
+            let post = app.hub.post("bob", kind, &body).unwrap();
+            app.posted(crate::tui::Posted {
+                id: post,
+                author: "bob".into(),
+                kind: kind.into(),
+                body,
+                mentions: vec![human.clone()],
+                about: Default::default(),
+            });
+            app.entries.len() - 1
+        };
+        let review = message("review", format!("@{human} re://{id} The plan waits for you."));
+        let other = message("say", format!("@{human} The parser also needs a test."));
+        app.submit(&format!("@bob re://{id} approved.")); // not its author
+        assert_eq!(app.unread, [plan, review, other], "{path}");
+        match path {
+            "panel" => {
+                app.on_msg(Msg::Plan(plan));
+                app.on_msg(Msg::PlanVerdict(true));
+            }
+            "written" => app.submit(&format!("@alice re://{id} approved.")),
+            "terminal" => {
+                app.tern = false;
+                app.submit(&format!("/review {id} back Split the parser first."));
+            }
+            "back" => {
+                app.on_msg(Msg::PlanBack(plan));
+                assert_eq!(app.unread, [plan, review, other]);
+                app.on_msg(Msg::Send("Split the parser first.".into()));
+            }
+            "other window" => {
+                app.hub.write(|s| s.set_plan(id, step)).unwrap();
+                app.hub.post(&human, "say", &format!("@alice re://{id} approved.")).unwrap();
+                draw_plan_posts(&mut app, 1);
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(app.hub.write(|s| s.plan(id)).unwrap().unwrap().1, step, "{path}");
+        assert_eq!(app.unread, [other], "{path}");
+        assert!(app.inbox().iter().any(|r| r.0 == other && r.3), "{path}");
+        assert!(!app.inbox().iter().any(|r| r.0 == review && r.3), "{path}");
+
+        // Reopen the saved stream. Also exercise an older stream that kept the stale plan bit.
+        if path == "written" {
+            app.unread.push(plan);
+        }
+        app.keep().unwrap();
+        let other = app.entries[other].post;
+        let mut resumed = App::offline(&["alice", "bob"]);
+        std::mem::swap(&mut app.paths, &mut resumed.paths);
+        resumed.hub = app.hub.clone();
+        assert!(resumed.replay());
+        assert_eq!(resumed.unread.iter().map(|&i| resumed.entries[i].post).collect::<Vec<_>>(), [other], "{path}");
     }
 }
 
