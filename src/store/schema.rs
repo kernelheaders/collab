@@ -92,14 +92,24 @@ pub fn init_schema(db: &Database) -> Result<()> {
         db.execute(sql, ())?;
     }
     // A pending warning per conversation and tool (or ACP call fingerprint),
-    // found without searching the call journal; added after 0.5.1
-    match db
+    // found without searching the call journal; added after 0.5.1. The
+    // table and its backfill commit together, in a SQL transaction (the
+    // API's refuses DDL) on a handle of their own
+    let tx = db.clone();
+    tx.execute("BEGIN", ())?;
+    let made = match tx
         .execute("CREATE TABLE mcp_warnings (id INTEGER PRIMARY KEY AUTO_INCREMENT, scope TEXT NOT NULL UNIQUE, session TEXT NOT NULL, call TEXT NOT NULL)", ())
     {
-        Ok(_) => super::mcp_offers::mcp_warnings_backfill(db),
-        Err(stoolap::Error::TableAlreadyExists(_)) => Ok(()),
+        Ok(_) => super::mcp_offers::mcp_warnings_backfill(&tx).and_then(|()| tx.execute("COMMIT", ())),
+        Err(stoolap::Error::TableAlreadyExists(_)) => tx.execute("ROLLBACK", ()),
         Err(e) => Err(e),
-    }?;
+    };
+    if made.is_err() {
+        // the error above is the one to report; a failed commit may have
+        // ended the transaction already
+        let _ = tx.execute("ROLLBACK", ());
+    }
+    made?;
     // added later: the member that reviews a finished task, the task a
     // subtask is part of, the commit a task was done at and the commit of
     // a member's branch last approved

@@ -79,10 +79,12 @@ pub(super) fn mcp_warnings_rename(db: &Database, old: &str, new: &str) -> Result
 /// `calls`, and 0.5.1 warned of it on each card. Each such call of a
 /// conversation that goes on warns once more. A conversation that ended
 /// lost its member's calls (`mcp_offer_drop`), or its OpenAI prompt
-/// (`items_drop`).
-pub(super) fn mcp_warnings_backfill(db: &Database) -> Result<()> {
+/// (`items_drop`). It runs in `tx`'s transaction, the one that creates
+/// the table: an open that stops before the commit leaves no table, so
+/// the next open does it all again.
+pub(super) fn mcp_warnings_backfill(tx: &Database) -> Result<()> {
     let mut found = Vec::new();
-    let mut rows = db.query("SELECT session, call, tool FROM calls WHERE status IN ('mcp_unknown', 'mcp_notified') ORDER BY id", ())?;
+    let mut rows = tx.query("SELECT session, call, tool FROM calls WHERE status IN ('mcp_unknown', 'mcp_notified') ORDER BY id", ())?;
     while rows.advance() {
         let r = rows.current_row();
         found.push((text(r, 0).to_owned(), text(r, 1).to_owned(), text(r, 2).to_owned()));
@@ -90,11 +92,11 @@ pub(super) fn mcp_warnings_backfill(db: &Database) -> Result<()> {
     rows.error().map_or(Ok(()), Err)?;
     drop(rows);
     for (session, call, tool) in found {
-        if !session.starts_with("mcp:") && !db.query("SELECT 1 FROM openai_prompts WHERE session = $1", (session.as_str(),))?.advance() {
+        if !session.starts_with("mcp:") && !tx.query("SELECT 1 FROM openai_prompts WHERE session = $1", (session.as_str(),))?.advance() {
             continue;
         }
         let scope = warning_key(&session, acp_scope(&call).unwrap_or(&tool));
-        db.execute(
+        tx.execute(
             "INSERT INTO mcp_warnings (scope, session, call) VALUES ($1, $2, $3) ON CONFLICT (scope) DO UPDATE SET call = $3",
             (scope, session.as_str(), call.as_str()),
         )?;
@@ -320,4 +322,38 @@ fn an_upgrade_keeps_the_unknown_calls_of_live_conversations_as_warnings_once() {
     s.mcp_reviewed("mcp:bob", tool, "toolu_1").unwrap();
     init_schema(&db).unwrap();
     assert!(s.mcp_warning("mcp:bob", tool).unwrap().is_none());
+}
+
+#[test]
+fn an_upgrade_cut_before_its_commit_is_done_again_at_the_next_open() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let path = format!("file://{}", dir.path().join("db").display());
+    let tool = "mcp__collab__example__echo";
+    let db = Database::open(&path).unwrap();
+    init_schema(&db).unwrap();
+    db.execute("DROP TABLE mcp_warnings", ()).unwrap();
+    db.execute("INSERT INTO calls (session, call, tool, status, result, is_error) VALUES ('mcp:bob', 'toolu_1', $1, 'mcp_notified', 'r', TRUE)", (tool,))
+        .unwrap();
+    // the log write of the upgrade's commit fails: neither the table nor
+    // its index stays, in this open or the next one
+    stoolap::test_failpoints::WAL_WRITE_FAIL.store(true, Ordering::SeqCst);
+    let cut = init_schema(&db);
+    stoolap::test_failpoints::WAL_WRITE_FAIL.store(false, Ordering::SeqCst);
+    assert!(cut.is_err());
+    assert!(db.query("SELECT 1 FROM mcp_warnings", ()).is_err());
+    // the failed write poisoned the log, as a stop would end the process:
+    // the next open replays it
+    assert!(db.close().is_err());
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    assert!(db.query("SELECT 1 FROM mcp_warnings", ()).is_err());
+    init_schema(&db).unwrap();
+    let s = Session::new(db.clone()).unwrap();
+    assert_eq!(s.mcp_warning("mcp:bob", tool).unwrap().as_deref(), Some("toolu_1"));
+    s.mcp_reviewed("mcp:bob", tool, "toolu_1").unwrap();
+    db.close().unwrap();
+    let db = Database::open(&path).unwrap();
+    init_schema(&db).unwrap();
+    assert!(Session::new(db).unwrap().mcp_warning("mcp:bob", tool).unwrap().is_none());
 }
