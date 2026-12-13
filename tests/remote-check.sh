@@ -25,7 +25,8 @@ set -euo pipefail
 # nextest log, then "no result N" for tests the limit stopped unnamed. At the
 # limit the runner writes "collab-check: running BINARY TEST" for each test
 # that runs, then the deadline mark: what the stop makes nextest write comes
-# after the mark, and those tests timed out. A test is known by its last
+# after the mark, and those tests timed out. A test that passed in the moment
+# between the mark and the stop passed. A test is known by its last
 # word, as the runner and nextest name its binary differently.
 test_names() {
     awk -v deadline="$2" '
@@ -53,6 +54,7 @@ test_names() {
             ended[k] = 1
             count++
             delete running[k]
+            if (status == "PASS" || status == "SKIP" || status == "FLAKY" || status == "LEAK") next
             if (late || status == "TIMEOUT") print "timed out " name
             else if (status == "FAIL" || status == "ABORT" || status == "LEAK-FAIL" || status ~ /^SIG/) print "failed " name
         }

@@ -164,13 +164,16 @@ grep -qx '  timed out: collab a::slow' "$tmp/stdout" || fail 'the FAIL the stop 
 grep -qx '  timed out: collab-cli b::fresh' "$tmp/stdout" || fail 'the test with no line yet'
 grep -qx '  no result: 1 more tests' "$tmp/stdout" || fail 'the tests that did not start'
 canned <<'EOF'
-    Starting 2 tests across 1 binary
-        PASS [   0.010s] (1/2) collab a::passes
+    Starting 3 tests across 1 binary
+        PASS [   0.010s] (1/3) collab a::passes
 collab-check: running collab a::slow
+collab-check: running collab a::quick
 collab-check: deadline
-        FAIL [  40.000s] (2/2) collab a::slow
+        PASS [   1.000s] (2/3) collab a::quick
+        FAIL [  40.000s] (3/3) collab a::slow
 EOF
 test $status = 2 || fail 'only a stop after the limit'
 grep -qx '  timed out: collab a::slow' "$tmp/stdout" || fail 'the stopped test'
 ! grep -q 'failed: ' "$tmp/stdout" || fail 'the stop counted as a failure'
+! grep -q 'a::quick' "$tmp/stdout" || fail 'a test that passed at the stop counted as timed out'
 echo 'remote-check: all cases pass'
