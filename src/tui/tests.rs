@@ -6632,6 +6632,38 @@ fn the_openai_retry_budget_ends_without_a_turn_timer() {
 }
 
 #[test]
+fn a_repeated_openai_policy_refusal_leaves_one_active_retry_and_no_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app();
+    app.paths.data = dir.path().to_path_buf();
+    app.agents[0].harness = harness::Kind::OpenAi;
+    app.tx = Some(mpsc::channel().0);
+    let turns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    app.agents[0].run_on(Box::new(Suggests(turns.clone())));
+    let refusal = |app: &mut App| {
+        app.agents[0].status = Status::Working;
+        app.agent_event(
+            0,
+            AgentEvent::TurnEnd {
+                is_error: true,
+                cost: 0.0,
+                window: 0,
+                error: "OpenAI blocked this request under its cybersecurity policy.".into(),
+                retry: Never,
+            },
+        );
+        assert!(app.events.retries.is_empty());
+    };
+    refusal(&mut app);
+    let first = app.entries.iter().position(|e| e.topic == "failed").unwrap();
+    app.retry(first);
+    refusal(&mut app);
+    assert_eq!(app.entries[first].topic, "retried");
+    assert_eq!(app.entries.iter().filter(|e| e.topic == "failed").count(), 1);
+    assert_eq!(*turns.lock().unwrap(), [None]);
+}
+
+#[test]
 fn the_chatgpt_plan_s_usage_limit_holds_the_member_until_retry() {
     let mut app = app();
     let (tx, _rx) = std::sync::mpsc::channel();

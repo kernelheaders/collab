@@ -2379,6 +2379,34 @@ fn the_stream_diagnostic_drops_fields_containing_a_short_key() {
 }
 
 #[test]
+fn policy_refusal_keeps_its_code_without_retrying_or_exposing_the_message() {
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let failed = sse(&[serde_json::json!({
+        "type": "error",
+        "error": {"code": "cyber_policy", "type": "invalid_request", "message": "private fixture message"}
+    })]);
+    let (url, seen) = server(vec![Some(failed), Some(answer("not sent"))]);
+    let input = item(
+        &serde_json::json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":"Fixture terms: cyber_policy and invalid_request."}]}),
+    );
+    let result = turn_on(vec![input], true, &url, home.path(), &db(), "auto", &AtomicBool::new(false), &Live::default(), |_| {});
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["input"].to_string().contains("cyber_policy and invalid_request"));
+    let log = std::fs::read_to_string(super::super::failures::path().unwrap()).unwrap();
+    let row: Value = serde_json::from_str(log.trim()).unwrap();
+    assert_eq!((row["code"].as_str(), row["type"].as_str()), (Some("cyber_policy"), Some("invalid_request")), "{row}");
+    assert_eq!(row["retried"], false);
+    assert!(matches!(result.events.last(), Some(AgentEvent::TurnEnd { is_error: true, retry: TurnRetry::Never, .. })));
+    assert!(!result.events.iter().any(|e| matches!(e, AgentEvent::RequestRetry(_))));
+    let (_, why) = end(&result.events);
+    assert_eq!(why, "OpenAI blocked this request under its cybersecurity policy. Collab did not retry it. Retry asks the member to continue.");
+    assert!(!why.contains("private fixture message") && !log.contains("private fixture message"));
+    assert!(!result.items.iter().any(|item| item.get().contains("private fixture message")));
+}
+
+#[test]
 fn api_rate_wait_uses_recent_limits_from_the_same_key_and_respects_its_budget() {
     let ledger = super::super::pricing::Ledger::default();
     let epoch = ledger.select_api(true);

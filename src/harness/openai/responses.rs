@@ -92,9 +92,12 @@ pub struct ApiFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApiRefusal {
     Other,
+    CyberPolicy,
     Quota,
     RateLimit(Option<Duration>),
 }
+
+const CYBER_POLICY: &str = "cyber_policy";
 
 impl ApiFailure {
     fn new(event: &'static str, error: Option<Failure>, reason: Option<String>, message_bytes: usize) -> Self {
@@ -123,6 +126,9 @@ impl ApiFailure {
             return ApiRefusal::Other;
         }
         let code = self.code.as_deref();
+        if code == Some(CYBER_POLICY) {
+            return ApiRefusal::CyberPolicy;
+        }
         if code == Some("insufficient_quota") || self.kind.as_deref() == Some("insufficient_quota") {
             return ApiRefusal::Quota;
         }
@@ -167,14 +173,18 @@ impl ApiFailure {
     }
 
     /// Each text the service may have echoed, gone: one that holds `key`
-    /// or is part of it, and one found in `request` unless the API names
-    /// it (KNOWN). A prompt or an item is never kept.
+    /// or is part of it, and one found in `request` unless it is a known
+    /// API value. A prompt or an item is never kept.
     pub fn drop_echoes(&mut self, key: &str, request: &[u8]) {
         let ApiFailure { code, kind, reason, request_id, dropped, .. } = self;
         let mut fields = [("code", code), ("type", kind), ("reason", reason), ("request_id", request_id)];
         // one pass over the request finds every text it holds
         let mut held = [false; 4];
-        let searched = fields.each_ref().map(|(_, t)| t.as_deref().filter(|t| !KNOWN.contains(t) && transient(t).is_none()).map(str::as_bytes));
+        let searched = fields.each_ref().map(|(field, t)| {
+            t.as_deref()
+                .filter(|t| !matches!((*field, *t), ("code", CYBER_POLICY) | ("type", "invalid_request")) && !KNOWN.contains(t) && transient(t).is_none())
+                .map(str::as_bytes)
+        });
         for at in 0..request.len() {
             let rest = &request[at..];
             for (held, text) in held.iter_mut().zip(searched) {

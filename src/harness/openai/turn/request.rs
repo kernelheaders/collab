@@ -277,6 +277,9 @@ pub(super) fn send_on(
                 _ => Error::Failed(message),
             });
         }
+        if refusal == Some(responses::ApiRefusal::CyberPolicy) {
+            return got;
+        }
         if !remote_tool
             && (route == Route::Plan || api.is_some())
             && let Some(f) = tried.api_failures.last_mut().filter(|f| f.try_no == tried.tries && f.transient_stream())
@@ -376,6 +379,12 @@ pub(super) fn keep_on(
             None => " Collab cannot write the OpenAI API error log.".to_owned(),
         };
         if let Some(last) = tried.api_failures.last().filter(|f| !f.retried) {
+            if last.refusal() == responses::ApiRefusal::CyberPolicy {
+                if let Err(Error::Failed(said) | Error::Status(_, said)) = got {
+                    *said = "OpenAI blocked this request under its cybersecurity policy. Collab did not retry it. Retry asks the member to continue.".into();
+                }
+                return id;
+            }
             let end = if tried.route == Route::Plan {
                 let mut end = format!(". {}", last.stream_note());
                 if last.code.as_deref() == Some(super::super::USAGE_LIMIT)

@@ -198,6 +198,30 @@ fn a_failure_keeps_only_short_plain_text() {
 }
 
 #[test]
+fn policy_diagnostics_exempt_only_the_named_fields_and_not_the_key() {
+    let request = br#"{"input":"cyber_policy invalid_request"}"#;
+    let failure = |code: &str, kind: &str| {
+        let error = Failure { code: code.into(), kind: kind.into(), message: String::new(), param: None };
+        ApiFailure::new("error", Some(error), Some("cyber_policy".into()), 0)
+    };
+    let mut f = failure("cyber_policy", "cyber_policy");
+    f.drop_echoes("sk-test", request);
+    assert_eq!(f.refusal(), ApiRefusal::CyberPolicy);
+    assert_eq!(f.dropped, ["type", "reason"]);
+
+    let mut f = failure("invalid_request", "invalid_request");
+    f.drop_echoes("sk-test", request);
+    assert_eq!(f.refusal(), ApiRefusal::Other);
+    assert_eq!(f.kind.as_deref(), Some("invalid_request"));
+    assert_eq!(f.dropped, ["code", "reason"]);
+
+    let mut f = failure("cyber_policy", "invalid_request");
+    f.drop_echoes("cyber", request);
+    assert_eq!(f.refusal(), ApiRefusal::Other);
+    assert_eq!(f.dropped, ["code", "reason"]);
+}
+
+#[test]
 fn only_a_transient_stream_code_or_a_cut_is_retried() {
     let failure = |event, status, code: &str| {
         let error = Failure { code: code.into(), kind: "a_type".into(), message: "m".into(), param: None };
