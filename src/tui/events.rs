@@ -80,7 +80,7 @@ impl App {
                 if self.asked.is_some() {
                     self.waiting = true;
                     self.hub.set_restarting(true);
-                    self.info("built; collab restarts once every member's turn has ended".into());
+                    // restart_if_idle's notice says whose turns it waits for
                 } else {
                     self.restart = true;
                     self.quit = true;

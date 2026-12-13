@@ -614,10 +614,15 @@ fn a_read_leaves_out_what_its_reader_did_and_a_review_s_title() {
     assert_eq!(t(SYSTEM, "restart", "@claude asks collab to restart: 41 is in"), None);
     for body in [
         "@claude the build for your restart failed; collab goes on as it is:\nerror",
-        "@claude your restart waited 10m for bob and was given up; collab goes on as it is: ask again",
+        "@claude your restart waits for these turns to end, each with its time so far: @bob 4m. collab gives the restart up after it waits 10m.",
+        "@claude your restart waited 10m and was given up. These turns did not end, each with its time so far: @bob 14m. collab goes on as it is. Call restart again after these turns end.",
     ] {
         assert_eq!(t(SYSTEM, "restart", body).as_deref(), Some(body));
     }
+    // another's restart that waits for its turn it reads whole too
+    let waits =
+        "@bob your restart waits for these turns to end, each with its time so far: @claude 4m, @alice 12s. collab gives the restart up after it waits 10m.";
+    assert_eq!(t(SYSTEM, "restart", waits).as_deref(), Some(waits));
     // its own review it wrote; another's, or a review of its task, it reads
     assert_eq!(t(SYSTEM, "review", "@claude approved task 9 by @bob: ok"), None);
     assert_eq!(t(SYSTEM, "claim", "@claudette claimed task 9: x").as_deref(), Some("@claudette claimed task 9: x"));

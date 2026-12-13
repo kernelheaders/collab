@@ -629,28 +629,40 @@ impl App {
 
     /// Restarts a waiting member's restart once no member is mid-turn; one
     /// that waits past RESTART_WAIT gives up, and what it held goes now.
+    /// Its start and its give-up each say whose turns it waits for.
     pub(super) fn restart_if_idle(&mut self) {
         if !self.waiting {
             return;
         }
-        let busy: Vec<String> =
-            self.agents.iter().filter(|a| !a.removed && matches!(a.status, Status::Working | Status::Asking)).map(|a| format!("@{}", a.name)).collect();
-        if busy.is_empty() {
+        let busy = || self.agents.iter().filter(|a| !a.removed && matches!(a.status, Status::Working | Status::Asking));
+        if busy().next().is_none() {
             self.restart = true;
             self.quit = true;
             return;
         }
-        let since = *self.commands.waited.get_or_insert_with(Instant::now);
-        if since.elapsed() < RESTART_WAIT {
+        if self.commands.waited.is_some_and(|since| since.elapsed() < RESTART_WAIT) {
+            return;
+        }
+        // "@alice 4m, @bob 12s": no parentheses, which a notice's card reads as a task's title
+        let turns = busy().map(|a| format!("@{} {}", a.name, elapsed(a.since.map_or(Duration::ZERO, |s| s.elapsed())))).collect::<Vec<_>>().join(", ");
+        let wait = elapsed(RESTART_WAIT);
+        let who = self.asked.clone().unwrap_or_default();
+        if self.commands.waited.is_none() {
+            self.commands.waited = Some(Instant::now());
+            let body = format!(
+                "@{who} your restart waits for these turns to end, each with its time so far: {turns}. collab gives the restart up after it waits {wait}."
+            );
+            let _ = self.hub.notice_to("restart", &body, None, About::of(&who, None, Some("restart.wait")));
             return;
         }
         self.waiting = false;
         self.hub.set_restarting(false);
         self.commands.waited = None;
-        let who = self.asked.take().unwrap_or_default();
-        let wait = elapsed(RESTART_WAIT);
-        let body = format!("@{who} your restart waited {wait} for {} and was given up; collab goes on as it is: ask again", busy.join(" "));
-        self.info(format!("the restart waited {wait} for {} and was given up", busy.join(" ")));
+        self.asked = None;
+        let body = format!(
+            "@{who} your restart waited {wait} and was given up. These turns did not end, each with its time so far: {turns}. collab goes on as it is. Call restart again after these turns end."
+        );
+        self.info(format!("the restart waited {wait} for {turns} and was given up"));
         let _ = self.hub.notice_to("restart", &body, Some(&who), About::of(&who, None, Some("restart.giveup")));
         // under a pause what was held waits on for /resume
         if !self.paused {

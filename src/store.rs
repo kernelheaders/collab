@@ -116,7 +116,8 @@ pub struct About {
     /// review.approve,
     /// review.back, review.hand (a review handed to another member);
     /// merge.ok, merge.fail; drop.drop, drop.give; restart.ask,
-    /// restart.failed (its build), restart.giveup (it waited too long).
+    /// restart.wait (whose turns it waits for), restart.failed (its build),
+    /// restart.giveup (it waited too long).
     pub step: Option<String>,
     /// The other member: the reviewer a done or a check's pass wakes, the
     /// owner a review goes to, the member a review is handed to.

@@ -1,0 +1,10 @@
+# bob's restart waits for ann's turn: the stream says whose turn it waits for
+type "@ann look at the lexer's EOF case"
+key Return
+settle 1
+# real time for restartwait.sh's call: settle's waits are app time
+split down
+run "sleep 9" done
+close
+settle 2
+shot restartwait

@@ -8266,6 +8266,102 @@ fn a_restart_held_too_long_by_a_turn_gives_up() {
     assert!(last[0].kind == "restart" && last[0].body.starts_with("@bob your restart waited 10m"), "{}", last[0].body);
 }
 
+/// What a waiting restart's check costs a loop pass, with two turns under
+/// way: N of them (N=0 for the setup alone, under perf).
+#[test]
+#[ignore = "measure on a quiet core"]
+fn waiting_restart_tick_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = App::offline(&["alice", "bob", "carol"]);
+    app.agents[0].status = Status::Working;
+    app.agents[1].status = Status::Asking;
+    app.waiting = true;
+    app.asked = Some("carol".into());
+    app.restart_if_idle();
+    let n: u32 = std::env::var("N").ok().and_then(|s| s.parse().ok()).unwrap_or(100_000);
+    let (a, b) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = Instant::now();
+    for _ in 0..n {
+        app.restart_if_idle();
+    }
+    let n = f64::from(n.max(1));
+    eprintln!(
+        "{:.2} ns / {:.2} allocations / {:.2} bytes per pass",
+        start.elapsed().as_secs_f64() * 1e9 / n,
+        (crate::ALLOCS.load(Relaxed) - a) as f64 / n,
+        (crate::ALLOC_BYTES.load(Relaxed) - b) as f64 / n,
+    );
+    assert!(app.waiting);
+}
+
+#[test]
+fn a_waiting_restart_says_once_whose_turns_it_waits_for_and_at_its_give_up() {
+    let restarts = |app: &App| {
+        let mut all = Vec::new();
+        app.hub.read(|s| s.recent(50, &mut all)).unwrap();
+        all.into_iter().filter(|m| m.kind == "restart").map(|m| (m.id, m.body, m.about.step)).collect::<Vec<_>>()
+    };
+    let mut app = App::offline(&["alice", "bob", "carol"]);
+    app.agents[0].status = Status::Working;
+    app.agents[0].since = Some(Instant::now() - Duration::from_secs(250));
+    app.agents[1].status = Status::Asking;
+    app.agents[1].since = Some(Instant::now() - Duration::from_secs(12));
+    app.waiting = true;
+    app.asked = Some("carol".into());
+    // the wait begins: one notice, which wakes no one
+    app.restart_if_idle();
+    let wait =
+        "@carol your restart waits for these turns to end, each with its time so far: @alice 4m, @bob 12s. collab gives the restart up after it waits 10m.";
+    let first = restarts(&app);
+    assert_eq!(first.iter().map(|(_, b, s)| (b.as_str(), s.as_deref())).collect::<Vec<_>>(), [(wait, Some("restart.wait"))]);
+    assert!(app.agents.iter().all(|a| a.queue.is_empty()));
+    // no more while it waits; a turn that begins meanwhile is not in it
+    app.agents[2].status = Status::Working;
+    app.agents[2].since = Some(Instant::now());
+    for _ in 0..3 {
+        app.restart_if_idle();
+    }
+    assert_eq!(restarts(&app).len(), 1);
+    // its give-up names every turn that is under way then
+    app.agents[1].status = Status::Idle;
+    app.commands.waited = Some(Instant::now() - RESTART_WAIT - Duration::from_secs(1));
+    app.restart_if_idle();
+    let all = restarts(&app);
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        all[1].1,
+        "@carol your restart waited 10m and was given up. These turns did not end, each with its time so far: @alice 4m, @carol 0s. collab goes on as it is. Call restart again after these turns end."
+    );
+    assert_eq!(all[1].2.as_deref(), Some("restart.giveup"));
+    // its notice coming back to the app is no new ask
+    let id = first[0].0;
+    app.posted(Posted {
+        id,
+        author: SYSTEM.into(),
+        kind: "restart".into(),
+        body: wait.into(),
+        mentions: Vec::new(),
+        about: About::of("carol", None, Some("restart.wait")),
+    });
+    assert!(app.asked.is_none() && !app.waiting && !app.building);
+
+    // when no turn is under way it restarts at once, with no notice
+    let mut app = App::offline(&["alice"]);
+    app.waiting = true;
+    app.asked = Some("alice".into());
+    app.restart_if_idle();
+    assert!(app.restart && app.quit && restarts(&app).is_empty());
+    // the wait that ends as the turns end adds none either
+    let mut app = App::offline(&["alice", "bob"]);
+    app.agents[0].status = Status::Working;
+    app.waiting = true;
+    app.asked = Some("bob".into());
+    app.restart_if_idle();
+    app.agents[0].status = Status::Idle;
+    app.restart_if_idle();
+    assert!(app.restart && restarts(&app).len() == 1);
+}
+
 #[test]
 fn a_resume_that_fails_for_another_reason_keeps_the_session() {
     // A typo in env/<name> made collab forget the session
