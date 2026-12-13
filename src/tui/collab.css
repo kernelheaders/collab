@@ -100,6 +100,9 @@
 .sf-questions[data-role='collab.poll'] :is(.q-top, .q-foot) { display: none; }
 /* Help's keys start a little under their group's head, not against it */
 [data-role='collab.keys'] { margin-top: 8px; }
+/* Let CSS fit the task title to the final row width, after reserving the button. */
+[data-role='collab.plans'] > .sf-row > .sf-text:first-child { flex: 1 1 auto; min-width: 0; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-role='collab.plans'] > .sf-row > .sf-text:not(:first-child) { max-width: 50%; }
 /* the members' next-message chips stand over the composer's column */
 [data-role='collab.next'] { width: 100%; max-width: 736px; margin: 0 auto 6px; padding: 0 8px; box-sizing: border-box; }
 /* the checks collab runs end at the composer's right edge, not the screen's */

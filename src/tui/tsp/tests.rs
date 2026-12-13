@@ -89,9 +89,10 @@ fn message_copy_fixture() {
     std::thread::sleep(Duration::from_secs(20));
 }
 
-/// The Tasks sheet with two root tasks, its buttons working, for
+/// The Tasks sheet with root tasks and working buttons, for
 /// tests/tern-plan-delegation.sh: Tern's shot cannot press Ctrl+T.
 /// PLANS_ALONE=1: a group of one.
+/// PLANS_LAYOUT=1: a delegated root and two long titles for layout shots.
 #[test]
 #[ignore = "run in a Tern pane"]
 fn plan_delegation_fixture() {
@@ -102,6 +103,10 @@ fn plan_delegation_fixture() {
     app.hub.add_task("Lexer: tokens and spans", "robin", Some(1), &[], i64::MAX, &mut t).unwrap();
     app.hub.add_task("Docs: the merge flow, with the review and the restart after it", "robin", None, &[], i64::MAX, &mut t).unwrap();
     app.hub.write(|s| s.claim(2, "ann", &mut t)).unwrap();
+    if std::env::var_os("PLANS_LAYOUT").is_some() {
+        app.hub.add_task("Windows doğrulaması: çıktı, çalışma ağacı ve bağımsız plan incelemesi", "robin", None, &[], i64::MAX, &mut t).unwrap();
+        app.change_plan_delegation(1, false);
+    }
     if std::env::var_os("PLANS_ALONE").is_some() {
         app.agents[1].removed = true;
     }
@@ -7590,7 +7595,7 @@ fn the_tasks_sheet_delegates_plan_approval_for_each_root_task() {
     // the head, then the roots as the checklist orders them: a part is no row
     assert_eq!(shown.len(), 3, "{shown:?}");
     assert!(has(&shown[1], &format!("task {parser} · Parser")) && has(&shown[2], &format!("task {docs} · Docs")), "{shown:?}");
-    assert!(shown.iter().skip(1).all(|r| has(r, "Delegate plan approval") && !has(r, "Revoke")), "{shown:?}");
+    assert!(shown.iter().skip(1).all(|r| has(r, "Delegate") && !has(r, "Revoke")), "{shown:?}");
     let posted = |app: &mut App| rx.try_iter().for_each(|p| app.posted(p));
     posted(&mut app);
     // the button takes the command's path, which reads the roots again:
@@ -7599,20 +7604,20 @@ fn the_tasks_sheet_delegates_plan_approval_for_each_root_task() {
     app.on_msg(Msg::PlanDelegation(parser, false));
     posted(&mut app);
     let shown = rows(&app);
-    assert!(has(&shown[1], "members approve plans") && has(&shown[1], "Revoke") && !has(&shown[1], "Delegate plan approval"), "{shown:?}");
-    assert!(has(&shown[2], "Delegate plan approval"), "{shown:?}");
+    assert!(has(&shown[1], "members approve plans") && has(&shown[1], "Revoke") && !has(&shown[1], "Delegate"), "{shown:?}");
+    assert!(has(&shown[2], "Delegate"), "{shown:?}");
     // the command and the button are one path: revoked, the row offers it again
     app.submit(&format!("/plan-delegate {parser} revoke"));
     posted(&mut app);
     let shown = rows(&app);
-    assert!(has(&shown[1], "Delegate plan approval") && !has(&shown[1], "Revoke"), "{shown:?}");
+    assert!(has(&shown[1], "Delegate") && !has(&shown[1], "Revoke"), "{shown:?}");
     // a second revoke is refused, as the command's
     app.on_msg(Msg::PlanDelegation(parser, true));
     assert!(app.entries.last().is_some_and(|e| e.text.contains(&format!("Task {parser} has no delegation to revoke."))));
     // a group of one: the command's reason where the buttons would be
     app.agents[1].removed = true;
     let shown = rows(&app);
-    assert!(has(&shown[1], super::super::commands::ONE_MEMBER) && shown.iter().skip(2).all(|r| !has(r, "Delegate plan approval")), "{shown:?}");
+    assert!(has(&shown[1], super::super::commands::ONE_MEMBER) && shown.iter().skip(2).all(|r| !has(r, "Delegate")), "{shown:?}");
     app.agents[1].removed = false;
     // a read that fails shows no button, as either may be wrong, and is not
     // kept: with the store mended, the same board reads the grant
@@ -7620,9 +7625,9 @@ fn the_tasks_sheet_delegates_plan_approval_for_each_root_task() {
     app.hub.write(|s| s.exec("ALTER TABLE tasks RENAME COLUMN plan_delegate_through TO hidden_through")).unwrap();
     let shown = rows(&app);
     assert_eq!(shown.len(), 2, "{shown:?}");
-    assert!(shown[1].contains("Could not read plan approval") && shown.iter().all(|r| !has(r, "Revoke") && !has(r, "Delegate plan approval")), "{shown:?}");
+    assert!(shown[1].contains("Could not read plan approval") && shown.iter().all(|r| !has(r, "Revoke") && !has(r, "Delegate")), "{shown:?}");
     app.hub.write(|s| s.exec("ALTER TABLE tasks RENAME COLUMN hidden_through TO plan_delegate_through")).unwrap();
     let shown = rows(&app);
-    assert!(has(&shown[2], "Revoke") && has(&shown[1], "Delegate plan approval"), "{shown:?}");
+    assert!(has(&shown[2], "Revoke") && has(&shown[1], "Delegate"), "{shown:?}");
     assert_eq!(button(&Msg::PlanDelegation(1, false)).as_deref(), Some("/plan-delegate"));
 }

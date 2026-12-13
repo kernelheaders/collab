@@ -50,6 +50,9 @@ Each item says what happens, how to avoid it, and the task that found it.
 
 ## Tern 0.9.54
 
+- **A fitted text node can clip its ellipsis next to a fixed button.**
+  In Plan approval, use CSS `text-overflow: ellipsis` on the shrinkable title
+  instead of fitting its text with the `truncate` prop. (1580)
 - **Tape knows only the span states `run`, `ok` and `err`.** It does not
   know `cancelled`: the span stays `running` in the detail. Each `err`
   also counts in Tape's own failure count: one real failure showed as

@@ -136,7 +136,7 @@ impl App {
                 .collect()
         };
         let head: Node<Msg> = ui::md("**Plan approval**").key("head").into();
-        let plans = |rows: Vec<Node<Msg>>| -> Node<Msg> { ui::col().key("plans").role("collab.plans").children(rows).into() };
+        let plans = |rows: Vec<Node<Msg>>| -> Node<Msg> { ui::col().key("plans").role("collab.plans").gap(ui::Gap::Xs).children(rows).into() };
         // one read per board, not per root nor per frame; a failed read is
         // not kept, so the next frame reads again
         let delegated = {
@@ -160,16 +160,16 @@ impl App {
             rows.push(ui::text(ui::span(super::super::commands::ONE_MEMBER).style(ui::Token::Dim)).key("alone").into());
         }
         for (id, title) in order {
-            let name = ui::text(format!("task {id} · {title}")).key("t").prop("wrap", "none").prop("truncate", "end").prop("grow", true).prop("shrink", 1);
+            let name = ui::text(format!("task {id} · {title}")).key("t");
             let mut row = ui::row().key(format!("plan{id}")).gap(ui::Gap::Sm).child(name);
             let button = |label: &str, revoke: bool| {
                 ui::button(label.to_owned()).key("b").size(ui::ButtonSize::Sm).prop("shrink", 0).on_click(Msg::PlanDelegation(id, revoke))
             };
             if delegated.contains(&id) {
-                let on = ui::text(ui::span("members approve plans").style(ui::Token::Dim)).key("on").prop("wrap", "none").prop("shrink", 0);
+                let on = ui::text(ui::span("members approve plans").style(ui::Token::Dim)).key("on").prop("shrink", 0);
                 row = row.child(on).child(button("Revoke", true));
             } else if !alone {
-                row = row.child(button("Delegate plan approval", false));
+                row = row.child(button("Delegate", false));
             }
             rows.push(row.into());
         }
