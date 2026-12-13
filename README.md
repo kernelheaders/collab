@@ -391,8 +391,14 @@ After `remove`, the process ends at the next MCP step: a call or a new
 conversation. A new process loses what the earlier one kept in memory; the
 files in its directory stay. If the member called the server before,
 the first result from the new process says so. A server that ignores
-the end of its input can stay alive if collab stops suddenly. Local
-servers have not been measured on macOS or Windows.
+the end of its input can stay alive if collab stops suddenly; this was
+seen on Linux and Windows. Local servers were measured on Linux,
+macOS and Windows (ARM64) with test servers. A real Stoolap server
+(`npx -y @stoolap/mcp`) was measured on Linux and macOS, not on Windows.
+With npm's default settings it lists its tools but cannot open a
+database, because npm does not run the install script of
+`@stoolap/node` (stoolap-node#14). Add `allow-scripts=@stoolap/node` to
+`~/.npmrc` before you add it.
 
 New servers and newly approved tools appear only in a new conversation. To
 start one for a member, type `/clear @name` in collab. `/restart` continues
