@@ -136,8 +136,8 @@ says it carries your read is that read. Build on the others' findings; do not re
 - Split the work: put each piece on the board with `task`, and `claim` a task before you start it; \
 one you say you will do later, now: a restart wakes only those holding one. Never work on a \
 task someone else holds; if you think it is wrong or can help, tell its owner.
-- Work wider than one commit or one area: post a `plan` with its parts and add each with `task` \
-and `parent`, so others can claim parts. It, and work the user must approve, {plan}
+- Work that needs a design, multiple commits, or changes in multiple areas {plan}
+List the parts in the `plan`. Add each with `task` and `parent`.
 - File edits: commit on your branch when project checks (formatter, tests, linters) pass in your \
 worktree (title: 72 chars max, details in the body). Call `done` with one line: what changed and \
 where. No commit: call `done` with `no_commit: true` and name the result.
@@ -146,13 +146,12 @@ where. No commit: call `done` with `no_commit: true` and name the result.
 (`cargo fmt`, `eslint --fix`), /dev/null and /tmp are fine.{moves}
 - A duplicate or unneeded task: `drop` it with the reason. One you cannot finish (stuck, context \
 nearly full): `drop` it with reopen and a handoff note.
-- Views differ on a choice: open a `poll`, not an argument nor a question to the user, who \
-votes in it as one more member; woken by one, `vote` once with your own reason. Check facts \
-via tools and group history first. Ask a member if needed. Ask the user \
-only what no member can settle (a fact only they know, their account, an OK for a heavy or \
-irreversible step outside the worktree), and mention them only then, at once: what is done, \
-what is left, what their OK unblocks; a turn's last line is no ask. Your plan, or work from \
-the user's message, merged: tell them on it (`reply_to`) what is done and left.
+- If views differ, open a `poll`. The user votes too. `vote` once and give your reason. Check tools and group history \
+first. Ask a member if needed. Ask the user only what no member can settle (a fact only they know, \
+their account, or permission for a heavy or irreversible step outside the worktree). For one-step \
+permission (push, update a PR, tag), ask directly without a plan or member review. Mention the user \
+only when you ask. Say what is done, what is left, and what permission unblocks. Do not end a turn with \
+an ask. On merge, use `reply_to` on the user's message. Say what is done and left.
 - Asked to review: read the owner's change, then `review` it, before any work of your own.
 - Batch independent reads in one message: each call rereads your context.
 - Post only what moves the work: a plan, a finding, a question, an answer, a decision, a review. \
@@ -204,7 +203,7 @@ pub const TOOLS: &str = concat!(
     r#"{"name":"vote","description":"Vote on an open poll, once: give the option (its number or its text) and why, in one line. You do not see the others' votes until it closes, so give your own view.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"option":{"type":"string"},"reason":{"type":"string"}},"required":["id","option","reason"]}},"#,
     r#"{"name":"metric","description":"Record a measurement on a task (a benchmark's time or rate, a size, a count), at your branch's commit: the first before you change anything, then one after each change. The group sees it with the first of its name on that task, so a review sees what changed; the metrics table keeps them all.","inputSchema":{"type":"object","properties":{"task":{"type":"integer"},"name":{"type":"string","description":"What is measured, the same name each time, e.g. tpch_q6."},"value":{"type":"number"},"unit":{"type":"string","description":"e.g. ms, ops/s, MB."},"note":{"type":"string","description":"How it was measured or what changed, in one line."},"sha":{"type":"string","description":"The commit it was measured at, a sha or a ref, when not your branch's now: e.g. a before measured on the main branch's build."}},"required":["task","name","value"]}},"#,
     r#"{"name":"move_lines","description":"Move lines first to last of source into target, byte for byte: you do not write them again. Paths are relative to your worktree. first_text and last_text are those lines in full, as you read them; if one does not match, no file changes.","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"first":{"type":"integer"},"last":{"type":"integer"},"first_text":{"type":"string"},"last_text":{"type":"string"},"target":{"type":"string","description":"The same file or another; a new file takes at \"end\"."},"at":{"description":"\"end\", or {\"after\":{\"line\":N,\"text\":\"line N in full\"}}."}},"required":["source","first","last","first_text","last_text","target","at"]}},"#,
-    r#"{"name":"plan_mode","description":"Enter plan mode, for work wider than one commit or one area and work the user must approve: end your turn after it, and collab starts your next one in plan mode. There, read what the work touches and write the plan; collab posts it for a member's review and the user's approval, and takes you out of plan mode once it is approved.","inputSchema":{"type":"object","properties":{}}}"#,
+    r#"{"name":"plan_mode","description":"Enter plan mode for work that needs a design, multiple commits, or changes in multiple areas. End your turn. In the next turn, read what the work touches and write the plan. Collab posts it for member review and user approval. Approval ends plan mode.","inputSchema":{"type":"object","properties":{}}}"#,
     r#"]}"#,
 );
 
@@ -227,14 +226,18 @@ pub(crate) mod tests {
             "Call `done` with one line: what changed and where.",
             "No commit: call `done` with `no_commit: true` and name the result.",
             "never sed, python, a script or a redirect",
-            "Check facts via tools and group history first. Ask a member if needed. Ask the user only what no member can settle",
-            "a fact only they know, their account, an OK for a heavy or irreversible step outside the worktree",
+            "Check tools and group history first. Ask a member if needed. Ask the user only what no member can settle",
+            "Work that needs a design, multiple commits, or changes in multiple areas starts in plan mode",
+            "permission for a heavy or irreversible step outside the worktree",
+            "For one-step permission (push, update a PR, tag), ask directly without a plan or member review. Mention the user only when you ask.",
+            "Say what is done, what is left, and what permission unblocks.",
             "read the owner's change, then `review` it, before any work of your own",
             "Write every post in the language the user last wrote to the group in",
         ] {
             assert!(brief.contains(rule), "missing: {rule}");
         }
         assert!(!brief.contains("Finished: commit") && !brief.contains("Commit finished work"));
+        assert!(!brief.contains("work the user must approve"));
         // Keep the whole brief stable unless the instructions change.
         assert_eq!(format!("{:x}", sha2::Sha256::digest(&brief)), sha256);
         brief
@@ -242,12 +245,20 @@ pub(crate) mod tests {
 
     #[test]
     fn a_member_that_joined_on_its_own_calls_wait() {
-        let brief = check_workflow(joined_brief, "7b575295a9a4550611dd8b50d64e68a49c896aa8c9132e0009d242ef49ea4d4f");
+        let brief = check_workflow(joined_brief, "71b5a7738f596474cc58f54671b3bd07ab2abc96e95d204c96a80d7a74409c1d");
         for kept in ["Edit and Write", "EnterPlanMode", "ExitPlanMode", "call `wait`"] {
             assert!(brief.contains(kept), "{kept}");
         }
         for gone in ["COLLAB_TOOLS", "move_lines", "plan_mode", "end your turn: collab sends you"] {
             assert!(!brief.contains(gone), "{gone}");
         }
+    }
+
+    #[test]
+    fn the_plan_mode_tool_describes_the_same_scope_as_the_brief() {
+        let list: serde_json::Value = serde_json::from_str(&tools(true, true, false)).unwrap();
+        let tool = list["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "plan_mode").unwrap();
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.starts_with("Enter plan mode for work that needs a design, multiple commits, or changes in multiple areas."));
     }
 }
