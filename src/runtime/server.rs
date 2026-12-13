@@ -52,7 +52,7 @@ use tools::*;
 
 pub use checks::{finish_rebases, resume_checks};
 pub(crate) use merge::git;
-pub use merge::{Merged, merge, merge_on_ready};
+pub use merge::{MERGE_TIME, MergeNews, Merged, Merges, merge, merge_on_ready, slow, stopped};
 pub use news::read_for;
 pub use review::{PLAN_WAITS, give_back, hand_over_reviews, plan, review, review_plan};
 

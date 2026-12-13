@@ -7891,6 +7891,45 @@ fn a_branch_marked_ready_is_merged_at_once() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A merge whose post-merge hook hangs runs off the screen's thread: /merge
+/// returns at once, the screen says the merge runs long, and /stop @all
+/// ends it, merged, as HEAD had moved.
+#[cfg(unix)]
+#[test]
+fn a_merge_whose_hook_hangs_leaves_the_screen_free_and_a_stop_ends_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&["checkout", "-q", "-b", "collab/alice"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "alice's work"]);
+    let alice = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "main"]);
+    let hook = dir.join(".git/hooks/post-merge");
+    std::fs::write(&hook, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut app = app();
+    app.paths = Paths::new(dir.clone(), dir.join("unused.sock"));
+    let (tx, rx) = mpsc::channel();
+    app.merges = Some(server::Merges::start(app.hub.clone(), app.paths.clone(), server::MERGE_TIME, move |n| tx.send(n).unwrap()).unwrap());
+    let start = Instant::now();
+    app.submit("/merge @alice");
+    assert!(start.elapsed() < Duration::from_millis(500), "the screen waited on git: {:?}", start.elapsed());
+    let news = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(&news, server::MergeNews::Slow(who) if who == "alice"));
+    app.handle(Ev::Merge(news));
+    assert_eq!(app.entries.last().unwrap().text, "merging collab/alice: git has run 2 s; /stop @all stops it");
+    app.submit("/stop @all");
+    let news = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(&news, server::MergeNews::Ended { merged: server::Merged::Done { .. }, .. }));
+    assert_eq!(git(&["rev-parse", "HEAD"]), alice);
+}
+
 #[test]
 fn restart_waits_for_a_good_build() {
     // no build to make (tests have no sender): restarts at once

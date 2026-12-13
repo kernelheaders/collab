@@ -38,6 +38,15 @@ pub enum Merged {
 /// it is the branch's approved one. The person's /merge has none and
 /// merges the branch's tip when nothing is marked.
 pub fn merge(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>) -> Merged {
+    merge_within(hub, paths, who, notice, MERGE_TIME, &|| hub.is_stopping())
+}
+
+/// The most `git merge` and its post-merge hook may take.
+pub const MERGE_TIME: Duration = Duration::from_secs(120);
+
+/// `merge`, its `git merge` stopped after `limit` or once `stop` says so.
+/// A git stopped after HEAD moved merged: only its hook was cut.
+pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>, limit: Duration, stop: &dyn Fn() -> bool) -> Merged {
     let branch = format!("collab/{who}");
     let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&paths.root).args(args).output();
     let head =
@@ -68,7 +77,10 @@ pub fn merge(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>) -> Merge
         }
         Some(sha) => Some(sha.to_owned()),
     };
-    let target = marked.clone().unwrap_or_else(|| branch.clone());
+    // a commit, so a branch that moves meanwhile changes nothing
+    let Some(target) = marked.clone().or_else(|| head(git(&["rev-parse", "--verify", "--quiet", &branch]))) else {
+        return Merged::Not(format!("there is no branch {branch}"));
+    };
     // an amend or rebase after the mark leaves the marked commit off the branch
     if marked.is_some() && head(git(&["merge-base", "--is-ancestor", &target, &branch])).is_none() {
         hub.clear_ready(who);
@@ -91,40 +103,70 @@ pub fn merge(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>) -> Merge
         return Merged::Not(String::new());
     }
     let before = head(git(&["rev-parse", "--short", "HEAD"])).unwrap_or_default();
-    match git(&["merge", "--ff-only", "--quiet", &target]) {
-        Ok(o) if o.status.success() => {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(&paths.root).args(["merge", "--ff-only", "--quiet", &target]).env("GIT_TERMINAL_PROMPT", "0");
+    // its member, told collab merges now, hears it did not
+    let fail = |why: String| {
+        if marked.is_some() {
             hub.clear_ready(who);
-            let after = head(git(&["rev-parse", "--short", "HEAD"])).unwrap_or_default();
-            if before == after {
-                return Merged::Not(format!("{branch} has nothing new for {base}"));
-            }
-            let range = format!("{before}..{after}");
-            let stat = head(git(&["diff", "--shortstat", &range])).unwrap_or_default();
-            let task = hub.write(|s| s.last_done(who)).ok().flatten();
-            let about = About { sha: head(git(&["rev-parse", "HEAD"])), ..About::of(who, task, Some("merge.ok")) };
-            // how far a push is behind, so no one has to look
-            let ahead = head(git(&["rev-parse", "--abbrev-ref", "@{upstream}"]))
-                .zip(head(git(&["rev-list", "--count", "@{upstream}..HEAD"])))
-                .map_or(String::new(), |(up, n)| format!("; {base} is {n} commit{} ahead of {up}", if n == "1" { "" } else { "s" }));
-            let _ = hub.notice_to("merge", &format!("merged {branch} into {base} ({range}): {stat}{ahead}"), None, about);
-            crate::runtime::agents::main_tree(paths);
-            Merged::Done { task, left: marked.is_some() && head(git(&["rev-parse", &branch])) != marked }
+            let _ = hub.notice_to(
+                "merge",
+                &format!("@{who} {branch} was not merged; call ready again once it is fixed:\n{why}"),
+                Some(who),
+                About { sha: marked.clone(), ..About::of(who, None, Some("merge.fail")) },
+            );
         }
-        Ok(o) => {
-            let why = format!("git merge {branch}: {}", String::from_utf8_lossy(&o.stderr).trim());
-            // its member, told collab merges now, hears it did not
-            if marked.is_some() {
-                hub.clear_ready(who);
-                let _ = hub.notice_to(
-                    "merge",
-                    &format!("@{who} {branch} was not merged; call ready again once it is fixed:\n{why}"),
-                    Some(who),
-                    About { sha: marked, ..About::of(who, None, Some("merge.fail")) },
-                );
+        Merged::Failed(why)
+    };
+    let secs = limit.as_secs();
+    let cut = match run_limited(&mut cmd, limit, stop) {
+        Ok((End::Exit(s), _)) if s.success() => String::new(),
+        Ok((End::Exit(_), out)) => return fail(format!("git merge {branch}: {}", out.trim())),
+        Err(e) => return Merged::Failed(format!("could not run git: {e}")),
+        // stopped: merged if HEAD got to the commit, and only its hook was cut
+        Ok((end, _)) => {
+            let late = matches!(end, End::Late);
+            match head(git(&["rev-parse", "HEAD"])).as_deref() == Some(target.as_str()) {
+                true if late => format!("; its post-merge hook did not end in {secs} s, so collab stopped it half way"),
+                true => "; /stop @all stopped its post-merge hook half way".to_owned(),
+                false => {
+                    let why = match late {
+                        true => format!("{branch} was not merged: git merge did not end in {secs} s and was stopped. /merge @{who} tries again."),
+                        false => stopped(who),
+                    };
+                    return fail(why + &left_behind(&paths.root));
+                }
             }
-            Merged::Failed(why)
         }
-        Err(e) => Merged::Failed(format!("could not run git: {e}")),
+    };
+    hub.clear_ready(who);
+    let after = head(git(&["rev-parse", "--short", "HEAD"])).unwrap_or_default();
+    if before == after {
+        return Merged::Not(format!("{branch} has nothing new for {base}"));
+    }
+    let range = format!("{before}..{after}");
+    let stat = head(git(&["diff", "--shortstat", &range])).unwrap_or_default();
+    let task = hub.write(|s| s.last_done(who)).ok().flatten();
+    let about = About { sha: head(git(&["rev-parse", "HEAD"])), ..About::of(who, task, Some("merge.ok")) };
+    // how far a push is behind, so no one has to look
+    let ahead = head(git(&["rev-parse", "--abbrev-ref", "@{upstream}"]))
+        .zip(head(git(&["rev-list", "--count", "@{upstream}..HEAD"])))
+        .map_or(String::new(), |(up, n)| format!("; {base} is {n} commit{} ahead of {up}", if n == "1" { "" } else { "s" }));
+    let _ = hub.notice_to("merge", &format!("merged {branch} into {base} ({range}): {stat}{ahead}{cut}"), None, about);
+    crate::runtime::agents::main_tree(paths);
+    Merged::Done { task, left: marked.is_some() && head(git(&["rev-parse", &branch])) != marked }
+}
+
+/// What a stopped `git merge` can leave in the main checkout at `root`,
+/// and what the person does about it; empty when it is clean.
+pub(super) fn left_behind(root: &Path) -> String {
+    let lock = git(root, &["rev-parse", "--git-path", "index.lock"]).map(|p| root.join(p));
+    if lock.is_some_and(|l| l.exists()) {
+        return " The main checkout has .git/index.lock left: remove it before the next merge.".into();
+    }
+    match git(root, &["status", "--porcelain", "--untracked-files=no"]) {
+        Some(changed) if changed.is_empty() => String::new(),
+        _ => " The main checkout has changed files: check them with git status before the next merge.".into(),
     }
 }
 
@@ -133,21 +175,131 @@ pub fn merge(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>) -> Merge
 pub fn merge_on_ready(hub: Arc<Hub>, paths: Paths) -> io::Result<thread::JoinHandle<()>> {
     let (tx, rx) = mpsc::channel::<hub::Posted>();
     hub.set_listener(tx);
-    thread::Builder::new().name("merge".into()).spawn(move || {
+    let merges = Merges::start(hub, paths, MERGE_TIME, |news| match news {
+        MergeNews::Slow(who) => crate::log!("collab: {}", slow(&who)),
+        MergeNews::Ended { who, merged: Merged::Not(why) | Merged::Failed(why), .. } if !why.is_empty() => crate::log!("collab: merge @{who}: {why}"),
+        MergeNews::Ended { .. } => {}
+    })?;
+    thread::Builder::new().name("ready".into()).spawn(move || {
         for p in rx {
             if p.author == SYSTEM
                 && p.kind == "ready"
                 && let Some(who) = p.about.actor.as_deref()
             {
-                let Some(_work) = hub.admit() else { break };
                 // a ready notice has its commit; one without merges nothing
-                match merge(&hub, &paths, who, Some(p.about.sha.as_deref().unwrap_or_default())) {
-                    Merged::Not(why) | Merged::Failed(why) if !why.is_empty() => crate::log!("collab: merge @{who}: {why}"),
-                    _ => {}
-                }
+                merges.queue(who, Some(p.about.sha.as_deref().unwrap_or_default()));
             }
         }
     })
+}
+
+/// How long a merge runs before the person is told it still runs.
+pub const SLOW: Duration = Duration::from_secs(2);
+
+/// The line that says member `who`'s merge still runs.
+pub fn slow(who: &str) -> String {
+    format!("merging collab/{who}: git has run {} s; /stop @all stops it", SLOW.as_secs())
+}
+
+/// What the merge worker tells of its jobs.
+pub enum MergeNews {
+    /// Member `who`'s merge has run for `SLOW`: said once.
+    Slow(String),
+    /// Member `who`'s merge ended, with what came of it.
+    Ended { who: String, merged: Merged },
+}
+
+struct Job {
+    who: String,
+    notice: Option<String>,
+    /// The `/stop` count when it was queued: a later /stop drops it.
+    era: u64,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: std::collections::VecDeque<Job>,
+    era: u64,
+    closed: bool,
+}
+
+type Shared = Arc<(Mutex<Queue>, std::sync::Condvar)>;
+
+/// The merges of members' branches into the main checkout, one at a time
+/// in the order queued, so no two change it together: the screen's and the
+/// ready notices'. Dropped, it ends after the merge that runs.
+pub struct Merges {
+    queue: Shared,
+}
+
+impl Merges {
+    /// Starts its thread; each merge's `git merge` takes at most `limit`.
+    pub fn start(hub: Arc<Hub>, paths: Paths, limit: Duration, news: impl Fn(MergeNews) + Send + 'static) -> io::Result<Merges> {
+        let queue = Shared::default();
+        let q = queue.clone();
+        thread::Builder::new().name("merge".into()).spawn(move || {
+            while let Some(job) = next(&q) {
+                let Some(_work) = hub.admit() else { break };
+                let (start, told) = (std::time::Instant::now(), std::cell::Cell::new(false));
+                let stop = || {
+                    if !told.get() && start.elapsed() >= SLOW {
+                        told.set(true);
+                        news(MergeNews::Slow(job.who.clone()));
+                    }
+                    hub.is_stopping() || q.0.lock().unwrap_or_else(PoisonError::into_inner).era != job.era
+                };
+                let merged = merge_within(&hub, &paths, &job.who, job.notice.as_deref(), limit, &stop);
+                news(MergeNews::Ended { who: job.who, merged });
+            }
+        })?;
+        Ok(Merges { queue })
+    }
+
+    /// Queues member `who`'s merge, at the ready notice's commit `notice`;
+    /// the same one already waiting is not queued twice.
+    pub fn queue(&self, who: &str, notice: Option<&str>) {
+        let mut q = self.queue.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.jobs.iter().any(|j| j.who == who && j.notice.as_deref() == notice) {
+            return;
+        }
+        let era = q.era;
+        q.jobs.push_back(Job { who: who.to_owned(), notice: notice.map(str::to_owned), era });
+        self.queue.1.notify_one();
+    }
+
+    /// /stop @all: the merge that runs and those waiting stop; those queued
+    /// after it run. Returns whose waiting merges were dropped.
+    pub fn stop(&self) -> Vec<String> {
+        let mut q = self.queue.0.lock().unwrap_or_else(PoisonError::into_inner);
+        q.era += 1;
+        q.jobs.drain(..).map(|j| j.who).collect()
+    }
+}
+
+impl Drop for Merges {
+    fn drop(&mut self) {
+        self.queue.0.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
+        self.queue.1.notify_all();
+    }
+}
+
+/// The next merge, once there is one; none once its `Merges` is dropped.
+fn next(q: &Shared) -> Option<Job> {
+    let mut g = q.0.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if g.closed {
+            return None;
+        }
+        if let Some(job) = g.jobs.pop_front() {
+            return Some(job);
+        }
+        g = q.1.wait(g).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Why member `who`'s merge, running or waiting, did not merge: /stop.
+pub fn stopped(who: &str) -> String {
+    format!("collab/{who} was not merged: /stop @all stopped git merge. /merge @{who} tries again.")
 }
 
 /// The most a fetch of a pull request's head may take: a member's call

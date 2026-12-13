@@ -94,6 +94,7 @@ impl App {
             usages: HashMap::new(),
             context_pick: String::new(),
             mcp_cut: HashMap::new(),
+            merges: None,
             events: Default::default(),
             limits: Vec::new(),
             days: Vec::new(),

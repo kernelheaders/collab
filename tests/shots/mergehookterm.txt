@@ -1,0 +1,9 @@
+# mergehook.txt on the terminal screen (UI=terminal): the split's command
+# lets time pass, and the shot is taken with it open, as
+# thinkingticksterm.txt does
+settle 2
+type "/merge @ann"
+key Return
+split down
+run "sleep 4" done
+shot mergehookterm

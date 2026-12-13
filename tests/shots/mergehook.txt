@@ -1,0 +1,15 @@
+# /merge @ann while the repository's post-merge hook does not end: the
+# screen goes on, and after 2 s says the merge still runs
+settle 1
+# real time for mergehook.sh's commit on ann's branch
+split down
+run "sleep 4" done
+close
+type "/merge @ann"
+key Return
+# real time for git and its hook: settle's waits are app time
+split down
+run "sleep 4" done
+close
+settle 1
+shot mergehook

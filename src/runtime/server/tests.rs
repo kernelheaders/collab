@@ -506,6 +506,119 @@ fn a_git_call_past_its_limit_is_stopped() {
     assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
 }
 
+/// A repository on main with collab/ann one commit ahead and collab/bob
+/// one past ann; its post-merge hook sleeps the seconds in .git/wait.
+#[cfg(unix)]
+fn merge_repo() -> (tempfile::TempDir, Arc<Hub>, Paths) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let git = |args: &[&str]| assert!(git(&root, &[&["-c", "user.name=t", "-c", "user.email=t@t"][..], args].concat()).is_some(), "git {args:?}");
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("f"), "base").unwrap();
+    git(&["add", "f"]);
+    git(&["commit", "-q", "-m", "base"]);
+    for (branch, from) in [("collab/ann", "main"), ("collab/bob", "collab/ann")] {
+        git(&["checkout", "-q", "-b", branch, from]);
+        std::fs::write(root.join("f"), branch).unwrap();
+        git(&["commit", "-q", "-am", branch]);
+    }
+    git(&["checkout", "-q", "main"]);
+    let hook = root.join(".git/hooks/post-merge");
+    std::fs::write(&hook, "#!/bin/sh\nexec sleep \"$(cat .git/wait 2>/dev/null || echo 0)\"\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let db = Database::open_in_memory().unwrap();
+    store::init_schema(&db).unwrap();
+    let hub = Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
+    let paths = Paths::new(root.clone(), root.join("sock"));
+    (tmp, hub, paths)
+}
+
+/// A post-merge hook that never ends: HEAD moved, so the merge is done and
+/// says its hook was cut; the same merge again merges nothing. A stop
+/// before git starts runs none, and HEAD stays.
+#[cfg(unix)]
+#[test]
+fn a_merge_whose_hook_hangs_is_done_once_and_a_stop_before_it_runs_no_git() {
+    let (_tmp, hub, paths) = merge_repo();
+    let at = |r: &str| git(&paths.root, &["rev-parse", r]).unwrap();
+    let ann = at("collab/ann");
+    let base = at("HEAD");
+    // marked ready: its notice merges that commit
+    hub.set_ready("ann", &ann);
+    // stopped before it starts
+    match merge_within(&hub, &paths, "ann", Some(&ann), Duration::from_secs(30), &|| true) {
+        Merged::Failed(why) => assert_eq!(why, stopped("ann")),
+        _ => panic!("a stopped merge merged"),
+    }
+    assert_eq!(at("HEAD"), base);
+    // its member was told to call ready again, as after any failed merge
+    hub.set_ready("ann", &ann);
+    std::fs::write(paths.root.join(".git/wait"), "60").unwrap();
+    let start = std::time::Instant::now();
+    assert!(matches!(merge_within(&hub, &paths, "ann", Some(&ann), Duration::from_secs(1), &|| false), Merged::Done { .. }));
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    assert_eq!(at("HEAD"), ann);
+    // the same notice again: in already, nothing runs
+    assert!(matches!(merge_within(&hub, &paths, "ann", Some(&ann), Duration::from_secs(1), &|| false), Merged::Not(why) if why.is_empty()));
+    let mut rows = Vec::new();
+    hub.read(|s| s.messages_before(i64::MAX, 10, &mut rows)).unwrap();
+    let merged: Vec<&str> = rows.iter().filter(|m| m.kind == "merge" && m.body.starts_with("merged ")).map(|m| m.body.as_str()).collect();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert!(merged[0].ends_with("; its post-merge hook did not end in 1 s, so collab stopped it half way"), "{}", merged[0]);
+}
+
+/// What a stopped git can leave: a lock, or changed files; none, nothing.
+#[test]
+fn a_stopped_merge_names_what_it_left_in_the_main_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| assert!(git(root, &[&["-c", "user.name=t", "-c", "user.email=t@t"][..], args].concat()).is_some(), "git {args:?}");
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("f"), "base").unwrap();
+    git(&["add", "f"]);
+    git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(left_behind(root), "");
+    std::fs::write(root.join("f"), "half written").unwrap();
+    assert!(left_behind(root).contains("changed files"));
+    std::fs::write(root.join(".git/index.lock"), "").unwrap();
+    assert!(left_behind(root).contains(".git/index.lock left"));
+}
+
+/// The worker merges one at a time in order. A merge that runs long is
+/// said once; /stop ends it and drops the one waiting (queued once though
+/// asked twice); one queued after the /stop runs.
+#[cfg(unix)]
+#[test]
+fn merges_run_in_order_and_a_stop_ends_the_running_and_waiting_ones_only() {
+    let (_tmp, hub, paths) = merge_repo();
+    let bob = git(&paths.root, &["rev-parse", "collab/bob"]).unwrap();
+    std::fs::write(paths.root.join(".git/wait"), "60").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let merges = Merges::start(hub.clone(), paths.clone(), Duration::from_secs(30), move |news| {
+        let _ = tx.send(match news {
+            MergeNews::Slow(who) => format!("slow {who}"),
+            MergeNews::Ended { who, merged: Merged::Done { .. } } => format!("done {who}"),
+            MergeNews::Ended { who, merged: Merged::Not(why) | Merged::Failed(why) } => format!("not {who}: {why}"),
+        });
+    })
+    .unwrap();
+    let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    merges.queue("ann", None);
+    merges.queue("bob", None);
+    merges.queue("bob", None);
+    assert_eq!(next(), "slow ann");
+    assert_eq!(merges.stop(), ["bob"]);
+    assert_eq!(next(), "done ann");
+    std::fs::write(paths.root.join(".git/wait"), "0").unwrap();
+    merges.queue("bob", None);
+    assert_eq!(next(), "done bob");
+    assert_eq!(git(&paths.root, &["rev-parse", "HEAD"]).unwrap(), bob);
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "a merge ran twice");
+    let mut rows = Vec::new();
+    hub.read(|s| s.messages_before(i64::MAX, 10, &mut rows)).unwrap();
+    assert!(rows.iter().any(|m| m.body.ends_with("; /stop @all stopped its post-merge hook half way")));
+}
+
 #[test]
 fn a_git_whose_group_cannot_be_ended_is_left_with_its_group_named() {
     let dir = tempfile::tempdir().unwrap();

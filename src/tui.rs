@@ -187,6 +187,8 @@ enum Ev {
     /// What the 15 s git read found: `stale`, the members' branches, the
     /// tasks in review.
     Git(Option<&'static str>, HashMap<String, (u32, u32)>, Vec<(i64, String, String)>),
+    /// What the merge worker tells: a merge runs long, or one ended.
+    Merge(server::MergeNews),
 }
 
 /// A scheduled /task: its time (unix seconds), whom it is held for, its title.
@@ -704,6 +706,9 @@ struct App {
     /// Each Claude member's MCP calls a restart cut, (call, full name),
     /// while the word about them is not yet sent to it.
     mcp_cut: HashMap<String, Vec<(String, String)>>,
+    /// The merges into the main checkout, off the screen's thread; none in
+    /// tests, which merge at once.
+    merges: Option<server::Merges>,
     events: events::State,
     /// The account's usage limits, as the last call of any member left
     /// them: the Spend sheet's.

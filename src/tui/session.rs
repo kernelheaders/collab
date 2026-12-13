@@ -90,6 +90,10 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     let usages = kept_usages(&paths, &resumed);
     let spent = agents.iter().map(Agent::cost).sum();
     let close_screen = close_screen::State { openai_before: hub.api_spend.group().api, ..Default::default() };
+    let merged = tx.clone();
+    let merges = server::Merges::start(hub.clone(), paths.clone(), server::MERGE_TIME, move |news| {
+        let _ = merged.send(Ev::Merge(news));
+    })?;
     let mut app = App {
         hub,
         paths,
@@ -145,6 +149,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         usages,
         context_pick: String::new(),
         mcp_cut: HashMap::new(),
+        merges: Some(merges),
         events: Default::default(),
         limits: Vec::new(),
         days: Vec::new(),

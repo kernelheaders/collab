@@ -77,6 +77,8 @@ impl App {
                 self.sign_state();
                 self.hub.report_changed();
             }
+            Ev::Merge(server::MergeNews::Slow(who)) => self.info(server::slow(&who)),
+            Ev::Merge(server::MergeNews::Ended { who, merged, .. }) => self.merged(&who, merged),
             Ev::Built(Ok(())) => {
                 if !self.sign_in.as_ref().is_some_and(|group| group.window.using_api_key()) {
                     self.sign_in = None;

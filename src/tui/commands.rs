@@ -585,6 +585,9 @@ impl App {
             }
         }
         if all {
+            for who in self.merges.as_ref().map(server::Merges::stop).unwrap_or_default() {
+                self.info(server::stopped(&who));
+            }
             self.sign_in = None;
             self.logout_stop.store(true, Ordering::Relaxed);
             self.picker.stop_external_models();
@@ -858,14 +861,26 @@ impl App {
     }
 
     /// Fast-forwards the main checkout to a member's branch, as
-    /// `server::merge` does; then what only the screen knows: the group's
-    /// cost and a big context compacted. `notice` is a ready notice's
-    /// commit, as `server::merge` takes it.
+    /// `server::merge` does, on the merge worker's thread; `merged` takes
+    /// what came of it. `notice` is a ready notice's commit, as
+    /// `server::merge` takes it.
     pub(super) fn merge(&mut self, rest: &str, notice: Option<&str>) {
         let Some(who) = rest.strip_prefix('@').filter(|w| !w.is_empty() && !w.contains(' ')) else {
             return self.info("/merge @name".into());
         };
-        match server::merge(&self.hub, &self.paths, who, notice) {
+        match &self.merges {
+            Some(merges) => merges.queue(who, notice),
+            None => {
+                let merged = server::merge(&self.hub, &self.paths, who, notice);
+                self.merged(who, merged);
+            }
+        }
+    }
+
+    /// A merge ended: what only the screen knows follows, the group's cost
+    /// and a big context compacted.
+    pub(super) fn merged(&mut self, who: &str, merged: server::Merged) {
+        match merged {
             server::Merged::Done { task, left } => {
                 // it stays with the merged task as its group cost
                 let group = self.spent_since_merge();
