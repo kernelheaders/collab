@@ -15,6 +15,12 @@ case " $* " in
       printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'
     fi
     exit 0 ;;
+  *" --strict-mcp-config "*)
+    # the person's recap, a request of no member's: $SHOTS_PLAYS/recap.json
+    # is its one json result, else it fails
+    sleep "${SHOTS_DELAY:-0.3}"
+    cat "$SHOTS_PLAYS/recap.json"
+    exit ;;
   *" --no-session-persistence "*)
     sleep "${SHOTS_DELAY:-0.3}"
     cat "$SHOTS_PLAYS/$COLLAB_MEMBER.btw.json"

@@ -1908,6 +1908,37 @@ fn a_claude_member_s_api_dollars_are_kept_apart_across_a_restart() {
     assert_eq!(app.spend_member_value(&app.agents[0]), "login not known");
 }
 
+/// The Claude recaps' cost is a line of its own in Spend's Claude section
+/// on the API, as Spend opens; on a plan, the plan's, as a member's is.
+#[test]
+fn spend_shows_the_claude_recaps_on_the_api_alone() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let lines = |app: &App| {
+        let members: Vec<&Agent> = app.agents.iter().collect();
+        let [_, (_, claude), _] = app.spend_sections(&members);
+        claude.into_iter().map(|l| if let SpendLine::Text { key, text, .. } = l { format!("{key}: {text}") } else { String::new() }).collect::<Vec<_>>()
+    };
+    let mut app = App::offline(&["alice"]);
+    app.agents[0].run_on(Box::new(Suggests(Default::default())));
+    app.agent_event(0, AgentEvent::Init(agents::Init { key_source: "ANTHROPIC_API_KEY".into(), ..Default::default() }));
+    app.open_spend();
+    assert!(!lines(&app).iter().any(|l| l.starts_with("claude-recaps")), "{:?}", lines(&app));
+    app.hub.write(|s| s.add_recap(0.001, [1, 1_100, 0, 40], None, harness::Kind::Claude.provider())).unwrap();
+    app.panel = None;
+    app.open_spend();
+    assert!(lines(&app).contains(&"claude-recaps: Recaps · <$0.01".to_owned()), "{:?}", lines(&app));
+    app.hub.write(|s| s.add_recap(0.03, [1, 1_100, 0, 40], None, harness::Kind::Claude.provider())).unwrap();
+    app.hub.write(|s| s.add_recap(0.02, [1, 1_100, 0, 40], None, harness::Kind::Claude.provider())).unwrap();
+    // read as Spend opens
+    app.panel = None;
+    app.open_spend();
+    assert!(lines(&app).contains(&"claude-recaps: Recaps · $0.05".to_owned()), "{:?}", lines(&app));
+    // on the plan: no dollars
+    app.agent_event(0, AgentEvent::Init(agents::Init { key_source: "none".into(), ..Default::default() }));
+    app.agent_event(0, AgentEvent::Login(Paid::Plan, Arc::new(AtomicBool::new(false))));
+    assert!(!lines(&app).iter().any(|l| l.starts_with("claude-recaps")), "{:?}", lines(&app));
+}
+
 /// When a task's earlier owner's part ends, in a_task_given_back_* .
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Handoff {

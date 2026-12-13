@@ -86,6 +86,8 @@ pub(super) struct State {
     /// What all the members had spent at the last merge: the next one
     /// keeps what the group spent since.
     pub(super) spent_merged: f64,
+    /// What the Claude recaps cost, as Spend last opened.
+    pub(super) recaps: f64,
 }
 
 impl State {
@@ -104,6 +106,7 @@ impl State {
             quota: Quota::Idle,
             antigravity_read: None,
             spent_merged,
+            recaps: 0.0,
         }
     }
 }
@@ -538,6 +541,7 @@ impl App {
         self.panel = Some((Panel::Spend, 0));
         self.read_codex_limits();
         if opening {
+            self.spend.recaps = self.hub.read(|s| s.turns(crate::store::RECAP, 1)).ok().and_then(|t| t.first().map(|t| t.0)).unwrap_or(0.0);
             self.spend.context_selection.clear();
             self.read_antigravity_usage(QUOTA_TIMEOUT, true);
         }
@@ -734,6 +738,11 @@ impl App {
         match claude_route(members) {
             Some(Paid::Api) => {
                 claude.push(text("claude-api", claude_api_line(members), false));
+                // the recaps' requests, no member's: on a plan, the plan's
+                if self.spend.recaps > 0.0 {
+                    let cost = if self.spend.recaps < 0.005 { "<$0.01".into() } else { format!("${:.2}", self.spend.recaps) };
+                    claude.push(text("claude-recaps", format!("Recaps · {cost}"), true));
+                }
                 claude.push(text("no-limits", CLAUDE_NO_LIMITS.into(), true));
             }
             Some(Paid::Plan) => {

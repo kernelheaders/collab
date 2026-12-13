@@ -154,6 +154,26 @@ fn turn_requests_cost() {
 }
 
 #[test]
+fn each_recap_spends_its_own_cost_and_changes_no_member() {
+    let db = Database::open_in_memory().unwrap();
+    init_schema(&db).unwrap();
+    let s = Session::new(db).unwrap();
+    s.add_turn("alice", 5.0, 0.0, 40_000, [1, 100, 50, 10], None, None, false).unwrap();
+    s.add_turn("alice", 6.0, 0.0, 41_000, [1, 100, 50, 10], None, None, false).unwrap();
+    s.add_recap(0.25, [1, 1_100, 0, 40], Some(true), Some("claude")).unwrap();
+    s.add_recap(0.5, [1, 1_200, 0, 50], Some(true), Some("claude")).unwrap();
+    // alice's $1, then each recap's own cost, not the total kept
+    assert_eq!(s.days(1).unwrap(), [1.75]);
+    assert_eq!(s.turns(RECAP, 9).unwrap(), [(0.0, 0), (0.25, 0), (0.75, 0)]);
+    assert_eq!(s.turn_api(RECAP).unwrap(), 0.75);
+    // alice's card reads her own last turn still
+    assert_eq!(s.turns("alice", 1).unwrap(), [(6.0, 41_000)]);
+    let day = chrono::Duration::days(1);
+    assert_eq!(s.turns_between(RECAP, chrono::Utc::now() - day, chrono::Utc::now() + day).unwrap(), [2, 2_300, 0, 90]);
+    assert!(!crate::runtime::hub::valid_name(RECAP));
+}
+
+#[test]
 fn an_openai_call_is_kept_from_its_start_to_its_result() {
     let db = Database::open_in_memory().unwrap();
     init_schema(&db).unwrap();
