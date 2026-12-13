@@ -979,6 +979,36 @@ fn a_refused_guess_is_not_sent_again() {
     assert_eq!(got.lock().unwrap().len(), 3);
 }
 
+/// The recap is sent once on the plan too: a 401 its sign-in could
+/// renew, a 403 and a busy 503 each end it after one POST.
+#[test]
+fn a_recap_is_sent_once_whatever_the_refusal() {
+    let store = db();
+    let stop = AtomicBool::new(false);
+    for (status, head) in [(401, "401 No"), (403, "403 No"), (503, "503 Busy")] {
+        let refused = format!("HTTP/1.1 {head}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let (url, got) = server(vec![Some(refused.clone()), Some(refused), Some(answer("x"))]);
+        let r = aside_capped(
+            &url,
+            &mut Renews,
+            &store,
+            "ann",
+            "recap",
+            "gpt-test",
+            None,
+            "Recap.",
+            &[],
+            &specs(&[], true, false),
+            "recap:ann",
+            Some(600),
+            &|| stop.load(Ordering::Relaxed),
+            Duration::from_secs(5),
+        );
+        assert!(matches!(r, Err(Error::Status(s, _)) if s == status), "{status}: {r:?}");
+        assert_eq!(got.lock().unwrap().len(), 1, "{status}");
+    }
+}
+
 #[test]
 fn a_side_request_with_no_answer_in_time_ends_without_cancelling_its_caller() {
     // the server sends a first delta and then holds the stream

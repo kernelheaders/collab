@@ -1742,17 +1742,92 @@ fn a_recap_is_one_request_without_tools_or_history() {
     assert!(items.is_empty());
 }
 
+/// On the same full conversation, the two inputs the plan weighed, as the
+/// service gets them: (a) a copy of the member's conversation with a
+/// recap question, as /btw sends it; (b) the recap, the records alone.
+/// The member's conversation and cache key stay as they were.
+/// `RECAP_BODIES=<dir>` keeps both bodies there, to count their tokens.
+#[test]
+fn the_recap_sends_a_small_part_of_a_conversation_copy() {
+    use super::super::turn::tests::{answer, server_on};
+    let (url, got) = server_on(vec![Some(answer("copy")), Some(answer("records"))], true);
+    let db = stoolap::Database::open_in_memory().unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let store = Session::new(db).unwrap();
+    // 80 turns of a member's work, each a person's message and a reply
+    let line = "The lexer reads tabs as one column; the parser test covers the case and clippy is clean. ";
+    let items: Vec<Box<RawValue>> = (0..160)
+        .map(|i| {
+            let (role, kind) = if i % 2 == 0 { ("user", "input_text") } else { ("assistant", "output_text") };
+            item(&serde_json::json!({"type": "message", "role": role, "content": [{"type": kind, "text": line.repeat(12)}]}))
+        })
+        .collect();
+    store.items_add("s1", &items).unwrap();
+    let before = {
+        let mut kept = Vec::new();
+        store.items_of("s1", &mut kept).unwrap();
+        kept.iter().map(|i| i.get().to_owned()).collect::<Vec<_>>()
+    };
+    let mut copy = items.clone();
+    let question = format!("{}\n\n{RECORDS}", crate::harness::RECAP_PROMPT);
+    copy.push(item(&serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": question}]})));
+    let specs = tools(true, false);
+    let stop = AtomicBool::new(false);
+    let login = &mut auth::Token("t".into());
+    let cancelled = || stop.load(Ordering::Relaxed);
+    let instructions = with_users(BASE, "Test.", None);
+    super::super::turn::aside(&url, login, &store, "ann", "btw", "gpt-test", None, &instructions, &copy, &specs, "s1", &cancelled, Duration::from_secs(5))
+        .unwrap();
+    let records = [item(&serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": RECORDS}]}))];
+    let tools = RawValue::from_string("[]".into()).unwrap();
+    let (text, ..) = super::super::turn::aside_capped(
+        &url,
+        login,
+        &store,
+        "ann",
+        "recap",
+        "gpt-test",
+        Some("low"),
+        crate::harness::RECAP_PROMPT,
+        &records,
+        &tools,
+        "recap:ann",
+        Some(RECAP_OUTPUT),
+        &cancelled,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(text, "records");
+    let got = got.lock().unwrap();
+    let (a, b) = (got[0]["_raw"].as_str().unwrap(), got[1]["_raw"].as_str().unwrap());
+    println!("conversation copy (a): {} bytes; records (b): {} bytes", a.len(), b.len());
+    if let Some(dir) = std::env::var_os("RECAP_BODIES") {
+        std::fs::write(Path::new(&dir).join("a.json"), a).unwrap();
+        std::fs::write(Path::new(&dir).join("b.json"), b).unwrap();
+    }
+    assert!(b.len() * 20 < a.len(), "{} of {}", b.len(), a.len());
+    // the copy goes on the member's cache key; the recap on its own
+    assert_eq!((got[0]["prompt_cache_key"].as_str(), got[1]["prompt_cache_key"].as_str()), (Some("s1"), Some("recap:ann")));
+    let mut after = Vec::new();
+    store.items_of("s1", &mut after).unwrap();
+    assert_eq!(after.iter().map(|i| i.get().to_owned()).collect::<Vec<_>>(), before);
+}
+
 /// A refused key is a refusal the screen reads: the recap on its own
 /// stops; other failures are not.
 #[test]
 fn a_refused_recap_says_so() {
-    let refused = "HTTP/1.1 401 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned();
-    let (answer, got, _) = recap_on(vec![Some(refused.clone()), Some(refused)]);
-    assert_eq!(answer.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(got.len(), 1);
-    let busy = "HTTP/1.1 400 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned();
-    let (answer, _, _) = recap_on(vec![Some(busy)]);
-    assert_ne!(answer.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    let answer_to = |head: &str, body: &str| {
+        format!("HTTP/1.1 {head}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+    };
+    let limit = r#"{"error":{"type":"requests","code":"rate_limit_exceeded","message":"Rate limit reached. Please try again in 1s."}}"#;
+    for (head, body, refused) in [("401 No", "", true), ("403 No", "", true), ("503 Busy", "", false), ("429 Slow", limit, false), ("400 No", "", false)] {
+        let a = answer_to(head, body);
+        let (answer, got, _) = recap_on(vec![Some(a.clone()), Some(a.clone()), Some(a)]);
+        assert_eq!(answer.unwrap_err().kind() == io::ErrorKind::PermissionDenied, refused, "{head}");
+        // one POST: no renewal, no wait for a busy service or a rate limit
+        assert_eq!(got.len(), 1, "{head}");
+    }
 }
 
 /// /stop before the recap's request sends none; /stop while it runs

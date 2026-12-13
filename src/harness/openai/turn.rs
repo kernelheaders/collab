@@ -251,9 +251,11 @@ pub fn aside_capped(
                 }
             }
         });
-        // a guess is of no use late: it is sent once, never again
+        // a guess is of no use late, and the recap has the records line:
+        // each is sent once, never again
         let api = (login.route() == Route::Api).then(|| ApiRetry { name, deadline: Some(deadline), ledger: store.api_ledger(), epoch: login.api_epoch() });
-        let got = send_on(url, login, session, &body, stop, &|| false, kind != "suggest", &mut tried, api, |e| match e {
+        let once = matches!(kind, "suggest" | "recap");
+        let got = send_on(url, login, session, &body, stop, &|| false, !once, &mut tried, api, |e| match e {
             Event::Text(d) => text.push_str(d),
             Event::ApiAttempt(ApiAttempt::Discard(_)) => text.clear(),
             _ => {}
