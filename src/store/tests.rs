@@ -476,6 +476,117 @@ fn instructions_kept_before_the_tools_column_have_no_tools() {
 }
 
 #[test]
+fn an_interrupted_spend_migration_repairs_only_original_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("file://{}?sync=full", dir.path().display());
+    let db = Database::open(&dsn).unwrap();
+    for sql in SCHEMA {
+        db.execute(sql, ()).unwrap();
+    }
+    db.execute("ALTER TABLE turns ADD COLUMN base FLOAT", ()).unwrap();
+    db.execute(
+        "INSERT INTO turns (id, name, cost, context, at) VALUES \
+         (1, 'ann', 10.0, 0, TIMESTAMP '2026-01-01 10:01:00'), \
+         (2, 'ann', 10.5, 0, TIMESTAMP '2026-01-01 10:02:00'), \
+         (3, 'ann', 11.0, 0, TIMESTAMP '2026-01-01 10:03:00')",
+        (),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO metrics (id, task, author, name, value, at) VALUES \
+         (1, 1, 'collab', 'group cost', 4.0, TIMESTAMP '2026-01-01 10:01:00'), \
+         (2, 2, 'collab', 'group cost', 99.0, TIMESTAMP '2026-01-01 10:02:00')",
+        (),
+    )
+    .unwrap();
+    db.execute("CREATE TABLE turns_uncorrected AS SELECT * FROM turns", ()).unwrap();
+    db.execute("CREATE TABLE metrics_uncorrected AS SELECT * FROM metrics", ()).unwrap();
+    // The older migration corrected its first turn, then stopped. A later
+    // writer edited one row and appended a new turn and metric.
+    db.execute("UPDATE turns SET cost = 0.0 WHERE id = 1", ()).unwrap();
+    db.execute("UPDATE turns SET cost = 42.0 WHERE id = 3", ()).unwrap();
+    db.execute("INSERT INTO turns (id, name, cost, context, base) VALUES (4, 'ann', 100.0, 0, 0.0)", ()).unwrap();
+    db.execute("INSERT INTO metrics (id, task, author, name, value) VALUES (3, 3, 'collab', 'group cost', 101.0)", ()).unwrap();
+    db.close().unwrap();
+
+    let db = Database::open(&dsn).unwrap();
+    let read = |table, column, id| db.query_one::<f64, _>(&format!("SELECT {column} FROM {table} WHERE id = $1"), (id,)).unwrap();
+    for _ in 0..2 {
+        init_schema(&db).unwrap();
+        assert_eq!(read("turns", "cost", 1_i64).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(read("turns", "cost", 2).to_bits(), 0.5_f64.to_bits());
+        assert_eq!(read("turns", "cost", 3).to_bits(), 42.0_f64.to_bits());
+        assert_eq!(read("turns", "cost", 4).to_bits(), 100.0_f64.to_bits());
+        assert_eq!(read("metrics", "value", 2).to_bits(), 0.5_f64.to_bits());
+        assert_eq!(read("metrics", "value", 3).to_bits(), 101.0_f64.to_bits());
+        assert_eq!(read("turns_uncorrected", "cost", 2).to_bits(), 10.5_f64.to_bits());
+        assert_eq!(read("metrics_uncorrected", "value", 2).to_bits(), 99.0_f64.to_bits());
+    }
+}
+
+#[test]
+fn an_error_after_correcting_turns_rolls_back_spend_migration_before_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("file://{}?sync=full", dir.path().display());
+    let db = Database::open(&dsn).unwrap();
+    for sql in SCHEMA {
+        db.execute(sql, ()).unwrap();
+    }
+    db.execute("INSERT INTO turns (id, name, cost, context) VALUES (1, 'ann', 10.0, 0)", ()).unwrap();
+    db.execute("ALTER TABLE metrics RENAME COLUMN value TO hidden_value", ()).unwrap();
+    assert!(matches!(init_schema(&db), Err(stoolap::Error::ColumnNotFound(_))));
+    db.close().unwrap();
+
+    let db = Database::open(&dsn).unwrap();
+    assert_eq!(db.query_one::<f64, _>("SELECT cost FROM turns WHERE id = 1", ()).unwrap(), 10.0);
+    assert!(db.query("SELECT base FROM turns", ()).is_err());
+    for table in ["turns_uncorrected", "metrics_uncorrected", "spend_correction"] {
+        assert!(db.query(&format!("SELECT 1 FROM {table}"), ()).is_err());
+    }
+    db.execute("ALTER TABLE metrics RENAME COLUMN hidden_value TO value", ()).unwrap();
+    init_schema(&db).unwrap();
+    assert_eq!(db.query_one::<f64, _>("SELECT cost FROM turns WHERE id = 1", ()).unwrap(), 0.0);
+    assert_eq!(db.query_one::<f64, _>("SELECT cost FROM turns_uncorrected WHERE id = 1", ()).unwrap(), 10.0);
+}
+
+#[test]
+fn a_legacy_spend_cut_without_backups_leaves_new_turns_and_metrics_alone() {
+    let db = Database::open_in_memory().unwrap();
+    for sql in SCHEMA {
+        db.execute(sql, ()).unwrap();
+    }
+    db.execute("ALTER TABLE turns ADD COLUMN base FLOAT", ()).unwrap();
+    db.execute("INSERT INTO turns (id, name, cost, context, base) VALUES (1, 'ann', 10.0, 0, NULL), (2, 'ann', 11.0, 0, 0.0)", ()).unwrap();
+    db.execute("INSERT INTO metrics (id, task, author, name, value) VALUES (1, 1, 'collab', 'group cost', 7.0)", ()).unwrap();
+
+    init_schema(&db).unwrap();
+    assert_eq!(db.query_one::<f64, _>("SELECT cost FROM turns WHERE id = 1", ()).unwrap(), 0.0);
+    assert_eq!(db.query_one::<f64, _>("SELECT cost FROM turns WHERE id = 2", ()).unwrap(), 11.0);
+    assert_eq!(db.query_one::<f64, _>("SELECT value FROM metrics WHERE id = 1", ()).unwrap(), 7.0);
+    assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM turns_uncorrected", ()).unwrap(), 1);
+    assert!(db.query("SELECT 1 FROM metrics_uncorrected", ()).is_err());
+}
+
+#[test]
+fn reopening_with_spend_marker_but_no_base_only_adds_the_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("file://{}?sync=full", dir.path().display());
+    let db = Database::open(&dsn).unwrap();
+    for sql in SCHEMA {
+        db.execute(sql, ()).unwrap();
+    }
+    db.execute("INSERT INTO turns (id, name, cost, context) VALUES (1, 'ann', 10.0, 0)", ()).unwrap();
+    db.execute("CREATE TABLE spend_correction (id INTEGER PRIMARY KEY)", ()).unwrap();
+    db.close().unwrap();
+
+    let db = Database::open(&dsn).unwrap();
+    init_schema(&db).unwrap();
+    assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM turns WHERE base IS NULL", ()).unwrap(), 1);
+    assert_eq!(db.query_one::<f64, _>("SELECT cost FROM turns WHERE id = 1", ()).unwrap(), 10.0);
+    assert!(db.query("SELECT 1 FROM turns_uncorrected", ()).is_err());
+}
+
+#[test]
 fn the_spend_kept_before_the_base_loses_its_restart_jumps_once() {
     let db = Database::open_in_memory().unwrap();
     // the tables as they were before the base
@@ -507,8 +618,21 @@ fn the_spend_kept_before_the_base_loses_its_restart_jumps_once() {
         }
         out
     };
-    for _ in 0..2 {
+    for start in 0..2 {
+        let live = || {
+            ["SELECT cost FROM turns ORDER BY id", "SELECT value FROM metrics ORDER BY id"]
+                .map(|sql| read(sql).into_iter().map(f64::to_bits).collect::<Vec<_>>())
+        };
+        let before = (start > 0).then(live);
+        if start > 0 {
+            // A completed migration from the version that wrote both backups
+            // without a marker must leave the live values bit-for-bit intact.
+            db.execute("DROP TABLE spend_correction", ()).unwrap();
+        }
         init_schema(&db).unwrap();
+        if let Some(before) = before {
+            assert_eq!(live(), before);
+        }
         // the jumps count $0, each turn after them the same less
         assert_eq!(read("SELECT cost FROM turns ORDER BY id"), [2.0, 0.0, 6.0, 0.5, 6.0, 6.5]);
         // task 7: alice's $6.00 to $6.50 from its claim to its done;

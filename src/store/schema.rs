@@ -169,13 +169,7 @@ pub fn init_schema(db: &Database) -> Result<()> {
         }
     }
     db.execute("CREATE INDEX IF NOT EXISTS tasks_report_seq ON tasks (report_seq)", ())?;
-    // what a member spent in the sessions it left, as its turn ended; as it
-    // is added, the spend kept before it is corrected
-    match db.execute("ALTER TABLE turns ADD COLUMN base FLOAT", ()) {
-        Ok(_) => correct_spend(db),
-        Err(stoolap::Error::DuplicateColumn) => Ok(()),
-        Err(e) => Err(e),
-    }?;
+    init_spend(db)?;
     openai_retention::init(db)
 }
 
@@ -201,37 +195,100 @@ pub fn table_rows(db: &Database) -> Result<Vec<(String, i64)>> {
 /// again, $5 to $75, where a turn costs cents to a dollar or two.
 const JUMP: f64 = 5.0;
 
+fn has_table(db: &Database, name: &str) -> Result<bool> {
+    match db.query(&format!("SELECT 1 FROM {name} LIMIT 0"), ()) {
+        Ok(_) => Ok(true),
+        Err(stoolap::Error::TableNotFound(_) | stoolap::Error::TableOrViewNotFound(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn init_spend(db: &Database) -> Result<()> {
+    let has_base = match db.query("SELECT base FROM turns LIMIT 0", ()) {
+        Ok(_) => true,
+        Err(stoolap::Error::ColumnNotFound(_)) => false,
+        Err(e) => return Err(e),
+    };
+    if !has_table(db, "spend_correction")? {
+        let tx = db.clone();
+        tx.execute("BEGIN", ())?;
+        let kept = (|| -> Result<_> {
+            let result = correct_spend(&tx, has_base)?;
+            tx.execute("CREATE TABLE spend_correction (id INTEGER PRIMARY KEY)", ())?;
+            tx.execute("COMMIT", ())?;
+            Ok(result)
+        })();
+        if kept.is_err() {
+            let _ = tx.execute("ROLLBACK", ());
+        }
+        let (skipped, unknown_metrics) = kept?;
+        if skipped > 0 || unknown_metrics {
+            crate::log!("collab: spend correction left {skipped} changed values alone; unknown metric boundary: {unknown_metrics}");
+        }
+    }
+    // ALTER ADD COLUMN is not rolled back by Stoolap. Add it only after the
+    // correction commits, so an interrupted new migration keeps its boundary.
+    if !has_base {
+        db.execute("ALTER TABLE turns ADD COLUMN base FLOAT", ())?;
+    }
+    Ok(())
+}
+
 /// Takes the restart jumps out of the spend kept before turns had a base,
 /// once: each member's turns, then the task and group costs measured on
 /// them since the first turn kept. What was there stays in
 /// turns_uncorrected and metrics_uncorrected.
-fn correct_spend(db: &Database) -> Result<()> {
+fn correct_spend(db: &Database, has_base: bool) -> Result<(usize, bool)> {
+    if !has_table(db, "turns_uncorrected")? {
+        let legacy = if has_base { "SELECT 1 FROM turns WHERE base IS NULL LIMIT 1" } else { "SELECT 1 FROM turns LIMIT 1" };
+        let mut rows = db.query(legacy, ())?;
+        if !rows.advance() {
+            return rows.error().map_or(Ok((0, false)), Err);
+        }
+        drop(rows);
+        let backup = if has_base {
+            "CREATE TABLE turns_uncorrected AS SELECT * FROM turns WHERE base IS NULL"
+        } else {
+            "CREATE TABLE turns_uncorrected AS SELECT *, CAST(NULL AS FLOAT) AS base FROM turns"
+        };
+        db.execute(backup, ())?;
+    }
+    let unknown_metrics = has_base && !has_table(db, "metrics_uncorrected")?;
+    if !has_base {
+        db.execute("CREATE TABLE metrics_uncorrected AS SELECT * FROM metrics", ())?;
+    }
     type At = chrono::DateTime<chrono::Utc>;
-    let mut turns: Vec<(i64, String, f64, At)> = Vec::new();
-    let mut rows = db.query("SELECT id, name, cost, at FROM turns ORDER BY id", ())?;
+    let mut turns = Vec::new();
+    let mut rows = db.query("SELECT b.id, b.name, b.cost, b.at, t.cost FROM turns_uncorrected b LEFT JOIN turns t ON t.id = b.id ORDER BY b.id", ())?;
     while rows.advance() {
         let r = rows.current_row();
         if let Some(at) = r.get(3).and_then(Value::as_timestamp) {
-            turns.push((int(r, 0), text(r, 1).to_owned(), r.get(2).and_then(Value::as_float64).unwrap_or(0.0), at));
+            turns.push((int(r, 0), text(r, 1).to_owned(), r.get(2).and_then(Value::as_float64).unwrap_or(0.0), at, r.get(4).and_then(Value::as_float64)));
         }
     }
     rows.error().map_or(Ok(()), Err)?;
-    let Some(first) = turns.first().map(|t| t.3) else { return Ok(()) };
-    db.execute("CREATE TABLE turns_uncorrected AS SELECT * FROM turns", ())?;
-    db.execute("CREATE TABLE metrics_uncorrected AS SELECT * FROM metrics", ())?;
+    let Some(first) = turns.first().map(|t| t.3) else { return Ok((0, unknown_metrics)) };
     // each member's spend in all at each of its turns, the jumps left out
     let mut spend: HashMap<String, Vec<(At, f64)>> = HashMap::new();
     let mut kept: HashMap<String, f64> = HashMap::new();
-    for (id, name, cost, at) in turns {
+    let mut skipped = 0;
+    for (id, name, cost, at, current) in turns {
         let before = kept.insert(name.clone(), cost).unwrap_or(0.0);
         // less than before: a member removed and added again starts at $0
         let turn = if cost < before { cost } else { cost - before };
         let line = spend.entry(name).or_default();
         let sum = line.last().map_or(0.0, |l| l.1) + if turn < JUMP { turn } else { 0.0 };
         line.push((at, sum));
-        if sum != cost {
-            db.execute("UPDATE turns SET cost = $1 WHERE id = $2", (sum, id))?;
+        if let Some(current) = current.filter(|&current| current != sum) {
+            if current == cost {
+                db.execute("UPDATE turns SET cost = $1 WHERE id = $2", (sum, id))?;
+            } else {
+                skipped += 1;
+            }
         }
+    }
+    if unknown_metrics {
+        return Ok((skipped, true));
     }
     let spent = |name: &str, t: At| spend.get(name).and_then(|l| l.iter().rev().find(|p| p.0 <= t)).map(|p| p.1);
     // who claimed each task first and when, who finished it and when
@@ -257,7 +314,11 @@ fn correct_spend(db: &Database) -> Result<()> {
     // done; a merge's group cost: what all spent since the merge before
     let mut fixed = Vec::new();
     let mut merged: Option<At> = None;
-    let mut rows = db.query("SELECT id, task, name, at FROM metrics WHERE name IN ('cost', 'group cost') ORDER BY id", ())?;
+    let mut rows = db.query(
+        "SELECT b.id, b.task, b.name, b.at, b.value, m.value FROM metrics_uncorrected b LEFT JOIN metrics m ON m.id = b.id \
+         WHERE b.name IN ('cost', 'group cost') ORDER BY b.id",
+        (),
+    )?;
     while rows.advance() {
         let r = rows.current_row();
         let (id, task) = (int(r, 0), int(r, 1));
@@ -273,12 +334,19 @@ fn correct_spend(db: &Database) -> Result<()> {
             since.map(|since| spend.keys().map(|n| spent(n, at).unwrap_or(0.0) - spent(n, since).unwrap_or(0.0)).sum())
         };
         if let Some(value) = value {
-            fixed.push((value.max(0.0), id));
+            let value = value.max(0.0);
+            if let Some(current) = r.get(5).and_then(Value::as_float64).filter(|&current| current != value) {
+                if r.get(4).and_then(Value::as_float64) == Some(current) {
+                    fixed.push((value, id));
+                } else {
+                    skipped += 1;
+                }
+            }
         }
     }
     rows.error().map_or(Ok(()), Err)?;
     for (value, id) in fixed {
         db.execute("UPDATE metrics SET value = $1 WHERE id = $2", (value, id))?;
     }
-    Ok(())
+    Ok((skipped, false))
 }
