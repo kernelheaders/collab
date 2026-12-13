@@ -3726,6 +3726,17 @@ fn a_branch_row_says_how_long_ago_short_and_a_title_without_whose() {
 }
 
 #[test]
+fn a_repository_diff_keeps_markers_but_not_credentials() {
+    let out = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,4 @@\n-ghp_0123456789abcdef\n+-----BEGIN PRIVATE KEY-----\n+private key body fixture\n+-----END PRIVATE KEY-----\n+safe\n";
+    let files = split_diff(out);
+    assert_eq!(files[0].2, "+4 −1");
+    assert_eq!(files[0].1.lines().count(), out.lines().count());
+    assert!(files[0].1.contains("-ghp_…[secret]\n") && files[0].1.contains("+…[secret]\n"), "{:?}", files[0]);
+    assert!(files[0].1.ends_with("+-----END PRIVATE KEY-----\n+safe\n"));
+    assert!(!files[0].1.contains("fixture"));
+}
+
+#[test]
 fn the_diff_panel_shows_a_file_at_a_time_and_the_verdict_buttons() {
     let out = "diff --git a/src/lex.rs b/src/lex.rs\nindex 1..2 100644\n--- a/src/lex.rs\n+++ b/src/lex.rs\n@@ -1,2 +1,2 @@\n-let a = 1;\n+let a = 2;\n+let b = 3;\ndiff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1 @@\n-old\n---\n";
     let files = split_diff(out);

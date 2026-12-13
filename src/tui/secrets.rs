@@ -16,6 +16,9 @@
 //! tool's result, a post, a member's text) with a key's body hidden, so a
 //! shot or an export leaks no key. The members' own context keeps them.
 
+mod stream;
+pub(super) use stream::Stream;
+
 /// Prefixes of the credentials whose body is hidden, longest first; true
 /// for the AWS ones, whose body is 16 capitals and digits.
 const PREFIXES: &[(&str, bool)] = &[
@@ -55,6 +58,14 @@ fn token(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
+fn key_body_valid(body: &str, aws: bool) -> bool {
+    if aws {
+        body.len() == BODY && body.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    } else {
+        body.len() >= BODY && body.bytes().any(|b| b.is_ascii_digit())
+    }
+}
+
 /// `s` with each credential's body hidden: a token after a known prefix,
 /// a Bearer token, a PEM private key's body, a URL's password.
 pub fn mask(s: &str) -> String {
@@ -77,17 +88,29 @@ pub fn mask(s: &str) -> String {
 /// A diff's lines, each masked, and a PEM private key's body lines hidden
 /// whole, as `mask` hides it in one text; the count of lines stays.
 pub fn mask_lines<'a>(lines: impl Iterator<Item = &'a mut String>) {
-    let mut key = false;
+    let mut mask = LineMask::default();
     for l in lines {
+        *l = mask.line(l);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LineMask {
+    key: bool,
+}
+
+impl LineMask {
+    pub(super) fn line(&mut self, l: &str) -> String {
         let t = l.trim();
-        if key && t.starts_with("-----END ") {
-            key = false;
-        } else if key {
-            HIDDEN.clone_into(l);
-        } else {
-            key = t.starts_with("-----BEGIN ") && t.ends_with("PRIVATE KEY-----");
-            *l = mask(l);
+        if self.key && t.starts_with("-----END ") {
+            self.key = false;
+            return mask(l);
         }
+        if self.key {
+            return HIDDEN.into();
+        }
+        self.key = t.starts_with("-----BEGIN ") && t.ends_with("PRIVATE KEY-----");
+        mask(l)
     }
 }
 
@@ -104,12 +127,8 @@ fn secret(rest: &str, at_word: bool) -> Option<(usize, usize)> {
         return None;
     }
     if rest.starts_with("-----BEGIN ") {
-        // the head line ends at a newline, or at a JSON text's escaped one
-        let head = rest.find("PRIVATE KEY-----")? + "PRIVATE KEY-----".len();
-        let after = rest[head..].trim_start_matches([' ', '\t']);
-        let nl = ["\n", "\r\n", "\\n", "\\r\\n"].into_iter().find(|nl| after.starts_with(nl))?;
-        let body = rest.len() - after.len() + nl.len();
-        if rest[..head].contains(['\n', '\\']) || rest[body..].starts_with(HIDDEN) {
+        let body = pem_body(rest)?;
+        if rest[body..].starts_with(HIDDEN) {
             return None;
         }
         // to the END line's last dash, or all of it if cut before
@@ -124,13 +143,15 @@ fn secret(rest: &str, at_word: bool) -> Option<(usize, usize)> {
         let body = rest.strip_prefix(p)?;
         let n = body.find(|c: char| !token(c)).unwrap_or(body.len());
         let body = &body[..n];
-        let fits = if aws {
-            n == BODY && body.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        } else {
-            n >= BODY && body.bytes().any(|b| b.is_ascii_digit())
-        };
-        fits.then_some((p.len(), p.len() + n))
+        key_body_valid(body, aws).then_some((p.len(), p.len() + n))
     })
+}
+
+fn pem_body(rest: &str) -> Option<usize> {
+    let head = rest.find("PRIVATE KEY-----")? + "PRIVATE KEY-----".len();
+    let after = rest[head..].trim_start_matches([' ', '\t']);
+    let nl = ["\n", "\r\n", "\\n", "\\r\\n"].into_iter().find(|nl| after.starts_with(nl))?;
+    (!rest[..head].contains(['\n', '\\'])).then_some(rest.len() - after.len() + nl.len())
 }
 
 #[cfg(test)]

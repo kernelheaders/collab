@@ -1563,6 +1563,41 @@ fn the_same_call_with_the_same_result_three_times_is_a_loop_its_hook_refuses() {
 }
 
 #[test]
+fn split_credentials_are_hidden_before_text_and_after_interruption() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::offline(&["alice", "bob"]);
+    app.paths.data = dir.path().to_path_buf();
+    for (member, piece) in [(0, "before gh"), (0, "p_fixture"), (1, "other member"), (0, "0123456789abcdef"), (0, " after")] {
+        app.agent_event(member, AgentEvent::Delta(piece.into()));
+        assert!(app.entries.iter().all(|e| !e.text.contains("fixture") && !e.detail.contains("fixture")));
+        app.keep().unwrap();
+        assert!(!std::fs::read_to_string(dir.path().join(STREAM_FILE)).unwrap().contains("fixture"));
+    }
+    app.agent_event(0, AgentEvent::Delta(" and Bearer somepartial".into()));
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: String::new(), retry: Never });
+    assert!(app.entries.iter().any(|e| e.text == "before ghp_…[secret] after and Bearer …[secret]" && e.text == e.detail));
+    assert!(app.entries.iter().any(|e| e.text == "other member"));
+    app.keep().unwrap();
+    let saved = std::fs::read_to_string(dir.path().join(STREAM_FILE)).unwrap();
+    assert!(saved.contains(secrets::HIDDEN) && !saved.contains("fixture") && !saved.contains("somepartial"));
+}
+
+#[test]
+fn a_discarded_attempt_cannot_carry_mask_state_into_a_retry() {
+    use agents::ApiAttempt::{Begin, Commit, Discard};
+    let mut app = app();
+    app.agent_event(0, AgentEvent::ApiAttempt(Begin));
+    app.agent_event(0, AgentEvent::Delta("key ghp_fixture".into()));
+    app.agent_event(0, AgentEvent::ApiAttempt(Discard(None)));
+    app.agent_event(0, AgentEvent::ApiAttempt(Begin));
+    app.agent_event(0, AgentEvent::Delta("retry0123456789 succeeded".into()));
+    assert_eq!(app.entries.last().unwrap().text, "retry0123456789 succeeded");
+    app.agent_event(0, AgentEvent::Text("retry0123456789 succeeded".into()));
+    app.agent_event(0, AgentEvent::ApiAttempt(Commit));
+    assert!(app.entries.iter().all(|e| !e.text.contains("fixture") && !e.detail.contains("fixture")));
+}
+
+#[test]
 fn a_key_in_a_call_its_result_or_a_members_text_is_hidden_on_screen() {
     let key = "ghp_0123456789abcdefABCDEF0123456789abcd";
     let mut app = app();

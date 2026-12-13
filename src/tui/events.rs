@@ -290,6 +290,9 @@ impl App {
             self.runs[i] = None;
             return;
         }
+        if matches!(attempt, ApiAttempt::Discard(_)) {
+            self.live_masks[i] = secrets::Stream::default();
+        }
         let a = &mut self.agents[i];
         a.api_wait = match attempt {
             ApiAttempt::Discard(Some(until)) => Some((until, u64::MAX, String::new())),
@@ -325,6 +328,20 @@ impl App {
             }
         }
         self.tick_api_waits();
+    }
+
+    fn append_delta(&mut self, i: usize, name: &str, safe: String) {
+        match self.live[i] {
+            Some(ix) => {
+                self.entries[ix].text.push_str(&safe);
+                self.entries[ix].detail.push_str(&safe);
+            }
+            None if safe.trim().is_empty() => {}
+            None => {
+                self.live[i] = Some(self.entry(name, Some(i), Kind::Text, safe.clone(), safe));
+                self.runs[i] = None;
+            }
+        }
     }
 
     /// Keep a member's notice separate from its work in the Tern stream.
@@ -413,22 +430,15 @@ impl App {
                 self.usages.insert(name, u);
                 self.its_model(i);
             }
-            AgentEvent::Delta(d) => match self.live[i] {
-                Some(ix) => {
-                    self.entries[ix].text.push_str(&d);
-                    self.entries[ix].detail.push_str(&d);
-                }
-                None if d.trim().is_empty() => {}
-                None => {
-                    self.live[i] = Some(self.entry(&name, Some(i), Kind::Text, d.clone(), d));
-                    self.runs[i] = None;
-                }
-            },
+            AgentEvent::Delta(d) => {
+                let safe = self.live_masks[i].push_owned(d);
+                self.append_delta(i, &name, safe);
+            }
             AgentEvent::Text(t) => {
+                self.live_masks[i] = secrets::Stream::default();
                 // the whole text takes the place of the one written so far
                 let ix = match self.live[i].take() {
                     Some(ix) => {
-                        // its deltas showed a key a moment; the whole hides it
                         let t = secrets::mask(&t);
                         self.entries[ix].text.clone_from(&t);
                         self.entries[ix].detail = t;
@@ -754,6 +764,8 @@ impl App {
             }
             AgentEvent::Window(window) => self.agents[i].window = window,
             AgentEvent::TurnEnd { is_error, cost, window, error, retry } => {
+                let safe = self.live_masks[i].finish();
+                self.append_delta(i, &name, safe);
                 self.surface.member_failures.remove(&i);
                 let a = &mut self.agents[i];
                 let read_quota = a.harness.features().billing == harness::Billing::Quota && !a.stopped && !self.waiting && !self.paused;
@@ -1194,6 +1206,8 @@ impl App {
                 }
             }
             e @ (AgentEvent::Exited | AgentEvent::LaunchFailed(_)) => {
+                let safe = self.live_masks[i].finish();
+                self.append_delta(i, &name, safe);
                 let report = self.report_turn_ended(&name, false);
                 self.remove_sign_in_waiter(i);
                 let launch_failed = if let AgentEvent::LaunchFailed(why) = e {

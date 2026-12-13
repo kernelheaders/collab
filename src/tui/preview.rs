@@ -54,6 +54,7 @@ impl App {
             turns: vec![(false, None); names.len()],
             runs: vec![None; names.len()],
             live: vec![None; names.len()],
+            live_masks: (0..names.len()).map(|_| Default::default()).collect(),
             input: Prompt::default(),
             sel: None,
             detail: None,

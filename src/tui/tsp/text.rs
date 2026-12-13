@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 
 use super::*;
 use crate::runtime::hub::About;
-use crate::tui::{DiffFile, Entry};
+use crate::tui::{DiffFile, Entry, secrets};
 
 /// The task and its title of a notice of one added or claimed: "@ann
 /// added task 164 (part of 72): Lexer" or "@ann claimed task 1: Lexer".
@@ -154,6 +154,7 @@ pub(super) fn split_diff(out: &str) -> Vec<DiffFile> {
     let mut files = Vec::new();
     let (mut add, mut del) = (0, 0);
     let mut file: Option<(String, String)> = None;
+    let (mut old, mut new) = (secrets::LineMask::default(), secrets::LineMask::default());
     // past the file's first @@: "---" there is a line taken out
     let mut hunk = false;
     let mut close = |file: Option<(String, String)>, add: &mut usize, del: &mut usize| {
@@ -166,8 +167,9 @@ pub(super) fn split_diff(out: &str) -> Vec<DiffFile> {
         if let Some(head) = l.strip_prefix("diff --git ") {
             close(file.take(), &mut add, &mut del);
             let path = head.trim_end().rsplit_once(" b/").map_or(head.trim_end(), |(_, p)| p);
-            file = Some((path.to_owned(), String::new()));
+            file = Some((secrets::mask(path), String::new()));
             hunk = false;
+            (old, new) = (secrets::LineMask::default(), secrets::LineMask::default());
         } else if l.starts_with("@@") {
             hunk = true;
         } else if hunk && l.starts_with('+') {
@@ -176,7 +178,23 @@ pub(super) fn split_diff(out: &str) -> Vec<DiffFile> {
             del += 1;
         }
         if let Some((_, patch)) = &mut file {
-            patch.push_str(l);
+            let (line, nl) = l.strip_suffix('\n').map_or((l, ""), |s| (s, "\n"));
+            let marker = if hunk { line.as_bytes().first().copied() } else { None };
+            let safe = match marker {
+                Some(b'+') => new.line(&line[1..]),
+                Some(b'-') => old.line(&line[1..]),
+                Some(b' ') => {
+                    let a = old.line(&line[1..]);
+                    let b = new.line(&line[1..]);
+                    if a == secrets::HIDDEN { a } else { b }
+                }
+                _ => secrets::mask(line),
+            };
+            if let Some(mark @ (b'+' | b'-' | b' ')) = marker {
+                patch.push(char::from(mark));
+            }
+            patch.push_str(&safe);
+            patch.push_str(nl);
         }
     }
     close(file, &mut add, &mut del);
