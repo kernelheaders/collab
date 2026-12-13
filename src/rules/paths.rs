@@ -15,6 +15,16 @@ pub(super) fn closed(data: &Path, name: Option<&str>, cwd: &Path, tool: &str, in
     if let Some(settings) = read.and_then(|p| private_settings(data, &cwd.join(p))) {
         return Some(settings.message(false));
     }
+    // Grep reads every file under its path; Glob names them only. A link
+    // is followed: one call of a tool can afford it
+    if tool != "Glob"
+        && let Some(at) = read.map(|p| cwd.join(p))
+    {
+        let creds = credentials(data);
+        if credential(&creds, &at, tool == "Grep") || real(&at, 0).is_some_and(|r| credential(&creds, &r, tool == "Grep")) {
+            return Some(CREDENTIALS.into());
+        }
+    }
     let paths = match tool {
         "Edit" | "Write" | "MultiEdit" => vec![input["file_path"].as_str()?],
         "NotebookEdit" => vec![input["notebook_path"].as_str()?],
@@ -35,6 +45,12 @@ fn not_yours(at: &Path) -> String {
 /// Code member's Edit or Write of one is asked of the person, not refused.
 /// `env/` is not one of them: a key in it would show on the card.
 const PERSON_FILES: [&str; 6] = ["check", "check-timeout", "rules", "roles", "allowed", "DESIGN.md"];
+
+/// Whether a path's part names one of `PERSON_FILES` or a trust record:
+/// what a write to a path that collab cannot resolve may reach.
+pub(super) fn collab_name(part: &str) -> bool {
+    PERSON_FILES.contains(&part) || part == crate::trust::FILE || part == crate::trust::PENDING_FILE
+}
 
 /// What a refusal of a shell write to one of `PERSON_FILES` adds, for a
 /// Claude Code member: the edit tools ask the person.
@@ -151,6 +167,67 @@ pub(super) fn private_settings(data: &Path, at: &Path) -> Option<PrivateSettings
         mcp_settings_path(path).then_some(PrivateSettings::Mcp)
     };
     read(&lexical(at)).or_else(|| real(at, 0).and_then(|path| read(&path)))
+}
+
+pub(super) const CREDENTIALS: &str = "Only the person can read collab's credentials. Ask the person for what you need from them.";
+
+/// The names `credentials` are kept under: the members' env files in the
+/// data, then the OpenAI key, the sign-in and the MCP servers' settings
+/// and tokens in collab's home.
+pub(super) const CREDENTIAL_NAMES: [&str; 4] = ["env", crate::harness::openai::api_key::FILE, crate::harness::openai::oauth::FILE, "mcp"];
+
+/// Where collab keeps credentials, for the data `data`.
+pub(super) fn credentials(data: &Path) -> Vec<PathBuf> {
+    let [env, in_home @ ..] = CREDENTIAL_NAMES;
+    let mut out = vec![data.join(env)];
+    if let Ok(home) = crate::platform::paths::collab_home() {
+        out.extend(in_home.map(|f| home.join(f)));
+    }
+    out
+}
+
+/// Whether `at`, as written, is one of `creds` or in one; for a
+/// `recursive` read, also one that holds one. A shell command is judged
+/// as written, at no file system cost per word: a link to a credential
+/// is made only by a call that names it (`ln`), which this refuses.
+pub(super) fn credential(creds: &[PathBuf], at: &Path, recursive: bool) -> bool {
+    let at = lexical(at);
+    creds.iter().any(|c| under(&at, c) || (recursive && under(c, &at)))
+}
+
+/// Whether a glob, in directory `dir` with its first part `pattern`,
+/// reaches one of `creds`: names it, or, for a `recursive` read, one that
+/// holds it. `~/tern-*` reaches no `~/.collab`.
+pub(super) fn credential_glob(creds: &[PathBuf], dir: &Path, pattern: &str, recursive: bool) -> bool {
+    let dir = lexical(dir);
+    credential(creds, &dir, false)
+        || creds.iter().any(|c| {
+            let next = c.strip_prefix(&dir).ok().and_then(|rest| rest.components().next()).and_then(|n| n.as_os_str().to_str());
+            next.is_some_and(|n| glob(pattern, n) && (recursive || dir.join(n) == *c))
+        })
+}
+
+/// Whether shell glob `pattern` matches file name `name`: `*` and `?` as
+/// the shell has them, a `[class]` as any one character, and no leading
+/// dot matched by a wildcard.
+fn glob(pattern: &str, name: &str) -> bool {
+    fn from(p: &[char], n: &[char]) -> bool {
+        match p.split_first() {
+            None => n.is_empty(),
+            Some(('*', rest)) => (0..=n.len()).any(|i| from(rest, &n[i..])),
+            Some(('?', rest)) => !n.is_empty() && from(rest, &n[1..]),
+            Some(('[', rest)) if rest.contains(&']') => {
+                let end = rest.iter().position(|c| *c == ']').unwrap_or_default();
+                !n.is_empty() && from(&rest[end + 1..], &n[1..])
+            }
+            Some(('\\', [c, rest @ ..])) => n.first() == Some(c) && from(rest, &n[1..]),
+            Some((c, rest)) => n.first() == Some(c) && from(rest, &n[1..]),
+        }
+    }
+    if name.starts_with('.') && !pattern.starts_with('.') {
+        return false;
+    }
+    from(&pattern.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
 }
 
 /// Whether path `at`, as given (../ and all), is collab's or another

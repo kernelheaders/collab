@@ -2,7 +2,8 @@ use super::{command_at, program, texts};
 
 /// A shell command's words and operators, as far as a redirect's target
 /// needs: quotes keep a word whole, a heredoc's body is left out, a
-/// digit before `>` (2>) is part of the operator, and `>&` takes its fd. A
+/// digit before `>` (2>) is part of the operator, and `>&` takes its fd (a
+/// `>&` with no fd after it is a file's redirect, as `&>` is). A
 /// word says whether any of it was quoted.
 pub(super) enum Word {
     Text(String, bool),
@@ -97,10 +98,14 @@ pub(super) fn shell_words_with_patches(command: &str, mut patch: impl FnMut(&str
                     chars.next();
                 }
                 match op.as_str() {
-                    // >&2, >&-: an fd, no file
+                    // >&2, >&-: an fd, no file; >& file is &>'s
                     ">&" => {
-                        while chars.peek().is_some_and(|n| n.is_ascii_digit() || *n == '-') {
-                            chars.next();
+                        let mut fd = false;
+                        while chars.next_if(|n| n.is_ascii_digit() || *n == '-').is_some() {
+                            fd = true;
+                        }
+                        if !fd {
+                            out.push(Word::Op(op));
                         }
                     }
                     "<<" | "<<-" => {

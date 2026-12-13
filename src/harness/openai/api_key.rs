@@ -25,7 +25,7 @@ use super::auth::{Failure, Login, SERVICE};
 use super::oauth;
 use crate::harness::http;
 
-const FILE: &str = "openai-api-key.json";
+pub(crate) const FILE: &str = "openai-api-key.json";
 const MAX_MODELS: usize = 8 << 20;
 const IDLE: Duration = Duration::from_secs(30);
 pub const ENV: &str = "OPENAI_API_KEY";

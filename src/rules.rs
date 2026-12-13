@@ -22,6 +22,12 @@
 //! refused with MESSAGE; an empty TEXT refuses every call of TOOL. For Bash
 //! the input is its command, for another tool its arguments as JSON. Lines
 //! starting with `#` and blank lines are left out.
+//!
+//! What collab checks itself guards against a member's mistake and its
+//! shortcut (sed -i for an edit, a redirect into collab's files), not
+//! against a member set on getting past it: a script in /tmp can do what
+//! no command line shows. Collab's credentials are the one hard line: no
+//! member call reads them, by any tool or path (`paths::credentials`).
 
 use std::path::{Path, PathBuf};
 
@@ -33,7 +39,10 @@ use loop_guard::looped;
 pub use loop_guard::{LOOP, call_key, keep_loop};
 pub use paths::asked;
 pub(crate) use paths::in_tree;
-use paths::{ASK_HINT, closed, lexical, mcp_settings_message, own_tree, patched, person_file, private_settings, resolve, shut, under};
+use paths::{
+    ASK_HINT, CREDENTIAL_NAMES, CREDENTIALS, closed, collab_name, credential, credential_glob, credentials, lexical, mcp_settings_message, own_tree, patched,
+    person_file, private_settings, resolve, shut, under,
+};
 use shell::{Word, read_group, shell_words, shell_words_with_patches, simple_group_source, starts};
 
 pub const FILE: &str = "rules";
@@ -117,14 +126,21 @@ pub(crate) fn read_exception(command: &str, mode: &str) -> Option<String> {
     let (mut git_setting, mut cargo_setting) = (None, None);
     for cmd in words.split(|w| matches!(w, Word::Op(op) if starts(op))) {
         let to_file = cmd.iter().enumerate().any(|(i, w)| {
-            matches!(w, Word::Op(op) if matches!(op.as_str(), ">" | ">>" | ">|" | "&>" | "&>>"))
+            matches!(w, Word::Op(op) if matches!(op.as_str(), ">" | ">>" | ">|" | "&>" | "&>>" | ">&"))
                 && !matches!(cmd.get(i + 1), Some(Word::Text(t, _)) if t == "/dev/null")
         });
         if to_file {
             return Some(not_read());
         }
         let args = texts(cmd);
+        if split_env(&args).is_some() {
+            return Some("env -S is not a read: it runs its string as a command".into());
+        }
         let start = command_at(&args);
+        // PATH=tools cat, LD_PRELOAD=x ls: no read, set before it or alone
+        if let Some(key) = args[..start].iter().filter_map(|a| a.split_once('=')).map(|(key, _)| key).find(|key| loads_code(key)) {
+            return Some(format!("{key} is not a read: it can make a program load another"));
+        }
         let Some(first) = args.get(start) else {
             let keys = || args.iter().filter_map(|a| a.split_once('=')).map(|(key, _)| key);
             git_setting = git_setting.or_else(|| keys().find(|key| read_override("git", key)));
@@ -179,6 +195,9 @@ fn runs(command: &str, depth: u32) -> Option<String> {
     let mut vars: Vec<(&str, &str)> = Vec::new();
     words.split(|w| matches!(w, Word::Op(op) if starts(op))).enumerate().find_map(|(i, cmd)| {
         let mut args = texts(cmd);
+        if let Some(inner) = split_env(&args).filter(|_| depth < 3) {
+            return runs(&inner, depth + 1);
+        }
         let at = command_at(&args);
         if at == args.len() {
             vars.extend(args.iter().filter_map(|a| a.split_once('=')));
@@ -585,10 +604,11 @@ fn stash_popped(args: &[&str]) -> bool {
 
 /// Why member `name`'s Bash `command` at `cwd` is refused: it writes a file
 /// in its worktree (or in collab's data `data`) with a redirect (`>`, `>>`,
-/// `&>`) or `tee`, a change no Edit shows, as `sed -i` is. A leading `~`,
-/// `$HOME` (`home`) or a variable set earlier in the command is put in
-/// first. Writing to /dev/null, outside the tree (/tmp) or to another
-/// variable's path goes on;
+/// `&>`, `>& file`) or `tee`, a change no Edit shows, as `sed -i` is. A
+/// leading `~`, `$HOME` (`home`), `$PWD`, or a variable set earlier in the
+/// command or in this process's environment is put in first. Writing to
+/// /dev/null, outside the tree (/tmp) or to a path this cannot resolve goes
+/// on, unless that path climbs (..) or names a file of collab's;
 /// so does fd plumbing (`2>&1`) and what a heredoc's body, a quote or a
 /// comment holds. A `cd` in the command moves where a relative path is.
 /// What `bash -c` or `eval` runs is read too, and a `cp` or `mv` into
@@ -599,11 +619,13 @@ fn redirected(data: &Path, name: Option<&str>, cwd: &Path, home: Option<&Path>, 
     writes(data, own.as_deref(), cwd, home, Some(cwd.to_path_buf()), command, 0)
 }
 
-/// Word `t` with a leading `~`, `$HOME`, `${HOME}` or `$NAME` set earlier
-/// in the command (`vars`) put in, as the shell would; none when it starts
-/// with a variable this cannot tell. On Windows
-/// `$USERPROFILE` is the home too, and Git Bash's /c/ is C:/.
-fn expand(t: &str, vars: &[(String, String)], home: Option<&Path>) -> Option<String> {
+/// Word `t` with a leading `~`, `$HOME`, `${HOME}` or `$NAME` put in, as
+/// the shell would: a NAME set earlier in the command (`vars`, where
+/// `$PWD` and `$OLDPWD` follow its cd, none when this cannot tell where;
+/// before one, `$PWD` is `pwd`), else the one in this process's
+/// environment. None when it starts with a variable this cannot tell. On
+/// Windows `$USERPROFILE` is the home too, and Git Bash's /c/ is C:/.
+fn expand(t: &str, vars: &[(String, Option<String>)], home: Option<&Path>, pwd: Option<&Path>) -> Option<String> {
     let home = || home.map(|h| h.to_string_lossy().into_owned());
     let t = if t == "~" || t.starts_with("~/") {
         format!("{}{}", home()?, &t[1..])
@@ -613,15 +635,13 @@ fn expand(t: &str, vars: &[(String, String)], home: Option<&Path>) -> Option<Str
             None => v.split_at(v.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(v.len())),
         };
         let homes = |var: &str| var == "HOME" || cfg!(windows) && var == "USERPROFILE";
-        let value = vars.iter().rev().find(|(n, _)| n == var).map(|(_, v)| v.clone()).or_else(|| {
-            if homes(var) {
-                home()
-            } else if var == "COLLAB_HOME" {
-                std::env::var(var).ok()
-            } else {
-                None
-            }
-        })?;
+        let value = match vars.iter().rev().find(|(n, _)| n == var) {
+            Some((_, v)) => v.clone(),
+            None if homes(var) => home(),
+            None if var == "PWD" => pwd.map(|p| p.to_string_lossy().into_owned()),
+            None if var.is_empty() || var == "OLDPWD" => None,
+            None => std::env::var(var).ok(),
+        }?;
         value + rest
     } else {
         t.to_owned()
@@ -644,12 +664,31 @@ fn drive(t: String) -> String {
 /// this cannot tell ($dir, ~, -).
 #[allow(clippy::too_many_arguments)]
 fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut here: Option<PathBuf>, command: &str, depth: u32) -> Option<String> {
-    // the variables the command set so far (A=../../rules; rm $A)
-    let mut vars: Vec<(String, String)> = Vec::new();
+    // the variables the command set so far (A=../../rules; rm $A), and
+    // where its cd took $PWD and $OLDPWD; before one, $PWD is `here`
+    let mut vars: Vec<(String, Option<String>)> = Vec::new();
+    let shown = |here: &Option<PathBuf>| here.as_ref().map(|h| h.to_string_lossy().into_owned());
+    let cred_paths = std::cell::OnceCell::new();
+    let creds = || cred_paths.get_or_init(|| credentials(data));
+    // whether `here` is in a place named as one of the credentials
+    let credential_name = |part: &str| CREDENTIAL_NAMES.contains(&part);
+    let held = |here: &Option<PathBuf>| here.as_ref().is_some_and(|h| h.iter().any(|part| part.to_str().is_some_and(credential_name)));
+    let mut inside = held(&here);
+    // whether word `t` may name a credential, at no cost for most: its
+    // name is one, a variable, ~ or a glob is put in first, or `here` is in one
+    let named = |inside: bool, t: &str| {
+        inside
+            || t.starts_with('$')
+            || t.starts_with('~')
+            || t.contains('*')
+            || t.contains('?')
+            || t.contains('[')
+            || CREDENTIAL_NAMES.iter().any(|n| t.contains(n)) && t.split(['/', '\\']).any(credential_name)
+    };
     // where `t` from `here` is, when it is a file this can tell
-    let at = |here: &Option<PathBuf>, t: &str, vars: &[(String, String)]| {
-        let t = expand(t, vars, home)?;
-        if t.starts_with("/dev/") || t.starts_with(['~', '$']) {
+    let at = |here: &Option<PathBuf>, t: &str, vars: &[(String, Option<String>)]| {
+        let t = expand(t, vars, home, here.as_deref())?;
+        if t.starts_with("/dev/") || t.starts_with(['~', '$', '`']) {
             return None;
         }
         // a glob reaches what is under the part before it (~/.collab/*/*/rules)
@@ -664,6 +703,21 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
             None if Path::new(&t).is_absolute() => Some(PathBuf::from(t)),
             None => None,
         }
+    };
+    // a write to where this cannot tell (a variable it cannot put in, a
+    // $(…) or `…`, a relative path after a cd it cannot follow) is
+    // refused only when it climbs (..) or names a file of collab's:
+    // `> "$f.out"` and `rm $TMPDIR/x` go on
+    let blind = |here: &Option<PathBuf>, t: &str, vars: &[(String, Option<String>)]| {
+        let unknown = match t.chars().next() {
+            Some('`') => true,
+            Some('$') => expand(t, vars, home, here.as_deref()).is_none(),
+            _ => here.is_none() && !t.starts_with('~') && !Path::new(t).is_absolute(),
+        };
+        unknown && t.split(['/', '\\']).any(|part| part == ".." || collab_name(part))
+    };
+    let unplaced = |step: usize, name: &str, t: &str| {
+        format!("Command {step} ({name}) writes to {t}. Collab cannot resolve that path, and it can reach collab's files. Name the path without a variable")
     };
     let ours = |at: &Path| {
         let at = lexical(at);
@@ -698,11 +752,18 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         remaining = &remaining[(n + 1).min(remaining.len())..];
         for (i, w) in cmd.iter().enumerate() {
             if let (Word::Op(op), Some(Word::Text(t, _))) = (w, cmd.get(i + 1))
-                && matches!(op.as_str(), "<" | ">" | ">>" | ">|" | "&>" | "&>>")
-                && let Some(a) = at(&here, t, &vars)
+                && matches!(op.as_str(), "<" | ">" | ">>" | ">|" | "&>" | "&>>" | ">&")
             {
+                if op != "<" && blind(&here, t, &vars) {
+                    let args = texts(cmd);
+                    return Some(unplaced(step + 1, args.get(command_at(&args)).map_or("redirect", |p| program(p)), t));
+                }
+                let Some(a) = at(&here, t, &vars) else { continue };
                 if let Some(settings) = private_settings(data, &a) {
                     return Some(settings.message(false));
+                }
+                if named(inside, t) && credential(creds(), &a, false) {
+                    return Some(CREDENTIALS.into());
                 }
                 if op != "<" && ours(&a) {
                     return Some(refused(t, &a));
@@ -710,13 +771,20 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
             }
         }
         let args = texts(cmd);
+        // what env -S runs is held as a shell's -c is
+        if let Some(inner) = split_env(&args).filter(|_| depth < 3) {
+            if let Some(why) = writes(data, own, cwd, home, here.clone(), &inner, depth + 1) {
+                return Some(why);
+            }
+            continue;
+        }
         let start = command_at(&args);
         // only assignments: what a later $NAME is
         if start == args.len() {
             for (n, v) in args.iter().filter_map(|a| a.split_once('=')) {
                 // D=~/.collab/p: what ~ or $HOME is, as the shell puts it in
-                let v = expand(v, &vars, home).unwrap_or_else(|| v.to_owned());
-                vars.push((n.to_owned(), v));
+                let v = expand(v, &vars, home, here.as_deref()).unwrap_or_else(|| v.to_owned());
+                vars.push((n.to_owned(), Some(v)));
             }
             continue;
         }
@@ -724,6 +792,16 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         step += 1;
         let name = program(first);
         let read_only = reads(name, rest);
+        let written: Vec<&str> = match name {
+            "tee" => rest.iter().copied().filter(|t| !t.starts_with('-')).collect(),
+            "cp" => copied_to(rest).into_iter().collect(),
+            _ if ps_writer(name) => ps_written(rest).into_iter().collect(),
+            _ if known_write(name, rest) => rest.iter().copied().flat_map(paths).filter(|t| !t.starts_with('-')).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(t) = written.into_iter().find(|t| blind(&here, t, &vars)) {
+            return Some(unplaced(step, name, t));
+        }
         if (matches!(name, "cd" | "cp" | "dd" | "tar" | "zip") || (read_only && !matches!(name, "cargo" | "git" | "echo" | "printf")))
             && let Some(settings) = rest
                 .iter()
@@ -735,11 +813,33 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         {
             return Some(settings.message(false));
         }
+        // a credential read, or a directory that holds one read whole; a
+        // name printed or listed reads none
+        let deep = recursive(name, rest);
+        let names = matches!(name, "echo" | "printf" | "ls" | "stat" | "test" | "[" | "realpath" | "readlink" | "basename" | "dirname" | "du" | "find" | "cd");
+        let reaches = |t: &str| match t.find(['*', '?', '[']) {
+            None => at(&here, t, &vars).is_some_and(|p| credential(creds(), &p, deep)),
+            // a glob reaches only what it matches
+            Some(g) => {
+                let cut = t[..g].rfind('/').map_or(0, |s| s + 1);
+                let pattern = t[cut..].split('/').next().unwrap_or_default();
+                at(&here, &t[..cut], &vars).is_some_and(|dir| credential_glob(creds(), &dir, pattern, deep))
+            }
+        };
+        if (!names || deep) && args.iter().copied().flat_map(paths).filter(|t| !t.starts_with('-') && (deep || named(inside, t))).any(reaches) {
+            return Some(format!("Command {step} ({name}): {CREDENTIALS}"));
+        }
         let effect = read_option(name, prefix, rest)
             .or_else(|| vars.iter().find(|(key, _)| read_override(name, key)).map(|(key, _)| (key.as_str(), "can change how the program runs")));
         match name {
             // a cd with no directory goes home; cd - goes where this cannot tell
-            "cd" => here = rest.first().map_or(home.map(Path::to_path_buf), |t| if t.starts_with('-') { None } else { at(&here, t, &vars) }),
+            "cd" => {
+                let to = rest.first().map_or(home.map(Path::to_path_buf), |t| if t.starts_with('-') { None } else { at(&here, t, &vars) });
+                vars.push(("OLDPWD".into(), shown(&here)));
+                vars.push(("PWD".into(), shown(&to)));
+                inside = held(&to);
+                here = to;
+            }
             "tee" => {
                 for t in rest.iter().filter(|t| !t.starts_with('-')) {
                     if let Some(a) = at(&here, t, &vars) {
@@ -857,6 +957,148 @@ fn known_write(name: &str, rest: &[&str]) -> bool {
                 .is_ok_and(|(sub, _)| matches!(sub, "add" | "checkout" | "commit" | "fetch" | "merge" | "rebase" | "reset" | "restore" | "switch")))
 }
 
+/// Whether program `name` with words `rest` reads every file under a
+/// directory: a credential file in one it is given is read too.
+fn recursive(name: &str, rest: &[&str]) -> bool {
+    let given = |long: &[&str], short: &[char]| rest.iter().any(|a| long.iter().any(|l| a.starts_with(l)) || short.iter().any(|&c| short_has(a, c)));
+    match name {
+        "grep" | "egrep" | "fgrep" | "zgrep" => given(&["--recursive", "--dereference-recursive", "--directories=recurse"], &['r', 'R']),
+        "cp" | "scp" => given(&["--recursive", "--archive"], &['r', 'R', 'a']),
+        "find" => rest.iter().any(|a| a.starts_with("-exec") || a.starts_with("-ok")),
+        // tar and bsdtar read what they create an archive of (c, r, u)
+        "tar" | "bsdtar" => {
+            rest.iter().any(|a| matches!(*a, "--create" | "--append" | "--update") || ['c', 'r', 'u'].into_iter().any(|c| short_has(a, c)))
+                || rest.first().is_some_and(|a| !a.starts_with('-') && a.contains(['c', 'r', 'u']))
+        }
+        "rg" | "ag" | "ack" | "zip" | "7z" | "rsync" => true,
+        _ => false,
+    }
+}
+
+/// Whether setting `key` before a program can make it load or run another:
+/// its search path, the dynamic loader's, a shell's startup file, or a
+/// reader's preprocessor or configuration.
+fn loads_code(key: &str) -> bool {
+    key == "PATH"
+        || key.starts_with("LD_")
+        || key.starts_with("DYLD_")
+        || matches!(key, "BASH_ENV" | "ENV" | "GCONV_PATH" | "LESSOPEN" | "LESSCLOSE" | "RIPGREP_CONFIG_PATH" | "BAT_CONFIG_PATH" | "BAT_PAGER")
+}
+
+/// The command env's -S (--split-string) runs in a command's words `args`:
+/// its string, then the words after it.
+fn split_env(args: &[&str]) -> Option<String> {
+    let prefix = &args[..command_at(args)];
+    let env = prefix.iter().position(|a| program(a) == "env")?;
+    let mut it = args[env + 1..].iter();
+    while let Some(a) = it.next() {
+        let string = match *a {
+            "-S" | "--split-string" => it.next()?.to_string(),
+            a if a.starts_with("--split-string=") => a["--split-string=".len()..].to_owned(),
+            a if a.starts_with("-S") => a[2..].to_owned(),
+            a if a.starts_with('-') || a.contains('=') => continue,
+            _ => return None,
+        };
+        return Some(it.fold(string, |s, w| s + " " + w));
+    }
+    None
+}
+
+/// Whether sed's `args` run a command: GNU sed's `e` command or `s`'s `e`
+/// flag in a script, or a script from a file (-f), which this cannot read.
+fn sed_runs(args: &[&str]) -> bool {
+    let (mut scripts, mut first) = (Vec::new(), None);
+    let mut it = args.iter().copied();
+    while let Some(a) = it.next() {
+        if a == "--expression" {
+            scripts.extend(it.next());
+        } else if let Some(script) = a.strip_prefix("--expression=") {
+            scripts.push(script);
+        } else if a == "--file" || a.starts_with("--file=") {
+            return true;
+        } else if let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty() && !f.starts_with('-')) {
+            for (i, c) in flags.char_indices() {
+                let joined = &flags[i + 1..];
+                match c {
+                    'f' => return true,
+                    'e' if joined.is_empty() => scripts.extend(it.next()),
+                    'e' => scripts.push(joined),
+                    'l' if joined.is_empty() => {
+                        it.next();
+                    }
+                    _ => continue,
+                }
+                break;
+            }
+        } else if !a.starts_with('-') && first.is_none() {
+            first = Some(a);
+        }
+    }
+    if scripts.is_empty() {
+        scripts.extend(first);
+    }
+    scripts.into_iter().any(sed_script_runs)
+}
+
+/// Whether a sed script holds an `e` command, or an `s` command with the
+/// `e` flag; its addresses, regexes, labels and text are passed over.
+fn sed_script_runs(script: &str) -> bool {
+    fn past(chars: &mut std::iter::Peekable<std::str::Chars>, delimiter: char) {
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                chars.next();
+            } else if c == delimiter {
+                return;
+            }
+        }
+    }
+    let mut chars = script.chars().peekable();
+    loop {
+        // separators, blanks and an address: lines, $, regexes, ranges, steps
+        loop {
+            match chars.peek() {
+                Some(c) if c.is_ascii_digit() || matches!(c, ';' | '\n' | ' ' | '\t' | '{' | '}' | '$' | ',' | '~' | '+' | '!') => {
+                    chars.next();
+                }
+                Some('/') => {
+                    chars.next();
+                    past(&mut chars, '/');
+                    while chars.next_if(|c| matches!(c, 'I' | 'M')).is_some() {}
+                }
+                Some('\\') => {
+                    chars.next();
+                    if let Some(d) = chars.next() {
+                        past(&mut chars, d);
+                    }
+                }
+                _ => break,
+            }
+        }
+        match chars.next() {
+            None => return false,
+            Some('e') => return true,
+            Some(c @ ('s' | 'y')) => {
+                let Some(d) = chars.next() else { return false };
+                past(&mut chars, d);
+                past(&mut chars, d);
+                while let Some(flag) = chars.next_if(|f| c == 's' && !matches!(f, ';' | '\n' | '}')) {
+                    match flag {
+                        'e' => return true,
+                        // a file to the line's end
+                        'w' => while chars.next_if(|c| *c != '\n').is_some() {},
+                        _ => {}
+                    }
+                }
+            }
+            // a label, to a ; or the line's end
+            Some('b' | 't' | 'T' | ':') => while chars.next_if(|c| !matches!(c, ';' | '\n')).is_some() {},
+            // text, a file or a comment, to the line's end
+            Some('a' | 'i' | 'c' | 'r' | 'R' | 'w' | 'W' | '#') => while chars.next_if(|c| *c != '\n').is_some() {},
+            Some(_) => {}
+        }
+    }
+}
+
 fn compound_read(args: &[&str], var: Option<(&str, &[Word])>, safe_path: impl Fn(&str) -> bool) -> bool {
     let Some((&name, rest)) = args.split_first() else { return false };
     if name != program(name) || matches!(name, "cargo" | "python" | "python3") || !reads(name, rest) || read_option(name, &[], rest).is_some() {
@@ -915,7 +1157,7 @@ fn reads(name: &str, rest: &[&str]) -> bool {
         // fd lists, unless it runs a command on what it found
         // (-x or -X, alone or in a cluster such as -Hx)
         "fd" | "fdfind" => !rest.iter().any(|a| a.starts_with("--exec") || (!a.starts_with("--") && a.starts_with('-') && a.contains(['x', 'X']))),
-        "sed" | "gsed" => !sed_in_place(rest) && sed_written(rest).is_empty(),
+        "sed" | "gsed" => !sed_in_place(rest) && sed_written(rest).is_empty() && !sed_runs(rest),
         // sort -o FILE writes it; so does uniq's second file
         "sort" => !rest.iter().any(|a| a.starts_with("-o") || a.starts_with("--output")),
         "uniq" => rest.iter().filter(|a| !a.starts_with('-')).count() <= 1,

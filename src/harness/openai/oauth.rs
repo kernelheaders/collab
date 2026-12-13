@@ -61,7 +61,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// The most of an answer read.
 const BODY_MAX: usize = 64 << 10;
 /// The sign-in, in collab's home.
-const FILE: &str = "codex-login.json";
+pub(crate) const FILE: &str = "codex-login.json";
 /// The lock its refreshes take, one at a time across processes.
 const LOCK: &str = "codex-login.lock";
 

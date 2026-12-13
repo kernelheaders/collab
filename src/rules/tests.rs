@@ -1194,6 +1194,137 @@ fn repository_trust_records_are_hidden_from_member_tools() {
     }
 }
 
+#[test]
+fn a_write_whose_target_this_cannot_tell_is_refused() {
+    let data = Path::new("/home/u/.collab/p/1");
+    let cwd = data.join("worktrees/bob");
+    let said = |c: &str| redirected(data, Some("bob"), &cwd, Some(Path::new("/home/u")), c);
+    for c in [
+        "echo x >> $PWD/../../allowed",
+        "echo x >> \"${PWD}\"/../../allowed",
+        "rm $PWD/../../rules",
+        "cd .. && rm $PWD/../rules",
+        "cat x >& ../../rules",
+        "cat x >&../../rules",
+        "cd .. && cd bob && echo x > $OLDPWD/../rules",
+        "tee $DIR/../x",
+        "rm $UNSET_IN_ANY_TEST/rules",
+        "echo x > \"$(pwd)/../../allowed\"",
+        "cp a `pwd`/../../rules",
+    ] {
+        assert!(said(c).is_some(), "{c}");
+    }
+    // a variable this cannot tell, with no way up nor a name of collab's,
+    // goes on as before
+    for c in [
+        "rm $TMPDIR/x",
+        "tee $DIR/x",
+        "for f in a b; do cat $f > \"$f.out\"; done",
+        "mkdir -p $UNSET_IN_ANY_TEST/x",
+        "cat x 2>&1",
+        "echo x >&2",
+        "echo x 1>&-",
+        "echo $PWD",
+        "cat $PWD/src/a.rs",
+        "cd /tmp && echo x > $PWD/y",
+        "echo x > /tmp/$USER.log",
+        "A=/tmp/x; rm $A",
+    ] {
+        assert_eq!(said(c), None, "{c}");
+    }
+}
+
+#[test]
+fn a_setting_that_loads_code_or_a_sed_that_runs_one_is_no_read() {
+    for c in [
+        "PATH=tools cat x",
+        "LD_PRELOAD=/tmp/x.so ls",
+        "env LD_PRELOAD=/tmp/x.so ls",
+        "DYLD_INSERT_LIBRARIES=x ls",
+        "BASH_ENV=x cat y",
+        "LESSOPEN='|sh %s' less x",
+        "sed '1e id' f",
+        "sed -n 's/a/id/e' f",
+        "sed -e 'e id' f",
+        "sed -n -e '/x/{e id' -e '}' f",
+        "sed -f script.sed f",
+        "env -S'cat x'",
+        "env -S 'cat x'",
+        "env --split-string='cat x'",
+    ] {
+        assert!(read_exception(c, "default").is_some(), "{c}");
+    }
+    for c in [
+        "LC_ALL=C grep x f",
+        "RUST_BACKTRACE=1 cargo nextest run",
+        "sed -n 1,5p src/editor.rs",
+        "sed -n '/fn main/,/^}/p' src/main.rs",
+        "sed 's/a/b/g' f",
+        "sed -n '/e/p' f",
+        "sed -n '/re/p' f",
+        "sed -e 's/e/x/' f",
+        "sed -E 's/(a)+e/\\1/g' f",
+        "sed -n -e '3p' -e '/end/p' f",
+    ] {
+        assert_eq!(read_exception(c, "default"), None, "{c}");
+    }
+    // what env -S runs is held as a shell's -c is
+    for c in ["env -S'sed -i s/a/b/ f'", "env --split-string='sed -i s/a/b/ f'"] {
+        assert!(runs(c, 0).is_some(), "{c}");
+    }
+}
+
+#[test]
+fn collab_s_credentials_are_read_by_no_member_call() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path();
+    let cwd = data.join("worktrees/bob");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let home = crate::platform::paths::collab_home().unwrap();
+    let reason = |tool, input| refusal(data, Some("bob"), tool, &input, &cwd, false, false);
+    let shown = |p: &str| home.join(p).display().to_string();
+    let (key, login, token) = (shown("openai-api-key.json"), shown("codex-login.json"), shown("mcp/fixture.token"));
+    let all = home.display().to_string();
+    let env = data.join("env/bob").display().to_string();
+    for (tool, input) in [
+        ("Read", json!({"file_path": key})),
+        ("Read", json!({"file_path": login})),
+        ("Read", json!({"file_path": env})),
+        ("Grep", json!({"path": all, "pattern": "token"})),
+    ] {
+        assert!(reason(tool, input.clone()).is_some(), "{tool} {input}");
+    }
+    for c in [
+        format!("cat {key}"),
+        format!("base64 {login}"),
+        format!("cat < {key}"),
+        format!("cat {token}"),
+        format!("cat {env}"),
+        format!("grep -r . {all}"),
+        format!("rg token {all}"),
+        format!("tar cf /tmp/x.tar {all}"),
+        format!("cd {all} && cat openai-api-key.json"),
+        format!("cat {all}/*.json"),
+        format!("grep -r x {all}/m*"),
+    ] {
+        assert!(reason("Bash", json!({"command": c})).is_some(), "{c}");
+    }
+    // names are no credentials, and a glob reaches only what it matches
+    let up = home.parent().unwrap().display().to_string();
+    for c in [
+        format!("ls {all}"),
+        format!("find {all} -name '*.token'"),
+        "grep -r x src".to_owned(),
+        "cat src/a.rs".to_owned(),
+        format!("grep -rn x {up}/tern-* {up}/*.md"),
+        "grep -rnE '//.*(#[0-9]{3,5})' src".to_owned(),
+        format!("cat {all}/*.log"),
+    ] {
+        assert_eq!(reason("Bash", json!({"command": c})), None, "{c}");
+    }
+    assert_eq!(reason("Glob", json!({"path": all, "pattern": "*"})), None);
+}
+
 /// The hook's cost per call, run alone: `cargo test --release --lib
 /// hook_cost -- --ignored --nocapture --test-threads 1`.
 #[test]
