@@ -155,6 +155,7 @@ impl Agent {
              The user watches your conversation and the group's messages in one stream: end a turn with \
              at most a short line, and never repeat what you posted to the group. "
         );
+        let scratch = self.scratch_place(paths);
         // a member that continues an outside session runs where it began, the
         // root, and works in a worktree of its own like the others
         let joined = self.origin.as_ref().map(|_| workdir(paths, &self.name)).filter(|w| *w != paths.root);
@@ -163,7 +164,7 @@ impl Agent {
                 + &format!(
                     "You work in the main checkout, {root}, where your conversation began. The other members \
                      work in git worktrees under {data}/worktrees/<name>, each on the branch \
-                     collab/<name>: review their work there.",
+                     collab/<name>: review their work there.{scratch}",
                     root = paths.root.display(),
                     data = paths.data.display()
                 );
@@ -175,7 +176,8 @@ impl Agent {
         if self.dir == paths.root && joined.is_none() {
             return who
                 + "Every member works in this same directory, so coordinate before editing a file \
-                   another member may be editing.";
+                   another member may be editing."
+                + &scratch;
         }
         let base = Command::new("git")
             .arg("-C")
@@ -193,11 +195,6 @@ impl Agent {
                      now or after checks. Otherwise rebase on {b} and call `ready`."
                 )
             });
-        // a literal path: the rules let a shell write under /tmp by one, not by a variable
-        let scratch = crate::platform::scratch::root(&paths.data).map_or_else(
-            |_| String::new(),
-            |root| format!(" Put files you can make again (builds, logs) in your scratch directory {}/<task id>.", root.join(&self.name).display()),
-        );
         who + &format!(
             "You work in your own git worktree, on the branch collab/{name}.{base} Every member has one \
              next to yours: ../<name> is theirs. Read their work in their worktree. The main checkout \
@@ -210,7 +207,23 @@ impl Agent {
             data = paths.data.display()
         )
     }
+
+    /// The place's scratch sentence, its own directory made. A literal path:
+    /// the rules let a shell write under /tmp by one, not by a variable. A
+    /// session that continues gets it only if it began with it, so its
+    /// system prompt stays as it was: its claims give it the path.
+    fn scratch_place(&self, paths: &Paths) -> String {
+        let continues = self.session.is_some() || self.origin.is_some();
+        if continues && !std::fs::read_to_string(prompt_file(paths, &self.name)).is_ok_and(|p| p.contains(SCRATCH)) {
+            return String::new();
+        }
+        let scratch = crate::platform::scratch::root(&paths.data).and_then(|r| crate::platform::scratch::member_dir(&r, &self.name).map_err(|e| e.to_string()));
+        scratch.map_or_else(|_| String::new(), |dir| format!(" {SCRATCH} {dir}/<task id>, or in {dir} with no task.", dir = dir.display()))
+    }
 }
+
+/// The scratch sentence's start, as a kept system prompt is searched for it.
+const SCRATCH: &str = "Put files you can make again (builds, logs) in your scratch directory";
 
 /// Where member `name`'s session's system prompt and tool list are kept.
 fn prompt_file(paths: &Paths, name: &str) -> PathBuf {

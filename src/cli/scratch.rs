@@ -145,18 +145,40 @@ pub fn run(dir: &Path, clean: bool) -> io::Result<()> {
     for r in &gone {
         println!("  {} ({}, {})", r.entry.path.display(), r.state, size(r.size));
     }
+    match delete(&report.root, gone, |ids| states(&paths, ids), |sha| merged(&paths.root, sha)) {
+        0 => Ok(()),
+        n => Err(io::Error::other(format!("{n} directories were not deleted"))),
+    }
+}
+
+/// Deletes `gone`, each only if its task can still go by the states read
+/// now: the measure before took minutes, and a task reopened meanwhile
+/// stays. States that cannot be read keep them all. Says the number not
+/// deleted.
+fn delete(root: &Path, gone: Vec<&Row>, now: impl FnOnce(&[i64]) -> Result<HashMap<i64, TaskState>, String>, merged: impl Fn(&str) -> bool) -> usize {
+    let ids: Vec<i64> = gone.iter().filter_map(|r| r.entry.task).collect();
+    let now = match now(&ids) {
+        Ok(now) => now,
+        Err(e) => {
+            eprintln!("deleted none: cannot read the tasks again: {e}");
+            return gone.len();
+        }
+    };
     let mut failed = 0;
     for r in gone {
+        let (state, can) = state_of(r.entry.task.and_then(|id| now.get(&id)), &merged);
+        if !can {
+            failed += 1;
+            eprintln!("kept {}: its task is {state} now", r.entry.path.display());
+            continue;
+        }
         // one that cannot go is said and the rest go on
-        if let Err(e) = scratch::remove(&report.root, &r.entry.path) {
+        if let Err(e) = scratch::remove(root, &r.entry.path) {
             failed += 1;
             eprintln!("cannot delete {}: {e}", r.entry.path.display());
         }
     }
-    match failed {
-        0 => Ok(()),
-        n => Err(io::Error::other(format!("{n} directories were not deleted"))),
-    }
+    failed
 }
 
 #[cfg(test)]

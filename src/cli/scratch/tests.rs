@@ -20,6 +20,30 @@ fn only_a_dropped_merged_or_no_commit_task_can_go() {
 }
 
 #[test]
+fn clean_reads_the_tasks_again_and_keeps_one_reopened_while_it_measured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let row = |id: i64| Row {
+        entry: Entry { member: "ann".into(), task: Some(id), path: scratch::task_dir(root, "ann", id).unwrap() },
+        state: "dropped".into(),
+        size: Some(1),
+        deletable: true,
+    };
+    let rows = [row(1), row(2), row(3)];
+    let at = |id: i64, status: &str| (id, TaskState { id, status: status.into(), no_commit: false, done_at: None });
+    // read before the measure: all three dropped; now 2 is claimed again, 3 is gone
+    let now = |ids: &[i64]| {
+        assert_eq!(ids, [1, 2, 3]);
+        Ok(HashMap::from([at(1, "dropped"), at(2, "claimed")]))
+    };
+    assert_eq!(delete(root, rows.iter().collect(), now, |_| true), 2);
+    assert!(!rows[0].entry.path.exists() && rows[1].entry.path.exists() && rows[2].entry.path.exists());
+    // states that cannot be read delete none
+    assert_eq!(delete(root, rows[1..].iter().collect(), |_| Err("no database".into()), |_| true), 2);
+    assert!(rows[1].entry.path.exists());
+}
+
+#[test]
 fn a_commit_is_merged_as_it_is_or_as_a_rebase_moved_it() {
     let repo = tempfile::tempdir().unwrap();
     let r = repo.path();

@@ -188,6 +188,36 @@ fn a_joined_member_runs_in_the_root_and_changes_its_worktree_unasked() {
 }
 
 #[test]
+fn a_new_session_is_told_its_scratch_and_one_that_continues_keeps_its_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::new(tmp.path().to_owned(), tmp.path().join("sock"));
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let own = crate::platform::scratch::root(&paths.data).unwrap().join("ann");
+    let told = format!("in your scratch directory {d}/<task id>, or in {d} with no task.", d = own.display());
+    // a new session in the one shared directory: told, its directory made
+    let mut a = Agent::new("ann", tmp.path().to_owned(), None, None);
+    let place = a.place(&paths, "semih");
+    assert!(place.contains("Every member works in this same directory") && place.ends_with(&told), "{place}");
+    assert!(own.is_dir());
+    // one that continues a session begun without it is not told: its
+    // system prompt stays as it began
+    a.session = Some("s1".into());
+    let file = paths.data.join("prompt/ann");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "the prompt it began with").unwrap();
+    assert!(!a.place(&paths, "semih").contains("scratch"));
+    // one begun with it is told it again
+    std::fs::write(&file, &place).unwrap();
+    assert_eq!(a.place(&paths, "semih"), place);
+    // one that continues an outside session in the main checkout: the same
+    let mut b = Agent::new("ann", tmp.path().to_owned(), Some("o1".into()), None);
+    assert!(b.place(&paths, "semih").contains(&told));
+    std::fs::write(&file, "the prompt it began with").unwrap();
+    b.session = Some("s2".into());
+    assert!(!b.place(&paths, "semih").contains("scratch"));
+}
+
+#[test]
 fn a_renamed_member_s_branch_worktree_and_env_move_with_its_files() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::new(tmp.path().to_owned(), tmp.path().join("sock"));

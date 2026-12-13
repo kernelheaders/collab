@@ -31,9 +31,10 @@ use std::time::Instant;
 /// A COLLAB_HOME given (a test's, a shot's) keeps it in that home, to go
 /// with it.
 pub fn root(data: &Path) -> Result<PathBuf, String> {
-    // a unit test's group keeps its scratch in its own temporary directory
+    // a unit test's group keeps its scratch in its own temporary directory,
+    // at a path with no uid in it
     #[cfg(test)]
-    return root_in(data, data);
+    return make_in(data, &["scratch"]).map_err(|e| e.to_string());
     #[cfg(not(test))]
     {
         let home = super::paths::collab_home().map_err(|e| e.to_string())?;
@@ -55,9 +56,7 @@ pub fn root(data: &Path) -> Result<PathBuf, String> {
 fn root_in(base: &Path, data: &Path) -> Result<PathBuf, String> {
     let top = own(base)?;
     let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let dir = top.join(format!("{}-{}", name(data.parent()), name(Some(data))));
-    make(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    Ok(dir)
+    make_in(&top, &[&format!("{}-{}", name(data.parent()), name(Some(data)))]).map_err(|e| e.to_string())
 }
 
 /// The user's own directory in `base`: on a shared /tmp another user can
@@ -89,26 +88,45 @@ fn own(base: &Path) -> Result<PathBuf, String> {
 
 #[cfg(not(unix))]
 fn own(base: &Path) -> Result<PathBuf, String> {
-    let top = base.join("collab");
-    make(&top).map_err(|e| format!("cannot make {}: {e}", top.display()))?;
-    Ok(top)
+    make_in(base, &["collab"]).map_err(|e| e.to_string())
 }
 
-fn make(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+/// Makes `parts` under `top`, one level at a time, each if it is not
+/// there: each must be a real directory, not a link someone put there,
+/// and each part one name.
+fn make_in(top: &Path, parts: &[&str]) -> io::Result<PathBuf> {
+    let mut dir = top.to_owned();
+    for part in parts {
+        if !matches!(Path::new(part).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]) {
+            return Err(io::Error::other(format!("{part:?} is not a directory name")));
+        }
+        dir.push(part);
+        #[cfg(unix)]
+        let made = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&dir)
+        };
+        #[cfg(not(unix))]
+        let made = fs::create_dir(&dir);
+        match made {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(io::Error::other(format!("cannot make {}: {e}", dir.display()))),
+            _ => {}
+        }
+        if !fs::symlink_metadata(&dir)?.is_dir() {
+            return Err(io::Error::other(format!("{} is not a directory", dir.display())));
+        }
     }
-    #[cfg(not(unix))]
-    fs::create_dir_all(dir)
+    Ok(dir)
+}
+
+/// Member `name`'s own directory, made if it is not there.
+pub fn member_dir(root: &Path, name: &str) -> io::Result<PathBuf> {
+    make_in(root, &[name])
 }
 
 /// Member `name`'s directory for task `id`, made if it is not there.
 pub fn task_dir(root: &Path, name: &str, id: i64) -> io::Result<PathBuf> {
-    let dir = root.join(name).join(id.to_string());
-    make(&dir)?;
-    Ok(dir)
+    make_in(root, &[name, &id.to_string()])
 }
 
 /// A member's directory for one task, or (no task) the rest of its own.
@@ -177,20 +195,21 @@ pub fn size(dir: &Path, rest: bool, until: Instant, stop: impl Fn() -> bool) -> 
     Some(total)
 }
 
-/// Deletes task directory `dir`: only one of `root`'s, two levels under
-/// it, a real directory and not a link.
+/// Deletes task directory `dir`: only `root/<member>/<task id>`, where the
+/// root, the member's directory and the task's are each a real directory
+/// and not a link.
 pub fn remove(root: &Path, dir: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
-    if !meta.is_dir() {
-        return Err("not a directory".into());
-    }
-    let real = |p: &Path| fs::canonicalize(p).map_err(|e| e.to_string());
-    let (root, at) = (real(root)?, real(dir)?);
-    if at.parent().and_then(Path::parent) != Some(root.as_path()) || task_of(&at).is_none() {
+    let member = dir.parent().filter(|m| m.parent() == Some(root) && m.file_name().is_some());
+    let (Some(member), Some(_)) = (member, task_of(dir)) else {
         return Err(format!("not a task directory of {}", root.display()));
+    };
+    for level in [root, member, dir] {
+        if !fs::symlink_metadata(level).map_err(|e| e.to_string())?.is_dir() {
+            return Err(format!("{} is not a directory", level.display()));
+        }
     }
     // it removes a link inside, not what the link names
-    fs::remove_dir_all(&at).map_err(|e| e.to_string())
+    fs::remove_dir_all(dir).map_err(|e| e.to_string())
 }
 
 /// "3.2 GB", "512 KB", "0 B".

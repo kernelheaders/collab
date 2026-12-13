@@ -81,6 +81,42 @@ fn remove_deletes_only_a_task_directory_and_never_through_a_link() {
     assert!(outside.path().join("keep").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_group_or_member_level_is_never_used_nor_deleted_through() {
+    use std::os::unix::fs::symlink;
+
+    let base = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir(outside.path().join("9")).unwrap();
+    fs::write(outside.path().join("9/keep"), "x").unwrap();
+    let kept = || assert!(outside.path().join("9/keep").exists());
+    // the group's directory
+    let top = own(base.path()).unwrap();
+    symlink(outside.path(), top.join("app-1")).unwrap();
+    let why = root_in(base.path(), Path::new("/d/app/1")).unwrap_err();
+    assert!(why.ends_with("app-1 is not a directory"), "{why}");
+    // a member's directory
+    let root = root_in(base.path(), Path::new("/d/app/2")).unwrap();
+    symlink(outside.path(), root.join("ann")).unwrap();
+    assert!(member_dir(&root, "ann").is_err());
+    assert!(task_dir(&root, "ann", 9).is_err());
+    assert!(remove(&root, &root.join("ann/9")).unwrap_err().ends_with("ann is not a directory"));
+    kept();
+    // the root itself
+    let link = base.path().join("root");
+    symlink(outside.path(), &link).unwrap();
+    assert!(remove(&link, &link.join("9")).is_err());
+    fs::create_dir(outside.path().join("ann")).unwrap();
+    fs::create_dir(outside.path().join("ann/9")).unwrap();
+    assert!(remove(&link, &link.join("ann/9")).unwrap_err().ends_with("root is not a directory"));
+    assert!(outside.path().join("ann/9").exists());
+    kept();
+    // a name that is not one level
+    assert!(task_dir(&root, "../x", 1).is_err());
+    assert!(member_dir(&root, ".").is_err());
+}
+
 #[test]
 fn bytes_read_as_people_write_them() {
     assert_eq!([bytes(0), bytes(999), bytes(1500), bytes(3_200_000_000), bytes(42_000_000)], ["0 B", "999 B", "1.5 KB", "3.2 GB", "42 MB"]);
