@@ -39,5 +39,15 @@ tar -xzf "$tmp" -C "$dir" collab
 echo "collab installed: $dir/collab"
 case :$PATH: in
   *:"$dir":*) ;;
-  *) echo "$dir is not on PATH: add it in your shell's profile" ;;
+  *)
+    # Escape single quotes before printing the path as a shell word.
+    quoted=$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")
+    printf "Add Collab to PATH for this shell:\n  export PATH='%s':\"\$PATH\"\n" "$quoted"
+    case ${SHELL-} in
+      */bash | bash) echo 'To keep this change, add that line to ~/.bashrc.' ;;
+      */zsh | zsh) echo 'To keep this change, add that line to ~/.zshrc.' ;;
+      *) echo "To keep this change, add that line to your shell's profile." ;;
+    esac
+    printf "Or run Collab by its full path:\n  '%s/collab'\n" "$quoted"
+    ;;
 esac
