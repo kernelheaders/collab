@@ -354,7 +354,7 @@ impl App {
                 let (verb, status) = match e.topic.strip_prefix("receipt ") {
                     Some("stopped") => ("stopped", "stopped"),
                     Some("failed") => ("failed", "failed"),
-                    _ => ("finished", "done"),
+                    _ => (crate::tui::TURN_ENDED, "done"),
                 };
                 let (numbers, changed) = e.detail.split_once('\n').unwrap_or((&e.detail, ""));
                 let head = ui::row()

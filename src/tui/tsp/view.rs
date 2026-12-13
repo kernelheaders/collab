@@ -26,7 +26,7 @@ impl App {
             return !matches!(e.kind, Kind::Ask(_))
                 && e.under.is_empty()
                 && e.attempt != super::super::AttemptLine::Discarded
-                && (!e.hidden || (matches!(e.kind, Kind::Tool(_)) && !e.text.starts_with("TodoWrite")));
+                && (!e.hidden || e.is_tool_step());
         }
         self.visible(e)
     }

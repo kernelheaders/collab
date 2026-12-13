@@ -337,6 +337,15 @@ struct Entry {
     under: String,
 }
 
+const TURN_ENDED: &str = "· turn ended";
+
+impl Entry {
+    /// Tern expands summarized tool runs, but not superseded member plans.
+    fn is_tool_step(&self) -> bool {
+        matches!(self.kind, Kind::Tool(_)) && (!self.hidden || !self.text.starts_with("TodoWrite"))
+    }
+}
+
 struct AskReq {
     request_id: String,
     input: Value,

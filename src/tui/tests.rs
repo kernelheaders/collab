@@ -6815,7 +6815,7 @@ fn a_cleared_stream_stays_cleared_after_a_restart() {
 #[test]
 fn api_attempt_receipts_count_only_kept_output() {
     use agents::ApiAttempt;
-    for kept in [false, true] {
+    for (answered, kept_tool) in [(false, false), (true, false), (true, true)] {
         let mut app = app();
         app.agents[0].works();
         app.agents[0].since = Some(Instant::now());
@@ -6823,15 +6823,18 @@ fn api_attempt_receipts_count_only_kept_output() {
         app.agent_event(0, AgentEvent::ToolUse { id: "discard".into(), name: "Bash".into(), input: serde_json::json!({"command":"fixture"}) });
         app.agent_event(0, AgentEvent::Text("discarded partial text".into()));
         app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Discard(None)));
-        if kept {
+        if answered {
             app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Begin));
+            if kept_tool {
+                app.agent_event(0, AgentEvent::ToolUse { id: "keep".into(), name: "web_search".into(), input: serde_json::json!({"query":"fixture"}) });
+            }
             app.agent_event(0, AgentEvent::Text("final reply".into()));
             app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Commit));
         }
-        app.agent_event(0, AgentEvent::TurnEnd { is_error: !kept, cost: 0.0, window: 0, error: String::new(), retry: Never });
+        app.agent_event(0, AgentEvent::TurnEnd { is_error: !answered, cost: 0.0, window: 0, error: String::new(), retry: Never });
         let receipts: Vec<_> = app.entries.iter().filter(|e| e.topic.starts_with("receipt")).collect();
-        assert_eq!(receipts.len(), usize::from(kept));
-        assert!(receipts.iter().all(|e| !e.text.contains("1 tool call")));
+        assert_eq!(receipts.len(), usize::from(kept_tool));
+        assert!(receipts.iter().all(|e| e.text.ends_with("1 tool call")));
     }
 }
 

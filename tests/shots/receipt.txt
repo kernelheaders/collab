@@ -1,6 +1,5 @@
-# A turn's receipt under each reply: how long, the tokens read uncached
-# and written, the dollars; ann's turn with an edit, then two short
-# replies of bob's, each with its own line
+# Ann's edit turn has a receipt with time, tokens, and spend.
+# Bob's two reply-only turns have no receipts.
 type "@ann fix the parser"
 key Return
 type "@bob are you up?"

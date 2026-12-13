@@ -25,7 +25,7 @@ use super::tsp::{
     EDIT_LINES, Msg, ToolLine, closing, diff_hunks, done_task, input, loud, measure, notice_note, notice_parts, output, presence, shot_of, thought_head,
     tool_line,
 };
-use super::{App, Entry, Kind, Mark, ToolState, cut, elapsed, took};
+use super::{App, Entry, Kind, Mark, TURN_ENDED, ToolState, cut, elapsed, took};
 
 /// How many of a call's last output lines an opened card shows; Enter
 /// opens the whole.
@@ -306,7 +306,7 @@ impl App {
                 let (verb, color) = match e.topic.strip_prefix("receipt ") {
                     Some("stopped") => ("stopped", Color::Yellow),
                     Some("failed") => ("failed", Color::Red),
-                    _ => ("finished", Color::Green),
+                    _ => (TURN_ENDED, Color::Green),
                 };
                 let (numbers, changed) = e.detail.split_once('\n').unwrap_or((&e.detail, ""));
                 let mut first = head("●", Style::default().fg(color));

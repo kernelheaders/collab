@@ -106,19 +106,21 @@ impl App {
 
     /// What a member's turn did, once it ends: how long, the tokens and
     /// spend it used when known, how many tool calls, the files it changed;
-    /// none for a turn with neither a call nor a reply. Its detail holds
+    /// no success receipt without a kept tool step. Its detail holds
     /// the numbers, then the files, a line each, for tern; `verb` how it
     /// ended: finished, stopped or failed.
     pub(super) fn turn_receipt(&mut self, i: usize, since: Instant, verb: &str) {
+        let finished = verb == "finished";
         let (mut calls, mut said) = (0, false);
         let mut files: Vec<&str> = Vec::new();
         for e in
             self.entries.iter().rev().take_while(|e| e.since >= since).filter(|e| e.agent == Some(i) && e.under.is_empty() && e.attempt == AttemptLine::Kept)
         {
-            if e.kind == Kind::Text {
+            if !finished && e.kind == Kind::Text {
                 said = true;
             }
-            if !matches!(e.kind, Kind::Tool(_)) {
+            let tool = if finished { e.is_tool_step() } else { matches!(e.kind, Kind::Tool(_)) };
+            if !tool {
                 continue;
             }
             calls += 1;
@@ -157,9 +159,10 @@ impl App {
             format!("changed {}", files.iter().rev().map(|f| f.rsplit('/').next().unwrap_or(f)).collect::<Vec<_>>().join(", "))
         };
         let name = self.agents[i].name.clone();
-        let text = [format!("@{name} {verb} · {numbers}"), changed.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let label = if finished { TURN_ENDED } else { verb };
+        let text = [format!("@{name} {label} · {numbers}"), changed.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let ix = self.entry(&name, Some(i), Kind::Info, text, format!("{numbers}\n{changed}"));
-        self.entries[ix].topic = if verb == "finished" { "receipt".into() } else { format!("receipt {verb}") };
+        self.entries[ix].topic = if finished { "receipt".into() } else { format!("receipt {verb}") };
     }
 
     pub(super) fn info(&mut self, text: String) {
