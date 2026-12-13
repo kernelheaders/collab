@@ -5744,6 +5744,42 @@ fn the_members_are_tern_tray_over_the_composer() {
 }
 
 #[test]
+fn completed_tools_without_a_duration_do_not_keep_counting() {
+    use crate::runtime::agents::{AgentEvent, ApiAttempt};
+    let mut app = app();
+    app.tern = true;
+    app.agents[0].harness = crate::harness::Kind::OpenAi;
+    app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Begin));
+    let first = app.entries.len();
+    for (id, name, input) in
+        [("ws1", "WebSearch", serde_json::json!({"query": "lexer"})), ("ws2", "WebFetch", serde_json::json!({"url": "https://example.invalid/lexer"}))]
+    {
+        app.agent_event(0, AgentEvent::ToolUse { id: id.into(), name: name.into(), input });
+        app.agent_event(0, AgentEvent::ToolResult { id: id.into(), is_error: false, text: String::new() });
+    }
+    app.agent_event(0, AgentEvent::ApiAttempt(ApiAttempt::Commit));
+    for e in &mut app.entries[first..first + 2] {
+        assert!(e.kind == Kind::Tool(ToolState::Ok) && e.took.is_none());
+        e.since -= Duration::from_secs(3600);
+    }
+    assert!(app.runs[0].is_none() && app.tools.is_empty());
+
+    let failed = app.entry("alice", Some(0), Kind::Tool(ToolState::Failed), "Bash ended".into(), String::new());
+    let ended_ask = app.entry("alice", Some(0), Kind::Ask(AskState::Withdrawn), "Bash withdrawn".into(), String::new());
+    let (_, now, lanes) = app.tape_lanes();
+    let lane = lanes.iter().find(|lane| lane.key == "alice").unwrap();
+    for ix in [first, first + 1, failed, ended_ask] {
+        let span = lane.spans.iter().find(|span| span.key == ix).unwrap();
+        assert_eq!(span.t1, Some(span.t0 + 1), "a finished {} still runs", span.label);
+        if ix != ended_ask {
+            let card = app.transcript_node(ix, false, false, true).to_json();
+            assert!(["at", "age", "took"].iter().all(|p| card["p"].get(p).is_none()), "{card}");
+        }
+    }
+    assert!(now - lane.spans.iter().find(|span| span.key == first).unwrap().t0 >= 3_599_000);
+}
+
+#[test]
 fn the_tape_s_task_lanes_are_read_again_only_after_a_new_message() {
     let app = app();
     let tasks = |app: &App| app.tape_lanes().2.into_iter().filter(|l| !l.member).map(|l| l.key).collect::<Vec<_>>();

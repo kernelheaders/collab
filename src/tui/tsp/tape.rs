@@ -296,7 +296,10 @@ impl App {
                 };
                 let file = (!ask && matches!(line.name, "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit") && !line.target.is_empty())
                     .then(|| line.target.to_owned());
-                spans.push(TapeSpan { key: n, t0, t1: e.took.map(|took| t0 + took.as_millis() as u64), state, label, tool: Some(tool), file });
+                // Tern treats an end equal to the start as open. Give a
+                // finished span at least one millisecond of display width.
+                let t1 = if state == "run" { None } else { Some(t0 + e.took.map_or(1, |took| (took.as_millis() as u64).max(1))) };
+                spans.push(TapeSpan { key: n, t0, t1, state, label, tool: Some(tool), file });
             }
             // its spend beside its name, as omp's lanes have it
             let meta = if a.cost() > 0.0 { format!("${:.2}", a.cost()) } else { String::new() };
