@@ -8344,6 +8344,17 @@ fn a_waiting_restart_says_once_whose_turns_it_waits_for_and_at_its_give_up() {
         about: About::of("carol", None, Some("restart.wait")),
     });
     assert!(app.asked.is_none() && !app.waiting && !app.building);
+    // the give-up, back as the group's, is one line in the stream
+    let (id, body, _) = all[1].clone();
+    app.posted(Posted {
+        id,
+        author: SYSTEM.into(),
+        kind: "restart".into(),
+        body,
+        mentions: vec!["carol".into()],
+        about: About::of("carol", None, Some("restart.giveup")),
+    });
+    assert_eq!(app.entries.iter().filter(|e| e.text.contains("given up")).count(), 1);
 
     // when no turn is under way it restarts at once, with no notice
     let mut app = App::offline(&["alice"]);

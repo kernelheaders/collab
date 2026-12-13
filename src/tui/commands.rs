@@ -662,8 +662,10 @@ impl App {
         let body = format!(
             "@{who} your restart waited {wait} and was given up. These turns did not end, each with its time so far: {turns}. collab goes on as it is. Call restart again after these turns end."
         );
-        self.info(format!("the restart waited {wait} for {turns} and was given up"));
-        let _ = self.hub.notice_to("restart", &body, Some(&who), About::of(&who, None, Some("restart.giveup")));
+        // the notice comes to the stream as the group's; the screen's own line only when it is not kept
+        if let Err(e) = self.hub.notice_to("restart", &body, Some(&who), About::of(&who, None, Some("restart.giveup"))) {
+            self.info(format!("the restart waited {wait} for {turns} and was given up; its notice to @{who} was not kept: {e}"));
+        }
         // under a pause what was held waits on for /resume
         if !self.paused {
             self.deliver_held();
