@@ -1522,9 +1522,9 @@ pub(crate) const RULE_ASK: &str = "collab asks the person: ";
 /// The hook: Claude Code's PreToolUse event in, a refusal out when a rule
 /// is broken, a file of collab's is edited by member `name`, or `name`
 /// makes the call it loops on once more; nothing (the
-/// call goes on) otherwise, also when the rules cannot be read: a rule
-/// never stops the work by failing. An event it cannot read is refused
-/// (`unread`): collab cannot say what the call does. A Move Lines call that
+/// call goes on) otherwise, also when there is no rules file. A rules
+/// file it cannot read (`UNREAD_RULES`) and an event it cannot read
+/// (`unread`) are refused: collab cannot say what the call does. A Move Lines call that
 /// passes is asked of collab, which answers it as the member's mode says
 /// and keeps the answer for that one call (`move_lines::grant`); with no
 /// answer kept, the server refuses the call. So is a call of a person's
@@ -1561,6 +1561,9 @@ pub fn hook(data: &Path, name: Option<&str>, event: &str) -> Option<String> {
 
 /// The hook's refusal of a call it could not read, `why` in collab's log
 /// for the person: the member is told to tell them.
+/// The refusal when the rules file is there but cannot be read.
+pub(crate) const UNREAD_RULES: &str = "collab could not read its rules file. Tell the person.";
+
 pub fn unread(why: &str) -> String {
     crate::log!("collab hook: a tool call was refused: {why}");
     decided("deny", "collab's rule: collab could not read this tool call. Tell the person.")
@@ -1681,7 +1684,15 @@ pub(crate) fn verdict_at(
         .or_else(|| waits(input["command"].as_str().filter(|_| tool == "Bash" && codex)?))
         .or_else(|| looped(data, name?, original_tool, tool_input))
         .or_else(|| {
-            let rules = std::fs::read_to_string(data.join(FILE)).unwrap_or_default();
+            // no file is no rule; a file collab cannot read hides rules, so the call is refused
+            let rules = match std::fs::read_to_string(data.join(FILE)) {
+                Ok(rules) => rules,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => {
+                    crate::log!("collab rules: {} cannot be read: {e}", data.join(FILE).display());
+                    return Some(UNREAD_RULES.to_owned());
+                }
+            };
             let edit_rule = |path: &str| {
                 let target = serde_json::json!({"file_path":path});
                 let resolved = serde_json::json!({"file_path":resolve(cwd,path)});

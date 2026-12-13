@@ -622,6 +622,20 @@ fn the_hook_refuses_as_claude_code_reads_it_and_else_says_nothing() {
 }
 
 #[test]
+fn a_rules_file_collab_cannot_read_refuses_the_call() {
+    let dir = tempfile::tempdir().unwrap();
+    // a directory where the file goes: there, but not readable as rules
+    std::fs::create_dir(dir.path().join(FILE)).unwrap();
+    let event = json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "ls" } }).to_string();
+    let out: serde_json::Value = serde_json::from_str(&hook(dir.path(), None, &event).unwrap()).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(out["hookSpecificOutput"]["permissionDecisionReason"], format!("collab's rule: {UNREAD_RULES}"));
+    // a Codex member's call is refused the same
+    let input = json!({ "command": "ls" });
+    assert_eq!(refusal(dir.path(), None, "Bash", &input, Path::new(""), true, false).as_deref(), Some(UNREAD_RULES));
+}
+
+#[test]
 fn a_redirect_or_tee_into_the_worktree_is_a_change_refused() {
     let data = Path::new("/home/u/.collab/p/1");
     let cwd = Path::new("/home/u/.collab/p/1/worktrees/bob");

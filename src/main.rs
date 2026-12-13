@@ -447,20 +447,36 @@ fn hook(data: &str, name: Option<&str>) -> std::io::Result<()> {
     // a refusal's reason goes to collab's log, not to the member's stderr
     let _ = collab::platform::log::to_file(&Path::new(data).join("collab.log"));
     let mut event = String::new();
-    // no failure lets the call go on: a hook that cannot answer refuses it
-    let out = match std::io::Read::read_to_string(&mut std::io::stdin(), &mut event) {
-        Err(e) => Some(collab::rules::unread(&format!("stdin: {e}"))),
-        Ok(_) => {
-            std::panic::catch_unwind(|| collab::rules::hook(Path::new(data), name, &event)).unwrap_or_else(|_| Some(collab::rules::unread("the hook panicked")))
-        }
-    };
-    if let Some(out) = out {
+    let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut event).map(|_| event);
+    if let Some(out) = hook_answer(read, |event| collab::rules::hook(Path::new(data), name, event)) {
         // stdout gone: exit 2, which Claude Code takes as a refusal
         if std::io::Write::write_all(&mut std::io::stdout(), format!("{out}\n").as_bytes()).is_err() {
             std::process::exit(2);
         }
     }
     Ok(())
+}
+
+/// The hook's answer to the event it read: no failure lets the call go
+/// on, so a hook that cannot answer refuses it.
+fn hook_answer(read: std::io::Result<String>, answer: impl FnOnce(&str) -> Option<String>) -> Option<String> {
+    match read {
+        Err(e) => Some(collab::rules::unread(&format!("stdin: {e}"))),
+        Ok(event) => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&event))).unwrap_or_else(|_| Some(collab::rules::unread("the hook panicked")))
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_hook_refuses_when_it_cannot_read_stdin_or_panics() {
+    let refused = collab::rules::unread("test");
+    let read_failed = hook_answer(Err(std::io::Error::other("closed")), |_| None);
+    assert_eq!(read_failed.as_deref(), Some(refused.as_str()));
+    let panicked = hook_answer(Ok("{}".into()), |_| panic!("a bug in a rule"));
+    assert_eq!(panicked.as_deref(), Some(refused.as_str()));
+    assert_eq!(hook_answer(Ok("{}".into()), |_| None), None);
 }
 
 fn agy_hook(data: &str, name: &str, cwd: &str, probe: &str, key: &str) -> std::io::Result<()> {

@@ -243,6 +243,45 @@ fn the_hook_refuses_a_tool_call_it_cannot_read_and_logs_why() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn the_hook_refuses_when_stdin_fails_stdout_fails_or_the_rules_cannot_be_read() {
+    use serde_json::Value;
+    use std::{fs::File, process::Stdio};
+
+    let data = tempfile::tempdir().unwrap();
+    let hook = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_collab"));
+        c.arg("hook").arg(data.path()).arg("bob").stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    };
+    let denied = |out: &std::process::Output| {
+        assert!(out.status.success(), "{out:?}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "deny", "{out:?}");
+        said["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_owned()
+    };
+    let last_log = || std::fs::read_to_string(data.path().join("collab.log")).unwrap().lines().last().unwrap().to_owned();
+    // stdin a directory: the read fails
+    let out = hook().stdin(File::open(data.path()).unwrap()).output().unwrap();
+    assert_eq!(denied(&out), "collab's rule: collab could not read this tool call. Tell the person.");
+    assert!(last_log().starts_with("collab hook: a tool call was refused: stdin: "), "{}", last_log());
+    // stdout's reader gone before the answer: it cannot be written, exit 2
+    // (rust's stdout takes a closed fd's EBADF as written; a closed pipe fails)
+    let mut child = hook().stdin(Stdio::piped()).spawn().unwrap();
+    drop(child.stdout.take());
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"not json").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    // a rules file there but not readable: refused, its reason logged
+    std::fs::create_dir(data.path().join("rules")).unwrap();
+    let mut child = hook().stdin(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), br#"{"tool_name":"Bash","tool_input":{"command":"ls"}}"#).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(denied(&out), "collab's rule: collab could not read its rules file. Tell the person.");
+    assert!(last_log().starts_with("collab rules: ") && last_log().contains("cannot be read"), "{}", last_log());
+}
+
 #[test]
 fn retention_apply_refuses_a_pipe_before_opening_the_database() {
     let home = tempfile::tempdir().unwrap();
