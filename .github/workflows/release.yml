@@ -45,9 +45,10 @@ jobs:
       - shell: bash
         run: |
           host=$(rustc -vV | sed -n 's/^host: //p')
-          # a tag names the version; a rehearsal checks Cargo.toml's
-          case $GITHUB_REF in
-            refs/tags/v*) want="collab ${GITHUB_REF_NAME#v}" ;;
+          # a pushed tag names the version; a rehearsal, on any branch or
+          # tag, checks Cargo.toml's
+          case $GITHUB_EVENT_NAME in
+            push) want="collab ${GITHUB_REF_NAME#v}" ;;
             *) want="collab $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)" ;;
           esac
           for t in $(echo "${{ matrix.target }}" | tr , ' '); do
@@ -94,7 +95,8 @@ jobs:
           merge-multiple: true
       # the notes: each commit since the previous release, which collab
       # shows on its first start after an update
-      - if: startsWith(github.ref, 'refs/tags/v')
+      # only a pushed tag releases: a rehearsal started on a tag does not
+      - if: github.event_name == 'push'
         run: |
           prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
           if [ -n "$prev" ]; then
@@ -121,7 +123,7 @@ jobs:
             exit 1
           fi
           cat SHA256SUMS
-      - if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: collab-rehearsal
@@ -129,7 +131,7 @@ jobs:
             collab-*.tar.gz
             collab-*.zip
             SHA256SUMS
-      - if: startsWith(github.ref, 'refs/tags/v')
+      - if: github.event_name == 'push'
         run: gh release create "$GITHUB_REF_NAME" collab-*.tar.gz collab-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}

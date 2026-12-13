@@ -25,23 +25,41 @@ fail() {
 
 mkdir "$work/home" "$work/repo"
 # git reaches no network (doctor looks for a newer release with it)
-export HOME="$work/home" USERPROFILE="$work/home" COLLAB_NO_UPDATE=1 GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0
-unset COLLAB_HOME COLLAB_MEMBER OPENAI_API_KEY XDG_RUNTIME_DIR
+export HOME="$work/home" USERPROFILE="$work/home" GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0
+# the binary's PATH holds git alone, so no provider CLI (claude, agy) and
+# no gh runs. Windows' git.exe needs the DLLs beside it, and gh is not in
+# its directory
+git=$(command -v git)
+case $(uname -s) in
+  MINGW* | MSYS* | CYGWIN*) path=$(dirname "$git") ;;
+  *)
+    mkdir "$work/bin"
+    ln -s "$git" "$work/bin/git"
+    path="$work/bin"
+    ;;
+esac
+# the binary gets only these variables, so no account token reaches it;
+# Windows needs SYSTEMROOT and TEMP to start a process. It replaces the
+# shell, so each call runs in a subshell: kill then stops serve itself
+collab() {
+  exec env -i HOME="$HOME" USERPROFILE="$HOME" PATH="$path" COLLAB_NO_UPDATE=1 GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 \
+    ${SYSTEMROOT:+"SYSTEMROOT=$SYSTEMROOT"} ${TEMP:+"TEMP=$TEMP"} ${TMP:+"TMP=$TMP"} "$bin" "$@"
+}
 cd "$work/repo"
 git init -q
 git -c user.name=smoke -c user.email=smoke@invalid commit -q --allow-empty -m init
 
 # a runner has no Claude Code: doctor says so and ends 1; 0 with it
 rc=0
-"$bin" doctor >"$work/doctor.txt" 2>&1 || rc=$?
+(collab doctor) >"$work/doctor.txt" 2>&1 || rc=$?
 cat "$work/doctor.txt"
 [ "$rc" -le 1 ] || fail "doctor ended with $rc"
 grep -q 'data: ' "$work/doctor.txt" || fail 'doctor printed no data line'
 
-"$bin" serve </dev/null >"$work/serve.txt" 2>&1 &
+(collab serve) </dev/null >"$work/serve.txt" 2>&1 &
 serve=$!
 tries=0
-until "$bin" status 2>/dev/null | grep -q '^collab runs for '; do
+until (collab status) 2>/dev/null | grep -q '^collab runs for '; do
   kill -0 "$serve" 2>/dev/null || {
     cat "$work/serve.txt"
     serve=
@@ -51,10 +69,10 @@ until "$bin" status 2>/dev/null | grep -q '^collab runs for '; do
   [ "$tries" -lt 60 ] || fail 'serve did not answer in 30 s'
   sleep 0.5
 done
-"$bin" say 'release smoke' >/dev/null
-"$bin" read | grep -q 'release smoke' || fail 'read does not show what was said'
+(collab say 'release smoke') >/dev/null
+(collab read) | grep -q 'release smoke' || fail 'read does not show what was said'
 kill "$serve"
 wait "$serve" 2>/dev/null || true
 serve=
-"$bin" status | grep -q '^collab is not running for ' || fail 'status still finds the group after serve ended'
-echo "release smoke: $("$bin" --version) passed"
+(collab status) | grep -q '^collab is not running for ' || fail 'status still finds the group after serve ended'
+echo "release smoke: $(collab --version) passed"
