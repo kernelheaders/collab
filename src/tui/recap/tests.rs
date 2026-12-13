@@ -215,7 +215,7 @@ impl io::Write for Screen {
 /// A model's recap under way, as `recap` starts one: its stop.
 fn running(app: &mut App) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
-    app.recap.running = Some(stop.clone());
+    app.recap.running = Some((stop.clone(), app.newest_post()));
     stop
 }
 
@@ -251,6 +251,50 @@ fn a_stopped_recap_writes_nothing() {
     assert!(stop.load(Ordering::Acquire) && app.recap.running.is_none());
     app.recap_answer(&stop, text("late"), "line".into());
     assert!(recaps(&app).is_empty());
+    // the stopped ones covered nothing: the news is still news
+    app.agents[0].status = Status::Idle;
+    app.submit("/recap");
+    assert_eq!(recaps(&app), ["Merged #5 Fix the lexer · running #1 Parse tabs @alice · waiting for you: plan #17, 3 commits to push"]);
+}
+
+/// A model's recap that a member's turn stopped covers nothing: the next
+/// /recap still tells the news. The member's service is a closed local
+/// port, with a test key.
+#[test]
+fn a_recap_a_turn_stopped_leaves_the_news_for_the_next() {
+    let mut app = news();
+    let home = tempfile::tempdir().unwrap();
+    app.hub.openai_selection.lock().unwrap().test_api =
+        Some(crate::harness::openai::auth::TestApi { url: "http://127.0.0.1:1/v1".into(), home: home.path().to_owned(), env: Some("test-api-key".into()) });
+    app.opts.hub = Some(app.hub.clone());
+    app.agents[0].model = Some("openai/gpt-test".into());
+    let (tx, rx) = mpsc::channel();
+    app.tx = Some(tx);
+    app.submit("/recap");
+    assert!(app.recap.running.is_some(), "no model's recap started");
+    app.agents[0].status = Status::Working;
+    assert_eq!(app.recap_tick(Instant::now()), None);
+    let Ev::Recap(stop, answer, line) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("no recap answer") };
+    app.recap_answer(&stop, answer, line);
+    assert!(recaps(&app).is_empty());
+    app.submit("/recap");
+    assert_eq!(recaps(&app), ["Merged #5 Fix the lexer · running #1 Parse tabs @alice · waiting for you: plan #17, 3 commits to push"]);
+}
+
+/// While a member works, /recap gives the records line at once: the
+/// turn would stop a model's recap before it came.
+#[test]
+fn recap_while_a_member_works_is_the_records_line_at_once() {
+    let mut app = news();
+    let (tx, _rx) = mpsc::channel();
+    app.tx = Some(tx);
+    app.agents[0].status = Status::Working;
+    app.submit("/recap");
+    assert_eq!(recaps(&app), ["Merged #5 Fix the lexer · running #1 Parse tabs @alice · waiting for you: plan #17, 3 commits to push"]);
+    assert!(app.recap.running.is_none() && app.commands.side_runs.is_empty());
+    app.agents[0].status = Status::Idle;
+    app.submit("/recap");
+    assert!(recaps(&app)[1].starts_with("No change since the last recap"), "{:?}", recaps(&app));
 }
 
 #[test]

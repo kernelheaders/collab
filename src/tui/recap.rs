@@ -50,8 +50,9 @@ pub(super) struct State {
     off: bool,
     /// `COLLAB_RECAP_IDLE`, in seconds.
     pub(super) idle: Duration,
-    /// The model's recap under way: its stop.
-    running: Option<Arc<AtomicBool>>,
+    /// The model's recap under way: its stop, and the newest group message
+    /// it covers once written.
+    running: Option<(Arc<AtomicBool>, i64)>,
     /// A login was refused (401, 403, the plan's codes): no recap goes on
     /// its own until collab starts again.
     refused: bool,
@@ -76,7 +77,7 @@ impl State {
     pub(super) fn disarm(&mut self) {
         self.armed = false;
         self.settled = None;
-        if let Some(stop) = self.running.take() {
+        if let Some((stop, _)) = self.running.take() {
             stop.store(true, Ordering::Release);
         }
     }
@@ -174,22 +175,27 @@ impl App {
         f
     }
 
-    /// `/recap`, and the recap that comes on its own. With news, a
-    /// member's model writes it from the records block; with no member
-    /// that can, the records line goes at once.
+    /// `/recap`, and the recap that comes on its own. With news and the
+    /// group settled, a member's model writes it from the records block;
+    /// else the records line goes at once, as a member's turn would stop
+    /// the model's.
     pub(super) fn recap(&mut self) {
         let newest = self.newest_post();
         let (since, recapped) = self.recap_since();
         let f = self.recap_facts(since);
         self.recap.disarm();
-        self.recap.seen = newest;
         if newest <= since {
             let head = if recapped { "No change since the last recap" } else { "No change since your last message" };
-            return self.write_recap(recap_line(&Facts { merged: Vec::new(), running: Vec::new(), ..f }, Some(head)));
+            return self.write_recap(recap_line(&Facts { merged: Vec::new(), running: Vec::new(), ..f }, Some(head)), newest);
         }
         let line = recap_line(&f, None);
+        if self.group_busy() {
+            return self.write_recap(line, newest);
+        }
         let records = self.recap_records(&f, since);
-        let Some((tx, (name, run))) = self.tx.clone().and_then(|tx| Some((tx, self.recap_author(&records)?))) else { return self.write_recap(line) };
+        let Some((tx, (name, run))) = self.tx.clone().and_then(|tx| Some((tx, self.recap_author(&records)?))) else {
+            return self.write_recap(line, newest);
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let (hub, worker_stop, fallback) = (self.hub.clone(), stop.clone(), line.clone());
         // /stop @name and the close stop it with the side questions
@@ -199,25 +205,30 @@ impl App {
             let _ = tx.send(Ev::Recap(worker_stop, answer, fallback));
         }) {
             Ok(thread) => {
-                self.recap.running = Some(stop.clone());
+                self.recap.running = Some((stop.clone(), newest));
                 self.commands.side_runs.push(SideWork { name, stop, thread });
             }
-            Err(_) => self.write_recap(line),
+            Err(_) => self.write_recap(line, newest),
         }
     }
 
-    fn write_recap(&mut self, text: String) {
+    /// A member works, asks or has a message queued.
+    fn group_busy(&self) -> bool {
+        hub::busy(&self.agents) || self.agents.iter().any(|a| !a.removed && !a.queue.is_empty())
+    }
+
+    /// Writes a recap that covers group messages up to `newest`.
+    fn write_recap(&mut self, text: String, newest: i64) {
         let ix = self.entry("collab", None, Kind::Info, text, String::new());
         self.entries[ix].topic = "recap".into();
+        self.recap.seen = self.recap.seen.max(newest);
     }
 
     /// The model's recap came: its text, else `line`. One stopped meanwhile
-    /// (/stop, the person's input, a turn) writes nothing. A refused login
-    /// stops the recap that comes on its own.
+    /// (/stop, the person's input, a turn) writes nothing and covers
+    /// nothing. A refused login stops the recap that comes on its own.
     pub(super) fn recap_answer(&mut self, stop: &Arc<AtomicBool>, answer: io::Result<harness::SideAnswer>, line: String) {
-        if self.recap.running.as_ref().is_some_and(|r| Arc::ptr_eq(r, stop)) {
-            self.recap.running = None;
-        }
+        let Some((_, newest)) = self.recap.running.take_if(|(r, _)| Arc::ptr_eq(r, stop)) else { return };
         if stop.load(Ordering::Acquire) {
             return;
         }
@@ -235,7 +246,7 @@ impl App {
                 line
             }
         };
-        self.write_recap(text);
+        self.write_recap(text, newest);
     }
 
     /// The member whose model writes the recap, with its request: the
@@ -305,9 +316,9 @@ impl App {
             return None;
         }
         // a member's turn: the wait starts again, and a recap under way stops
-        if hub::busy(&self.agents) || self.agents.iter().any(|a| !a.removed && !a.queue.is_empty()) {
+        if self.group_busy() {
             self.recap.settled = None;
-            if let Some(stop) = self.recap.running.take() {
+            if let Some((stop, _)) = self.recap.running.take() {
                 stop.store(true, Ordering::Release);
             }
             return None;
