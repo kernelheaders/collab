@@ -5611,6 +5611,25 @@ fn a_done_waiting_on_review_opens_its_diff_to_note_and_answer() {
     assert!(app.panel == Some((Panel::Diff, 0)) && app.diff.as_ref().is_some_and(|d| d.3 == 1));
     app.key(KeyEvent::from(KeyCode::Char('b')));
     assert_eq!((app.input.text(), app.panel.is_none()), ("/review 1 back ", true));
+    assert!(draw(&mut app).contains("Task 1 is not sent back yet. Write what to fix, then press Enter."));
+    app.key(KeyEvent::from(KeyCode::Esc));
+    assert!(!draw(&mut app).contains("Task 1 is not sent back yet."));
+
+    app.panel = Some((Panel::Diff, 0));
+    app.key(KeyEvent::from(KeyCode::Char('a')));
+    assert_eq!((app.input.text(), app.panel.is_none()), ("/review 1 ok ", true));
+    assert!(draw(&mut app).contains("Task 1 is not approved yet. Add a note, then press Enter."));
+    app.key(KeyEvent::from(KeyCode::Enter));
+    assert_eq!(app.hub.write(|s| s.task(1)).unwrap().unwrap().0, "review");
+    assert!(!draw(&mut app).contains("Task 1 is not approved yet."));
+
+    // The terminal's card buttons also put the verdict into the composer.
+    app.on_msg(tsp::Msg::Review(1, "ok".into()));
+    assert!(draw(&mut app).contains("Task 1 is not approved yet."));
+    app.input.set("/review 1 ok Reviewed the change.".into());
+    app.key(KeyEvent::from(KeyCode::Enter));
+    assert_ne!(app.hub.write(|s| s.task(1)).unwrap().unwrap().0, "review");
+    assert!(!draw(&mut app).contains("Task 1 is not approved yet."));
 }
 
 #[test]

@@ -1094,11 +1094,25 @@ impl App {
 
     fn draw_input(&self, f: &mut Frame, area: Rect, rows: Vec<String>, cursor: (usize, usize)) {
         let [rule, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-        // whom it goes to is the bar's under it; a reply's, its post's writer
-        let to = self.replying().map_or(String::new(), |e| format!(" reply to @{} ", e.who));
-        let dash = "─".repeat((rule.width as usize).saturating_sub(to.chars().count() + 1));
+        // A reply names its writer. A review command is still only a draft.
+        let mut label = self.replying().map_or_else(String::new, |e| format!(" reply to @{} ", e.who));
+        if label.is_empty()
+            && !self.tern
+            && self.noting.is_none()
+            && let Some(review) = self.input.text().strip_prefix("/review ")
+        {
+            let mut fields = review.splitn(3, ' ');
+            if let (Some(id), Some(verdict)) = (fields.next().and_then(|id| id.trim_start_matches('#').parse::<i64>().ok()), fields.next()) {
+                label = match verdict {
+                    "ok" => format!(" Task {id} is not approved yet. Add a note, then press Enter. "),
+                    "back" => format!(" Task {id} is not sent back yet. Write what to fix, then press Enter. "),
+                    _ => label,
+                };
+            }
+        }
+        let dash = "─".repeat((rule.width as usize).saturating_sub(label.chars().count() + 1));
         let dim = Style::default().fg(Color::DarkGray);
-        f.render_widget(Paragraph::new(Line::from(vec![Span::styled(dash, dim), Span::styled(to, Style::default().fg(Color::Cyan))])), rule);
+        f.render_widget(Paragraph::new(Line::from(vec![Span::styled(dash, dim), Span::styled(label, Style::default().fg(Color::Cyan))])), rule);
         // a terminal too short to leave it a row under its rule
         if area.height == 0 {
             return;
