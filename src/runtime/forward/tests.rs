@@ -21,13 +21,20 @@ const TOKEN: &str = "fake-forward-token-1401";
 const FULL: &str = "mcp__collab__fixture__fixture_echo";
 
 fn store() -> Session {
-    let db = stoolap::Database::open("memory://").unwrap();
+    let db = stoolap::Database::open_in_memory().unwrap();
     crate::store::init_schema(&db).unwrap();
     Session::new(db).unwrap()
 }
 
 fn requests(log: &Log, method: &str) -> usize {
     log.lock().unwrap().iter().filter(|r| r.json()["method"] == method).count()
+}
+
+fn wait_until(ready: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn list(store: &Session, dir: Option<&Path>, name: &str, closing: &AtomicBool) -> Vec<Value> {
@@ -165,24 +172,25 @@ fn an_antigravity_line_of_a_persons_tool_names_its_server_and_tool() {
     let disk = tempfile::tempdir().unwrap();
     let dir = disk.path().join("mcp");
     fixture(&dir);
-    list(&store(), Some(&dir), "ann", &AtomicBool::new(false));
+    let member = "acp-personal-tool-title";
+    list(&store(), Some(&dir), member, &AtomicBool::new(false));
     let call = |server: &str, tool: &str| json!({"ServerName": server, "ToolName": tool, "Arguments": {"text": "hi"}});
-    let line = acp_line("ann", "call_mcp_tool".into(), call("collab", "fixture__fixture_echo"));
+    let line = acp_line(member, "call_mcp_tool".into(), call("collab", "fixture__fixture_echo"));
     assert_eq!(line, ("fixture · fixture_echo".into(), json!({"text": "hi"})));
     let same = |member: &str, tool: &str, input: Value| assert_eq!(acp_line(member, tool.into(), input.clone()), (tool.into(), input));
-    same("ann", "call_mcp_tool", call("collab", "read"));
-    same("ann", "call_mcp_tool", call("fixture", "fixture_echo"));
-    same("ann", "run_command", call("collab", "fixture__fixture_echo"));
-    same("bob", "call_mcp_tool", call("collab", "fixture__fixture_echo"));
+    same(member, "call_mcp_tool", call("collab", "read"));
+    same(member, "call_mcp_tool", call("fixture", "fixture_echo"));
+    same(member, "run_command", call("collab", "fixture__fixture_echo"));
+    same("acp-other-tool-title", "call_mcp_tool", call("collab", "fixture__fixture_echo"));
 
     // read once as the conversation begins: a later change to the
     // servers' records costs the line no read
     let (extra, _) = serve(recorded("call_json"));
     mcp_config::save(&dir, "fixture__x", &extra, None, &[echo()]).unwrap();
-    assert_eq!(acp_line("ann", "call_mcp_tool".into(), call("collab", "fixture__fixture_echo")).0, "fixture · fixture_echo");
+    assert_eq!(acp_line(member, "call_mcp_tool".into(), call("collab", "fixture__fixture_echo")).0, "fixture · fixture_echo");
     // a conversation with no settings names none
-    list(&store(), None, "cid", &AtomicBool::new(false));
-    same("cid", "call_mcp_tool", call("collab", "fixture__fixture_echo"));
+    list(&store(), None, "mcp-acp-line-no-offer", &AtomicBool::new(false));
+    same("mcp-acp-line-no-offer", "call_mcp_tool", call("collab", "fixture__fixture_echo"));
 }
 
 /// Two servers whose names make one full name: the line names the one
@@ -214,11 +222,12 @@ fn a_new_offer_names_its_lines_as_a_kept_one_does() {
     mcp_config::save(&dir, "x__y", &url, None, &[echo()]).unwrap();
     let s = store();
     let input = json!({"ServerName": "collab", "ToolName": "x__y__fixture_echo", "Arguments": {}});
-    let new = list(&s, Some(&dir), "ann", &AtomicBool::new(false));
-    assert_eq!(acp_line("ann", "call_mcp_tool".into(), input.clone()).0, "x__y · fixture_echo");
-    s.save_session("ann", "session-1", None).unwrap();
-    assert_eq!(list(&s, Some(&dir), "ann", &AtomicBool::new(false)), new);
-    assert_eq!(acp_line("ann", "call_mcp_tool".into(), input).0, "x__y · fixture_echo");
+    let member = "mcp-new-offer";
+    let new = list(&s, Some(&dir), member, &AtomicBool::new(false));
+    assert_eq!(acp_line(member, "call_mcp_tool".into(), input.clone()).0, "x__y · fixture_echo");
+    s.save_session(member, "session-1", None).unwrap();
+    assert_eq!(list(&s, Some(&dir), member, &AtomicBool::new(false)), new);
+    assert_eq!(acp_line(member, "call_mcp_tool".into(), input).0, "x__y · fixture_echo");
 }
 
 /// What naming an Antigravity line of a person's tool costs the screen,
@@ -231,7 +240,8 @@ fn acp_line_cost() {
     let disk = tempfile::tempdir().unwrap();
     let dir = disk.path().join("mcp");
     fixture(&dir);
-    list(&store(), Some(&dir), "ann", &AtomicBool::new(false));
+    let member = "mcp-acp-line-cost";
+    list(&store(), Some(&dir), member, &AtomicBool::new(false));
     let input = json!({"ServerName": "collab", "ToolName": "fixture__fixture_echo", "Arguments": {"text": "hi"}});
     // ROUNDS=0 against the default gives the instructions per line under `perf stat`
     let rounds: u32 = std::env::var("ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(2000);
@@ -239,7 +249,7 @@ fn acp_line_cost() {
     let inputs = vec![input; rounds as usize];
     let (allocs, bytes, at) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed), Instant::now());
     for input in inputs {
-        assert_ne!(acp_line("ann", "call_mcp_tool".into(), input).0, "call_mcp_tool");
+        assert_ne!(acp_line(member, "call_mcp_tool".into(), input).0, "call_mcp_tool");
     }
     let rounds = rounds.max(1);
     let took = at.elapsed() / rounds;
@@ -255,7 +265,7 @@ fn acp_line_cost() {
 fn saved_call_warning_cost() {
     use std::sync::atomic::Ordering::Relaxed;
     let s = store();
-    let session = mcp_calls("ann");
+    let session = mcp_calls("mcp-warning-cost");
     // another tool's warning: the read finds its row's neighbor, not it
     s.call_started(&session, "lost", "mcp__collab__fixture__other").unwrap();
     s.mcp_unknown(&session, "lost", "mcp__collab__fixture__other", "unknown", true).unwrap();
@@ -283,24 +293,25 @@ fn a_conversation_s_tools_are_asked_once_and_kept() {
     let s = store();
     let stop = AtomicBool::new(false);
 
-    let first = list(&s, Some(&dir), "ann", &stop);
+    let (fresh, existing) = ("mcp-kept-fresh", "mcp-kept-existing");
+    let first = list(&s, Some(&dir), fresh, &stop);
     assert_eq!(first, [json!({"name": "fixture__fixture_echo", "description": echo().description, "inputSchema": echo().input_schema})]);
     assert_eq!(requests(&log, "tools/list"), 1);
-    assert_eq!(list(&s, Some(&dir), "ann", &stop), first);
-    s.save_session("ann", "session-1", None).unwrap();
+    assert_eq!(list(&s, Some(&dir), fresh, &stop), first);
+    s.save_session(fresh, "session-1", None).unwrap();
     let (extra, extra_log) = serve(recorded("call_json"));
     mcp_config::save(&dir, "extra", &extra, None, &[echo()]).unwrap();
-    assert_eq!(list(&s, Some(&dir), "ann", &stop), first);
+    assert_eq!(list(&s, Some(&dir), fresh, &stop), first);
     assert_eq!(requests(&log, "tools/list"), 1, "a kept offer asks no server");
     assert_eq!(requests(&extra_log, "tools/list"), 0, "new tools are not discovered on resume");
 
     // a conversation begun before collab kept offers
-    s.save_session("bob", "old-session", None).unwrap();
-    assert_eq!(list(&s, Some(&dir), "bob", &stop), Vec::<Value>::new());
+    s.save_session(existing, "old-session", None).unwrap();
+    assert_eq!(list(&s, Some(&dir), existing, &stop), Vec::<Value>::new());
     assert_eq!(requests(&log, "tools/list"), 1);
 
-    s.forget_session("bob").unwrap();
-    let new = list(&s, Some(&dir), "bob", &stop);
+    s.forget_session(existing).unwrap();
+    let new = list(&s, Some(&dir), existing, &stop);
     assert!(new.contains(&first[0]) && new.iter().any(|tool| tool["name"] == "extra__fixture_echo"));
     assert_eq!(requests(&log, "tools/list"), 2);
     assert_eq!(requests(&extra_log, "tools/list"), 1);
@@ -313,12 +324,13 @@ fn stopping_the_second_server_s_discovery_still_delivers_the_first_server_s_appr
     let (first, first_log) = serve(recorded("call_json"));
     let old = Tool { description: "The approved definition.".into(), ..echo() };
     mcp_config::save(&dir, "fixture", &first, None, std::slice::from_ref(&old)).unwrap();
-    let pinned = mcp_tools::pin(&dir, "ann", COLLAB, FULL, &old.description, &old.input_schema, &json!({})).unwrap();
+    let member = "mcp-stop-second-discovery";
+    let pinned = mcp_tools::pin(&dir, member, COLLAB, FULL, &old.description, &old.input_schema, &json!({})).unwrap();
     pinned.save_approval(&dir).unwrap();
     let first_list = AtomicBool::new(true);
     let (second, second_log) = serve(move |req| {
         if req.json()["method"] == "tools/list" && first_list.swap(false, Ordering::SeqCst) {
-            revoke("ann");
+            revoke(member);
         }
         recorded("call_json")(req)
     });
@@ -328,15 +340,15 @@ fn stopping_the_second_server_s_discovery_still_delivers_the_first_server_s_appr
     let s = store();
     let stop = AtomicBool::new(false);
     let mut notices = Vec::new();
-    let interrupted = super::list(&s, Some(&dir), "ann", &stop, |note| notices.push(note));
+    let interrupted = super::list(&s, Some(&dir), member, &stop, |note| notices.push(note));
     assert!(interrupted.is_empty());
-    assert!(matches!(s.mcp_offered("ann").unwrap(), Offered::Due));
+    assert!(matches!(s.mcp_offered(member).unwrap(), Offered::Due));
     assert_eq!(requests(&first_log, "tools/list"), 1);
     assert_eq!(requests(&second_log, "tools/list"), 1);
     assert_eq!(notices.len(), 1);
     assert!(notices[0].contains("collab mcp-server revoke fixture fixture_echo"));
 
-    let next = super::list(&s, Some(&dir), "ann", &stop, |note| notices.push(note));
+    let next = super::list(&s, Some(&dir), member, &stop, |note| notices.push(note));
     assert_eq!(next.len(), 1);
     assert_eq!(next[0]["name"], "later__fixture_echo");
     assert_eq!(notices.len(), 1, "the warning already reached the stream");
@@ -383,8 +395,8 @@ fn no_server_lists_nothing() {
     let disk = tempfile::tempdir().unwrap();
     let s = store();
     let stop = AtomicBool::new(false);
-    assert!(list(&s, Some(&disk.path().join("mcp")), "ann", &stop).is_empty());
-    assert!(list(&s, None, "cid", &stop).is_empty());
+    assert!(list(&s, Some(&disk.path().join("mcp")), "mcp-empty-settings", &stop).is_empty());
+    assert!(list(&s, None, "mcp-no-settings", &stop).is_empty());
 }
 
 #[test]
@@ -628,8 +640,11 @@ fn answer_saved(card: Card) {
 /// tool approved and always allowed for `member`'s calls with `args`.
 fn saved_fixture(dir: &Path, member: &str, args: &Value, open: Arc<AtomicBool>) -> Log {
     let (url, log) = serve(move |req| {
-        while req.json()["method"] == "tools/list" && !open.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(5));
+        if req.json()["method"] == "tools/list" {
+            wait_until(|| open.load(Ordering::SeqCst));
+            if !open.load(Ordering::SeqCst) {
+                return None;
+            }
         }
         recorded("call_json")(req)
     });
@@ -729,17 +744,18 @@ fn one_allowance_sends_at_most_one_request() {
     let dir = disk.path().join("mcp");
     let log = fixture(&dir);
     let s = store();
-    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    let member = "one-mcp-allowance";
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
     let args = json!({"text": "hello"});
-    card("ann", &dir, "r1", "toolu_1", &args, true);
-    asked("ann", Some(&dir), "r2", "toolu_2", FULL, &args).unwrap();
+    card(member, &dir, "r1", "toolu_1", &args, true);
+    asked(member, Some(&dir), "r2", "toolu_2", FULL, &args).unwrap();
 
-    let (text, is_error) = send(&s, &dir, "ann", "toolu_1", &args);
+    let (text, is_error) = send(&s, &dir, member, "toolu_1", &args);
     assert_eq!((text.as_str(), is_error), (format!("{}hello", mcp_tools::OUTPUT_HEAD).as_str(), false));
-    let (text, is_error) = send(&s, &dir, "ann", "toolu_2", &args);
+    let (text, is_error) = send(&s, &dir, member, "toolu_2", &args);
     assert_eq!((text.as_str(), is_error), (format!("{FULL} not run: the person did not allow this call.").as_str(), true));
     assert_eq!(requests(&log, "tools/call"), 1);
-    assert_eq!(send(&s, &dir, "ann", "toolu_1", &args).0, format!("{}hello", mcp_tools::OUTPUT_HEAD));
+    assert_eq!(send(&s, &dir, member, "toolu_1", &args).0, format!("{}hello", mcp_tools::OUTPUT_HEAD));
     assert_eq!(requests(&log, "tools/call"), 1);
     let sent = log.lock().unwrap().iter().find(|r| r.json()["method"] == "tools/call").unwrap().clone();
     assert_eq!(sent.header("authorization"), Some(format!("Bearer {TOKEN}").as_str()));
@@ -755,28 +771,29 @@ fn a_call_the_person_did_not_allow_as_it_comes_sends_nothing() {
     let dir = disk.path().join("mcp");
     let log = fixture(&dir);
     let s = store();
-    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    let member = "mcp-call-denied";
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
     let args = json!({"text": "hello"});
-    let not = |call_id: &str, args: &Value| send(&s, &dir, "ann", call_id, args);
+    let not = |call_id: &str, args: &Value| send(&s, &dir, member, call_id, args);
 
-    card("ann", &dir, "r1", "toolu_1", &args, false);
+    card(member, &dir, "r1", "toolu_1", &args, false);
     assert_eq!(not("toolu_1", &args).0, format!("{FULL} not run: the person did not allow this call."));
 
-    card("ann", &dir, "r2", "toolu_2", &args, true);
+    card(member, &dir, "r2", "toolu_2", &args, true);
     assert_eq!(not("toolu_2", &json!({"text": "other"})).0, format!("{FULL} not run: the person allowed another call."));
 
     // the answer of an ask from before a /stop allows nothing
-    asked("ann", Some(&dir), "r3", "toolu_3", FULL, &args).unwrap();
-    revoke("ann");
-    assert_eq!(answered("ann", "r3", Some(&args)), None);
+    asked(member, Some(&dir), "r3", "toolu_3", FULL, &args).unwrap();
+    revoke(member);
+    assert_eq!(answered(member, "r3", Some(&args)), None);
     assert_eq!(not("toolu_3", &args).0, format!("{FULL} not run: the person did not allow this call."));
 
     // a /stop after the answer, before the call
-    card("ann", &dir, "r4", "toolu_4", &args, true);
-    revoke("ann");
+    card(member, &dir, "r4", "toolu_4", &args, true);
+    revoke(member);
     assert_eq!(not("toolu_4", &args).0, format!("{FULL} not run: the person did not allow this call."));
 
-    card("ann", &dir, "r5", "toolu_5", &args, true);
+    card(member, &dir, "r5", "toolu_5", &args, true);
     mcp_config::remove(&dir, "fixture").unwrap();
     assert_eq!(not("toolu_5", &args).0, format!("{FULL} not run: MCP server fixture was removed."));
     assert_eq!(requests(&log, "tools/call"), 0);
@@ -790,15 +807,16 @@ fn a_call_that_cannot_be_pinned_is_refused_with_why() {
     let dir = disk.path().join("mcp");
     fixture(&dir);
     let s = store();
+    let member = "unpinned-mcp-call";
     let args = json!({});
-    assert_eq!(asked("ann", Some(&dir), "r1", "toolu_1", FULL, &args).unwrap_err(), "this conversation does not offer it");
-    assert_eq!(refusal("ann", "r1").as_deref(), Some("this conversation does not offer it."));
-    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    assert_eq!(asked(member, Some(&dir), "r1", "toolu_1", FULL, &args).unwrap_err(), "this conversation does not offer it");
+    assert_eq!(refusal(member, "r1").as_deref(), Some("this conversation does not offer it."));
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
     mcp_config::remove(&dir, "fixture").unwrap();
-    let why = asked("ann", Some(&dir), "r2", "toolu_2", FULL, &args).unwrap_err();
+    let why = asked(member, Some(&dir), "r2", "toolu_2", FULL, &args).unwrap_err();
     assert_eq!(why, "no approved MCP server has this tool now: its server was removed or replaced");
-    assert_eq!(answered("ann", "r2", Some(&args)), None);
-    assert_eq!(asked("ann", None, "r3", "toolu_3", FULL, &args).unwrap_err(), "this member has no MCP server settings");
+    assert_eq!(answered(member, "r2", Some(&args)), None);
+    assert_eq!(asked(member, None, "r3", "toolu_3", FULL, &args).unwrap_err(), "this member has no MCP server settings");
 }
 
 /// A /stop while the server works on the call ends the wait; its result
@@ -810,16 +828,17 @@ fn a_stop_while_the_call_runs_ends_it() {
     let (url, log) = serve(|req| if req.json()["method"] == "tools/call" { None } else { recorded("call_json")(req) });
     mcp_config::save(&dir, "fixture", &url, Some(TOKEN), &[echo()]).unwrap();
     let s = store();
-    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
+    let member = "stop-during-mcp-call";
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
     let args = json!({"text": "hello"});
-    card("ann", &dir, "r1", "toolu_1", &args, true);
+    card(member, &dir, "r1", "toolu_1", &args, true);
     std::thread::scope(|scope| {
-        let running = scope.spawn(|| send(&s, &dir, "ann", "toolu_1", &args));
-        while requests(&log, "tools/call") == 0 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        revoke("ann");
+        let running = scope.spawn(|| send(&s, &dir, member, "toolu_1", &args));
+        wait_until(|| running.is_finished() || requests(&log, "tools/call") > 0);
+        let sent = requests(&log, "tools/call");
+        revoke(member);
         let (text, is_error) = running.join().unwrap();
+        assert_eq!(sent, 1, "expected the call before /stop: {text}");
         assert!(is_error && text.starts_with(&format!("{FULL} result unknown: the call went to the server")), "{text}");
     });
     assert_eq!(requests(&log, "tools/call"), 1);
@@ -840,14 +859,15 @@ fn store_in(at: &Path) -> Session {
 #[test]
 fn a_call_cut_by_a_restart_is_not_sent_again() {
     const CHILD: &str = "COLLAB_TEST_FORWARD_CUT";
+    let member = "mcp-restart-cut";
     let args = json!({"text": "hello"});
     if let Some(at) = std::env::var_os(CHILD) {
         // the collab that stops: it waits on the answer until it is killed
         let at = std::path::PathBuf::from(at);
         let (s, dir) = (store_in(&at), at.join("mcp"));
-        list(&s, Some(&dir), "ann", &AtomicBool::new(false));
-        card("ann", &dir, "r1", "toolu_1", &args, true);
-        let out = send(&s, &dir, "ann", "toolu_1", &args);
+        list(&s, Some(&dir), member, &AtomicBool::new(false));
+        card(member, &dir, "r1", "toolu_1", &args, true);
+        let out = send(&s, &dir, member, "toolu_1", &args);
         panic!("the server holds the call, yet it ended: {out:?}");
     }
     let disk = tempfile::tempdir().unwrap();
@@ -870,17 +890,17 @@ fn a_call_cut_by_a_restart_is_not_sent_again() {
     child.wait().unwrap();
 
     let s = store_in(disk.path());
-    assert!(cut(&s, "bob").unwrap().is_empty(), "another member is told nothing");
-    let open = cut(&s, "ann").unwrap();
+    assert!(cut(&s, "mcp-restart-other").unwrap().is_empty(), "another member is told nothing");
+    let open = cut(&s, member).unwrap();
     assert_eq!(open, [("toolu_1".to_owned(), FULL.to_owned())]);
     // not sent yet: a second restart tells it again
-    assert_eq!(cut(&s, "ann").unwrap(), open);
-    told(&s, "ann", &open).unwrap();
-    assert!(cut(&s, "ann").unwrap().is_empty(), "told once");
+    assert_eq!(cut(&s, member).unwrap(), open);
+    told(&s, member, &open).unwrap();
+    assert!(cut(&s, member).unwrap().is_empty(), "told once");
     // the conversation goes on with its kept offer
-    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
-    card("ann", &dir, "r1", "toolu_1", &args, true);
-    assert_eq!(send(&s, &dir, "ann", "toolu_1", &args), (unknown(FULL), true));
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
+    card(member, &dir, "r1", "toolu_1", &args, true);
+    assert_eq!(send(&s, &dir, member, "toolu_1", &args), (unknown(FULL), true));
     assert_eq!(requests(&log, "tools/call"), 1);
 }
 
@@ -894,7 +914,8 @@ fn a_member_s_answer_allows_only_its_own_call() {
     let log = fixture(&dir);
     let s = store();
     let args = json!({"text": "hello"});
-    for (yes, no) in [("ann", "bob"), ("bob", "ann")] {
+    let (first, second) = ("mcp-answer-first", "mcp-answer-second");
+    for (yes, no) in [(first, second), (second, first)] {
         let (request, call_id) = (format!("r-{yes}"), format!("toolu-{yes}"));
         for name in [yes, no] {
             list(&s, Some(&dir), name, &AtomicBool::new(false));
@@ -908,9 +929,9 @@ fn a_member_s_answer_allows_only_its_own_call() {
     }
     assert_eq!(requests(&log, "tools/call"), 2);
     // a request withdrawn before its answer allows nothing
-    asked("ann", Some(&dir), "r-w", "toolu-w", FULL, &args).unwrap();
-    unask("ann", "r-w");
-    assert_eq!(answered("ann", "r-w", Some(&args)), None);
+    asked(first, Some(&dir), "r-w", "toolu-w", FULL, &args).unwrap();
+    unask(first, "r-w");
+    assert_eq!(answered(first, "r-w", Some(&args)), None);
 }
 
 /// A member renamed keeps its calls: the same call again gets its kept
@@ -923,17 +944,18 @@ fn a_renamed_member_s_call_is_not_sent_again() {
     let s = store();
     let args = json!({"text": "hello"});
     let done = format!("{}hello", mcp_tools::OUTPUT_HEAD);
-    list(&s, Some(&dir), "ann", &AtomicBool::new(false));
-    s.save_session("ann", "session-1", None).unwrap();
-    card("ann", &dir, "r1", "toolu_1", &args, true);
-    assert_eq!(send(&s, &dir, "ann", "toolu_1", &args).0, done);
-    s.rename_member("ann", "cleo", false).unwrap();
-    list(&s, Some(&dir), "cleo", &AtomicBool::new(false));
-    card("cleo", &dir, "r2", "toolu_1", &args, true);
-    assert_eq!(send(&s, &dir, "cleo", "toolu_1", &args).0, done);
-    s.rename_member("cleo", "ann", true).unwrap();
-    card("ann", &dir, "r3", "toolu_1", &args, true);
-    assert_eq!(send(&s, &dir, "ann", "toolu_1", &args).0, done);
+    let (old, new) = ("mcp-before-rename", "mcp-after-rename");
+    list(&s, Some(&dir), old, &AtomicBool::new(false));
+    s.save_session(old, "session-1", None).unwrap();
+    card(old, &dir, "r1", "toolu_1", &args, true);
+    assert_eq!(send(&s, &dir, old, "toolu_1", &args).0, done);
+    s.rename_member(old, new, false).unwrap();
+    list(&s, Some(&dir), new, &AtomicBool::new(false));
+    card(new, &dir, "r2", "toolu_1", &args, true);
+    assert_eq!(send(&s, &dir, new, "toolu_1", &args).0, done);
+    s.rename_member(new, old, true).unwrap();
+    card(old, &dir, "r3", "toolu_1", &args, true);
+    assert_eq!(send(&s, &dir, old, "toolu_1", &args).0, done);
     assert_eq!(requests(&log, "tools/call"), 1);
 }
 
@@ -946,20 +968,22 @@ fn a_stop_while_the_tools_are_asked_ends_it() {
     let (url, log) = serve(|req| if req.json()["method"] == "tools/list" { None } else { recorded("call_json")(req) });
     mcp_config::save(&dir, "fixture", &url, Some(TOKEN), &[echo()]).unwrap();
     let s = store();
+    let member = "stop-during-mcp-list";
     let listed = std::thread::scope(|scope| {
-        let listing = scope.spawn(|| list(&s, Some(&dir), "ann", &AtomicBool::new(false)));
-        while requests(&log, "tools/list") == 0 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        revoke("ann");
-        listing.join().unwrap()
+        let listing = scope.spawn(|| list(&s, Some(&dir), member, &AtomicBool::new(false)));
+        wait_until(|| listing.is_finished() || requests(&log, "tools/list") > 0);
+        let sent = requests(&log, "tools/list");
+        revoke(member);
+        let listed = listing.join().unwrap();
+        assert_eq!(sent, 1, "expected a tool list request before /stop");
+        listed
     });
     assert!(listed.is_empty());
-    assert!(matches!(s.mcp_offered("ann").unwrap(), Offered::Due), "nothing kept");
-    // collab closing ends it as well, also one that begins after
-    stop_all();
+    assert!(matches!(s.mcp_offered(member).unwrap(), Offered::Due), "nothing kept");
+    // A list that starts after collab has begun to close does not send a request.
     let closing = AtomicBool::new(true);
-    assert!(list(&s, Some(&dir), "ann", &closing).is_empty());
+    assert!(list(&s, Some(&dir), member, &closing).is_empty());
+    assert_eq!(requests(&log, "tools/list"), 1);
 }
 
 #[cfg(unix)]
@@ -974,14 +998,15 @@ fn a_claude_members_calls_to_a_local_server_keep_one_process() {
     use crate::mcp::fake::{ANSWER, local};
     let f = local("", ANSWER);
     let s = store();
-    let listed = list(&s, Some(&f.dir), "ann", &AtomicBool::new(false));
+    let member = "mcp-local-kept-process";
+    let listed = list(&s, Some(&f.dir), member, &AtomicBool::new(false));
     assert_eq!(listed[0]["name"], "local__peek");
     assert!(f.pids().is_empty());
     for (n, call_id) in [(1, "toolu_1"), (2, "toolu_2")] {
-        let (_, target, _) = asked("ann", Some(&f.dir), call_id, call_id, LOCAL, &json!({})).unwrap();
+        let (_, target, _) = asked(member, Some(&f.dir), call_id, call_id, LOCAL, &json!({})).unwrap();
         assert!(target.starts_with(r#"Send to MCP server local, command "/bin/sh" "-c" "echo $$"#), "{target}");
-        answered("ann", call_id, Some(&json!({})));
-        let (text, _) = call(&s, Some(&f.dir), "ann", call_id, LOCAL, &json!({}), Arc::default(), &AtomicBool::new(false), drop);
+        answered(member, call_id, Some(&json!({})));
+        let (text, _) = call(&s, Some(&f.dir), member, call_id, LOCAL, &json!({}), Arc::default(), &AtomicBool::new(false), drop);
         assert_eq!(text, format!("{}call {n} of {}", mcp_tools::OUTPUT_HEAD, f.pids()[0]));
     }
     assert_eq!(f.pids().len(), 1);
@@ -1000,7 +1025,7 @@ fn claude_and_antigravity_members_read_what_their_earlier_call_wrote_to_a_real_l
     let hub = Hub::new(store()).unwrap();
     let (tx, rx) = mpsc::channel();
     hub.set_forwarded(tx, false);
-    let (claude, acp) = ("ann", "acp-stoolap");
+    let (claude, acp) = ("mcp-stoolap-claude", "mcp-stoolap-acp");
     list(&s, Some(&dir), claude, &AtomicBool::new(false));
     list(&s, Some(&dir), acp, &AtomicBool::new(false));
     let (mut by_claude, mut by_acp) = (String::new(), String::new());

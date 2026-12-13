@@ -1,7 +1,7 @@
 use super::*;
 
 fn session() -> Session {
-    let db = Database::open("memory://").unwrap();
+    let db = Database::open_in_memory().unwrap();
     store::init_schema(&db).unwrap();
     Session::new(db).unwrap()
 }

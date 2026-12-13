@@ -241,7 +241,7 @@ impl Session {
 #[cfg(test)]
 #[test]
 fn offer_reads_take_their_indexes() {
-    let db = Database::open("memory://").unwrap();
+    let db = Database::open_in_memory().unwrap();
     init_schema(&db).unwrap();
     db.execute("INSERT INTO mcp_offers (name, tools, notes) VALUES ('ann', '[]', '')", ()).unwrap();
     db.execute("INSERT INTO calls (session, call, tool, status) VALUES ('mcp:ann', 'c1', 't', 'started')", ()).unwrap();
@@ -255,7 +255,7 @@ fn offer_reads_take_their_indexes() {
 #[cfg(test)]
 #[test]
 fn reviews_do_not_erase_a_later_warning_and_the_journal_changes_atomically() {
-    let db = Database::open("memory://").unwrap();
+    let db = Database::open_in_memory().unwrap();
     init_schema(&db).unwrap();
     let s = Session::new(db.clone()).unwrap();
     let (session, tool) = ("mcp:ann", "mcp__collab__example__echo");
@@ -280,7 +280,7 @@ fn reviews_do_not_erase_a_later_warning_and_the_journal_changes_atomically() {
 #[cfg(test)]
 #[test]
 fn a_renamed_member_keeps_its_warnings_and_an_undo_gives_them_back() {
-    let db = Database::open("memory://").unwrap();
+    let db = Database::open_in_memory().unwrap();
     init_schema(&db).unwrap();
     let s = Session::new(db.clone()).unwrap();
     let (tool, acp) = ("mcp__collab__example__echo", "agy:00ff:");
@@ -305,7 +305,7 @@ fn a_renamed_member_keeps_its_warnings_and_an_undo_gives_them_back() {
 #[cfg(test)]
 #[test]
 fn an_upgrade_keeps_the_unknown_calls_of_live_conversations_as_warnings_once() {
-    let db = Database::open("memory://").unwrap();
+    let db = Database::open_in_memory().unwrap();
     init_schema(&db).unwrap();
     db.execute("DROP TABLE mcp_warnings", ()).unwrap();
     let s = Session::new(db.clone()).unwrap();
