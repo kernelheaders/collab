@@ -143,12 +143,13 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             p.to_str().unwrap().to_owned()
         };
-        // as the real one answered: its initialize, then the limits
+        // As the real one answered: its initialize, then the limits.
+        // Replace each shell with its sleeper so killing the child reaps it.
         let answers = fake(
             "codex",
             r#"read a; echo '{"id":1,"result":{}}'; read b; read c
 echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":85,"windowDurationMins":10080,"resetsAt":1796895171},"secondary":null,"rateLimitReachedType":null}}}'
-sleep 5"#,
+exec sleep 5"#,
         );
         // a test forking meanwhile holds the script open for writing for a
         // moment, and the run is then refused as busy: again, for 5 s
@@ -166,7 +167,7 @@ sleep 5"#,
         let limits = run(&answers, Duration::from_secs(5)).unwrap();
         assert_eq!(limits, [Limit { name: "codex_seven_day".into(), used: 0.85, resets: 1796895171, status: "allowed".into() }]);
         // one that says nothing is given up, not waited on
-        let mute = fake("mute", "sleep 30");
+        let mute = fake("mute", "exec sleep 30");
         let at = Instant::now();
         assert_eq!(run(&mute, Duration::from_millis(300)).unwrap_err().to_string(), "codex app-server gave no answer to account/rateLimits/read");
         assert!(at.elapsed() < Duration::from_secs(10));
