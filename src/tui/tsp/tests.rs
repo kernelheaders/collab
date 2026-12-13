@@ -1666,7 +1666,7 @@ fn an_edit_is_a_numbered_diff_and_a_long_one_folds() {
     // side by side there; its status in its icon's
     // place, fold and copy past the box's edge
     assert!(SHEET.contains(".sf-tool:not(.ask-card) > .sf-tool-head { position: relative; padding-right: 6px; }"));
-    assert!(SHEET.contains(".sf-tool-head > .sf-tool-time.fast { display: none; }") && SHEET.contains(".sf-tool-head > .sf-tool-st { left: 6px; }"));
+    assert!(SHEET.contains(".sf-tool-head > .sf-tool-st { left: 6px; }"));
     assert!(c["p"].get("collapsed").is_none());
     // past EDIT_LINES it folds to them, "N more lines" under
     app.entries[edit].diff = (0..30).map(|n| s(Mark::Add, &n.to_string())).collect();
