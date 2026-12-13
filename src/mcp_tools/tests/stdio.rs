@@ -17,6 +17,7 @@
 //! processes in `$1/pids`.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -383,14 +384,15 @@ fn a_server_removed_or_added_again_loses_its_processes_at_the_next_check() {
 #[test]
 fn a_call_runs_the_saved_program_and_is_refused_once_it_is_gone() {
     let f = fake("", ANSWER);
-    let copy = f.seen.path().join("sh");
-    fs::copy("/bin/sh", &copy).unwrap();
+    let program = f.seen.path().join("sh");
+    fs::write(&program, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
     let args = script(f.seen.path(), "", ANSWER);
     mcp_config::remove(&f.dir, "local").unwrap();
-    mcp_config::save_stdio(&f.dir, "local", copy.to_str().unwrap(), &args, &[], &[peek()]).unwrap();
+    mcp_config::save_stdio(&f.dir, "local", program.to_str().unwrap(), &args, &[], &[peek()]).unwrap();
     assert_eq!(f.call("ann", &no_stop(), false), answer(1, &f.pids()[0]));
     procs::end_all();
-    fs::remove_file(&copy).unwrap();
+    fs::remove_file(&program).unwrap();
     let (text, _) = f.call("ann", &no_stop(), false);
     assert_eq!(text, "mcp__local__peek not run: the program of MCP server local is gone or cannot run; remove the server and add it again.");
 }
