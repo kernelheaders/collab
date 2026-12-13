@@ -1,0 +1,309 @@
+use super::*;
+
+pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool) -> io::Result<bool> {
+    let mut tsp = tsp::connect();
+    signin::in_tern(tsp.is_some());
+    let start = if setup { setup::run(tsp.as_mut())? } else { setup::Start::Claude };
+    let exit = |tsp: Option<tern_sdk::Session<tsp::Msg>>| {
+        if let Some(session) = tsp {
+            session.close().map_err(io::Error::other)?;
+        }
+        Ok(false)
+    };
+    let first_model = match start {
+        setup::Start::Exit => return exit(tsp),
+        setup::Start::Claude => None,
+        setup::Start::Model(model) => Some(model),
+    };
+    #[cfg(windows)]
+    crate::platform::proc::own_ui_children().map_err(|e| io::Error::other(format!("could not set up Collab's child process cleanup: {e}")))?;
+    paths.make_data()?;
+    // before workdir places the first member
+    if let Some(missing) = nocommit::needed(&paths)
+        && !nocommit::ask(&paths, missing, tsp.as_mut())?
+    {
+        return exit(tsp);
+    }
+    if !trust::ask(&paths, tsp.as_mut())? {
+        return exit(tsp);
+    }
+    if let Some(model) = first_model.as_deref() {
+        paths.keep_picks(names.iter().map(|name| (name.as_str(), Some(model), None)))?;
+    }
+    opts.name = std::fs::read_to_string(paths.data.join(NAME_FILE)).ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+    crate::platform::log::to_file(&paths.data.join("collab.log"))?;
+    let (hub, server) = crate::runtime::server::start(&paths)?;
+    // a start that fails from here closes the database too
+    let mut starting = Starting(Some(server));
+    hub.load_api_spend().map_err(io::Error::other)?;
+    // the kept credential's route, so a restored card has its model's
+    // window on that route before its first turn
+    harness::provider::Provider::Codex.settle_route(&hub);
+    let route = if hub.api_spend.is_api() { harness::provider::Route::Api } else { harness::provider::Route::Plan };
+    opts.hub = Some(hub.clone());
+    let (tx, rx) = mpsc::channel::<Ev>();
+
+    let (post_tx, post_rx) = mpsc::channel::<Posted>();
+    hub.set_listener(post_tx);
+    // a unit test never reads the person's own MCP settings
+    if !cfg!(test)
+        && let Ok(dir) = crate::mcp_config::directory()
+    {
+        hub.set_mcp(dir);
+    }
+    forward(post_rx, tx.clone(), Ev::Post);
+    let (agent_tx, agent_rx) = mpsc::channel::<(usize, AgentEvent)>();
+    forward(agent_rx, tx.clone(), |(i, e)| Ev::Agent(i, e));
+    let (mcp_tx, mcp_rx) = mpsc::channel();
+    hub.set_forwarded(mcp_tx, opts.permission_mode.as_deref() == Some("plan"));
+    forward(mcp_rx, tx.clone(), |(name, card)| Ev::Forwarded(name, card));
+
+    // in tern the session reads the keys
+    if tsp.is_none() {
+        // asked before the keys' reader starts, which would take the answer
+        LIGHT.store(light_ground(), std::sync::atomic::Ordering::Relaxed);
+        read_keys(tx.clone())?;
+    }
+    watch_sign_in(tx.clone(), SIGN_EVERY, || {
+        let p = harness::provider::Provider::Codex;
+        (p.changed_at(), p.key_changed_at())
+    })?;
+    // a newer release, installed in the background, hourly till one is:
+    // the restart seg then offers it
+    if crate::cli::update::automatic() {
+        thread::Builder::new().name("update".into()).spawn(|| {
+            loop {
+                match crate::cli::update::once() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {}
+                    Err(e) => crate::log!("collab: update: {e}"),
+                }
+                thread::sleep(Duration::from_secs(3600));
+            }
+        })?;
+    }
+
+    agents::main_tree(&paths);
+    // a /rename collab stopped in, finished: the members read before it
+    // under their new names
+    let renamed = finish_rename(&paths, &hub)?;
+    // the roles the person set, under the names after it
+    load_roles(&paths, &hub);
+    let names: Vec<String> = names.into_iter().map(|n| renamed.as_ref().filter(|(old, _)| *old == n).map_or(n, |(_, new)| new.clone())).collect();
+    let agents: Vec<Agent> = names.iter().map(|n| kept_agent(&paths, &hub, &opts, route, n)).collect();
+    // only a member going on with its session: a new one's table is not it
+    let resumed: Vec<String> = agents.iter().filter(|a| a.session.is_some()).map(|a| a.name.clone()).collect();
+    let usages = kept_usages(&paths, &resumed);
+    let spent = agents.iter().map(Agent::cost).sum();
+    let close_screen = close_screen::State { openai_before: hub.api_spend.group().api, ..Default::default() };
+    let mut app = App {
+        hub,
+        paths,
+        opts,
+        agents,
+        entries: Vec::new(),
+        tools: HashMap::new(),
+        shells: Vec::new(),
+        commands: Default::default(),
+        asks: VecDeque::new(),
+        sign_in: None,
+        turns: vec![(false, None); names.len()],
+        runs: vec![None; names.len()],
+        live: vec![None; names.len()],
+        input: Prompt::default(),
+        sel: None,
+        detail: None,
+        panel: None,
+        crew: None,
+        spend_detail: None,
+        // what they spent before a restart is no merge's after it
+        spend: spend::State::new(spent),
+        tape: false,
+        peek: None,
+        panel_end: std::cell::Cell::new(0),
+        layout: Default::default(),
+        lift: std::cell::Cell::new(0),
+        pick: 0,
+        filter: Filter::All,
+        quit: false,
+        close_screen,
+        restart: false,
+        pasted: Vec::new(),
+        sent: Vec::new(),
+        searching: None,
+        tx: Some(tx.clone()),
+        building: false,
+        branches: HashMap::new(),
+        head: String::new(),
+        logo: None,
+        surface: Default::default(),
+        reviews: Vec::new(),
+        diff: None,
+        notes: Vec::new(),
+        noting: None,
+        plan: None,
+        log: None,
+        branch_pick: String::new(),
+        review: Default::default(),
+        copy_pick: String::new(),
+        usages,
+        context_pick: String::new(),
+        mcp_cut: HashMap::new(),
+        events: Default::default(),
+        limits: Vec::new(),
+        days: Vec::new(),
+        rewind_pick: String::new(),
+        rewind_ask: None,
+        steps: String::new(),
+        watched: HashMap::new(),
+        reading: None,
+        ghosts: Vec::new(),
+        titles: HashMap::new(),
+        settled: HashSet::new(),
+        put_off: HashSet::new(),
+        poll_at: (0, 0),
+        delivery: delivery::State::new(agent_tx),
+        checked: None,
+        clear_reads: None,
+        unread: Vec::new(),
+        opened: Vec::new(),
+        tern: false,
+        asked: None,
+        waiting: false,
+        held: Vec::new(),
+        paused: false,
+        signed_out: false,
+        sign_stamp: (None, false, false),
+        picker: Default::default(),
+        logout_stop: Arc::new(AtomicBool::new(false)),
+        phases: Default::default(),
+        gh_refs: Default::default(),
+        preview: Default::default(),
+    };
+    // a new group's rules, the corrections said most often; the person's
+    // own edits stay
+    let rules = app.paths.data.join(crate::rules::FILE);
+    if !rules.exists() {
+        let _ = std::fs::write(&rules, crate::rules::DEFAULT);
+    }
+    // what was being written when collab restarted
+    let draft = app.paths.data.join(DRAFT_FILE);
+    if let Ok(text) = std::fs::read_to_string(&draft) {
+        app.input.set(text);
+        let _ = std::fs::remove_file(&draft);
+    }
+    // after a restart the rule says it, not the intro again
+    if !app.replay() {
+        app.info(format!(
+            "collab for {}. Members: {}. They start on their first message: {}. /help lists the commands.",
+            app.paths.root.display(),
+            names.iter().map(|n| format!("@{n}")).collect::<Vec<_>>().join(", "),
+            app.wakes()
+        ));
+    }
+    // the first start on a newer release: its notes, once
+    let version = app.paths.data.join(VERSION_FILE);
+    if let Some((head, notes)) = std::fs::read_to_string(&version).ok().and_then(|last| crate::cli::update::news(&last, crate::cli::update::notes)) {
+        app.update_notice("news", head, notes);
+    }
+    let _ = std::fs::write(&version, env!("CARGO_PKG_VERSION"));
+    app.read_days();
+    app.reclaim();
+    // a large group history: said once a start, to the person alone, not
+    // to the members
+    match app.hub.read(|s| s.message_count()) {
+        Ok(n) => many_messages(n).into_iter().for_each(|l| app.info(l)),
+        Err(e) => crate::log!("collab: the messages' count: {e}"),
+    }
+    // the codex wrapper's members run on OpenAI, before any starts
+    app.move_to_openai();
+    app.keep_start_model();
+    // a poll waits on the person's vote too
+    app.hub.set_person(&app.opts.human);
+    app.sync_roster();
+    // what members were told while a restart waited
+    let wakes = app.paths.data.join(WAKES_FILE);
+    let mut told: Vec<(String, i64, String)> =
+        std::fs::read_to_string(&wakes).map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default();
+    app.unread_wakes(&mut told);
+    let _ = std::fs::remove_file(&wakes);
+    let restarted = app.paths.data.join(RESTARTED_FILE);
+    let asked = std::fs::read_to_string(&restarted).ok();
+    let _ = std::fs::remove_file(&restarted);
+    let waking: Vec<&str> = told.iter().map(|(n, ..)| n.as_str()).collect();
+    // signed out before this start: the OpenAI members wait
+    app.sign_state();
+    // read the external model catalog once in the background so the first
+    // picker frame already has its rows
+    app.query_external_models();
+    app.refresh_antigravity_quota();
+    app.resume_held(asked.as_deref(), &waking);
+    for (name, about, msg) in told {
+        if let Some(i) = agents::find(&app.agents, &name) {
+            app.tell(i, about, msg);
+        }
+    }
+
+    // the terminal's own title comes back on leaving, in tern too
+    let _ = io::stdout().write_all(b"\x1b[22;0t");
+    let mut server = starting.0.take();
+    let mut forced = false;
+    let result = if let Some(session) = tsp {
+        app.run_tsp(session, rx, &mut server, &mut forced)
+    } else {
+        let mut term = ratatui::init();
+        // a paste arrives whole, not as keys that would send each line; a
+        // click reaches the buttons, as tern's do (Shift+drag still
+        // selects), unless COLLAB_MOUSE=0 leaves the mouse to the terminal (poll 20)
+        let mouse = std::env::var_os("COLLAB_MOUSE").is_none_or(|v| v != "0");
+        let _ = crossterm::execute!(io::stdout(), crossterm::event::EnableBracketedPaste);
+        if mouse {
+            let _ = crossterm::execute!(io::stdout(), crossterm::event::EnableMouseCapture);
+        }
+        let result = app.run(&mut term, &rx).and_then(|()| app.close_term(&mut term, &rx, &mut server, &mut forced));
+        if mouse {
+            let _ = crossterm::execute!(io::stdout(), crossterm::event::DisableMouseCapture);
+        }
+        let _ = crossterm::execute!(io::stdout(), crossterm::event::DisableBracketedPaste);
+        ratatui::restore();
+        if app.close_screen.confirmed && !app.restart {
+            let mut out = io::stdout().lock();
+            let _ = writeln!(
+                out,
+                "{}",
+                if forced {
+                    "Collab exited without waiting."
+                } else if result.is_ok() && !app.close_screen.steps.iter().filter_map(|(_, o)| *o).any(close_screen::Outcome::failed) {
+                    "Collab closed."
+                } else {
+                    "Collab could not close cleanly."
+                }
+            );
+            for line in app.close_summary().usage {
+                let _ = writeln!(out, "  {line}");
+            }
+            for &(step, outcome) in &app.close_screen.steps {
+                if let Some(outcome) = outcome {
+                    let _ = writeln!(out, "  {}", outcome.line(step));
+                }
+            }
+        }
+        result
+    };
+    let _ = io::stdout().write_all(b"\x1b[23;0t");
+    let _ = io::stdout().flush();
+    // An input or rendering error may leave through a different path.
+    let result = match server.take() {
+        Some(server) => result.and(app.begin_close(server)?.wait()),
+        None => result,
+    };
+    if forced {
+        // The terminal is already restored and the restart marker is not set.
+        exit_without_waiting();
+    }
+    if result.is_ok() && app.restart {
+        let _ = std::fs::write(app.paths.data.join(RESTARTED_FILE), app.asked.as_deref().unwrap_or_default());
+        crate::runtime::agents::clean_builds(&app.paths, crate::runtime::agents::BUILD_LIMIT);
+    }
+    result.map(|()| app.restart)
+}
