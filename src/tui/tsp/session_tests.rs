@@ -1,0 +1,209 @@
+use super::*;
+use crate::tui::tests::app;
+use std::cell::RefCell;
+use std::rc::Rc;
+use tern_sdk::term::Terminal;
+
+type Script = Vec<serde_json::Value>;
+
+#[derive(Default)]
+struct Peer {
+    input: std::collections::VecDeque<Vec<u8>>,
+    output: Vec<Vec<u8>>,
+    writes: Vec<u8>,
+}
+
+struct Fake(Rc<RefCell<Peer>>, mpsc::SyncSender<Ev>, Option<(usize, Ev)>);
+
+impl Terminal for Fake {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.borrow_mut().writes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn read(&mut self, buf: &mut [u8], _: Option<Duration>) -> io::Result<Option<usize>> {
+        let mut peer = self.0.borrow_mut();
+        let Some(next) = peer.input.pop_front() else { return Ok(Some(0)) };
+        let writes = std::mem::take(&mut peer.writes);
+        peer.output.push(writes);
+        if self.2.as_ref().is_some_and(|(at, _)| *at + 1 == peer.output.len()) {
+            self.1.send(self.2.take().unwrap().1).unwrap();
+            // The forwarder must have queued the first event before receiving this one.
+            self.1.send(Ev::Redraw).unwrap();
+        }
+        buf[..next.len()].copy_from_slice(&next);
+        Ok(Some(next.len()))
+    }
+}
+
+fn run(app: &mut App, tray: bool, events: Script) -> Vec<String> {
+    run_with_member_event(app, tray, events, None)
+}
+
+fn run_with_member_event(app: &mut App, tray: bool, mut events: Script, member: Option<(usize, Ev)>) -> Vec<String> {
+    let (hub, server) = crate::runtime::server::start(&app.paths).unwrap();
+    app.hub = hub;
+    let features = if tray { serde_json::json!(["tray"]) } else { serde_json::json!([]) };
+    let hello = serde_json::json!({"r":"hello","v":1,"term":"tern","apc":65536,"credits":1000000,"cols":100,"features":features});
+    events.push(serde_json::json!({"ev":"gone","sf":"s1","ids":["s1"]}));
+    let input = std::iter::once(format!("\x1b_tsp;r;{hello}\x1b\\").into_bytes())
+        .chain(events.into_iter().map(|e| match e {
+            serde_json::Value::String(raw) => raw.into_bytes(),
+            e => format!("\x1b_tsp;e;{e}\x1b\\").into_bytes(),
+        }))
+        .collect();
+    let peer = Rc::new(RefCell::new(Peer { input, ..Peer::default() }));
+    let (tx, rx) = mpsc::sync_channel(0);
+    let session = Session::with_terminal(Fake(peer.clone(), tx, member), options().record(None)).unwrap().unwrap();
+    app.run_tsp(session, rx, &mut Some(server), &mut false).unwrap();
+    peer.borrow().output.iter().map(|bytes| String::from_utf8_lossy(bytes).into_owned()).collect()
+}
+
+fn conversation() -> App {
+    let mut app = app();
+    app.entry("alice", None, Kind::Text, "Before hiding the pane".into(), String::new());
+    app
+}
+
+#[test]
+fn terminal_features_control_the_tray_and_keep_the_members_panel() {
+    let mut app = conversation();
+    let output = run(
+        &mut app,
+        false,
+        vec![
+            serde_json::json!({"ev":"features","features":["tray"]}),
+            serde_json::json!({"ev":"features","features":[7]}),
+            serde_json::json!({"ev":"features","features":"tray"}),
+            serde_json::json!({"ev":"features","features":[]}),
+            serde_json::json!({"ev":"action","sf":"s1","id":"dock.line.bar.extras.crew","act":"click"}),
+            serde_json::json!({"ev":"features","features":["tray"]}),
+        ],
+    );
+    assert!(!output[1].contains("omp.tray.card"));
+    assert!(!output[0].contains(r#""tray""#));
+    assert!(output[2].contains("omp.tray.card"));
+    assert!(!output[3].contains(r#"["del","dock.tray"]"#));
+    assert!(!output[4].contains(r#"["del","dock.tray"]"#));
+    assert!(output[5].contains(r#"["del","dock.tray"]"#));
+    assert!(matches!(app.panel, Some((Panel::Members, _))));
+    assert!(output[7].contains("omp.tray.card"));
+}
+
+#[test]
+fn hidden_tern_session_skips_rendering_and_catches_up_when_shown() {
+    let mut app = conversation();
+    app.posted(crate::runtime::hub::Posted {
+        id: 1,
+        author: "bob".into(),
+        kind: "question".into(),
+        body: "@semih which way?".into(),
+        mentions: vec!["semih".into()],
+        about: Default::default(),
+    });
+    let output = run_with_member_event(
+        &mut app,
+        true,
+        vec![
+            serde_json::json!({"ev":"resize","sf":"s1","cols":100,"visible":false}),
+            serde_json::json!({"ev":"edit","sf":"s1","id":"dock.line.ed","from":0,"to":0,"text":"draft while hidden","cursor":18,"len":0}),
+            serde_json::json!({"ev":"visible","sf":"another","visible":true}),
+            serde_json::json!({"ev":"focus","sf":"s1","id":"dock.line.ed"}),
+            serde_json::json!("\u{7}"), // Ctrl+G reveals the unread question.
+            serde_json::json!({"ev":"visible","sf":"s1","visible":false}),
+            serde_json::json!({"ev":"visible","sf":"s1","visible":true}),
+            serde_json::json!({"ev":"visible","sf":"s1","visible":true}),
+        ],
+        Some((
+            6,
+            Ev::Agent(
+                0,
+                crate::runtime::agents::AgentEvent::Ask {
+                    request_id: "1".into(),
+                    tool: "Bash".into(),
+                    input: serde_json::json!({"command":"fixture command"}),
+                    suggestions: serde_json::Value::Null,
+                },
+            ),
+        )),
+    );
+    assert!(output[1].contains("omp.tray.card"));
+    assert!(output[2..8].iter().all(|writes| !writes.contains("\x1b_tsp;f;")));
+    assert!(output[7].contains("7501;state=blocked:kind=permission"));
+    assert!(output[8].contains("draft while hidden") && output[8].contains("fixture command"));
+    assert_eq!(output[8].matches(r#"["focus","dock.line.ed"]"#).count(), 1);
+    assert_eq!(output[8].matches(r#"["reveal","main."#).count(), 1);
+    assert!(!output[9].contains(r#"["focus","dock.line.ed"]"#) && !output[9].contains(r#"["reveal","main."#));
+}
+
+#[test]
+fn unanswered_tray_and_tape_actions_show_one_local_notice() {
+    let mut app = conversation();
+    let entries = app.entries.len();
+    let next_post = app.hub.next_msg();
+    let action = |id, act, value| serde_json::json!({"ev":"action","sf":"s1","id":id,"act":act,"value":value});
+    let output = run(
+        &mut app,
+        true,
+        vec![
+            action("dock.tray", "tray.kill", "unknown-secret"),
+            action("dock.tray", "tray.kill", "alice"),
+            action("dock.tray", "tray.kill", "alice"),
+            action("dock.tray", "tray.dismiss", "alice"),
+            action("dock.tray", "fleet.tape", "on"),
+            action("layer.tape.tape", "tray.retry", "alice"),
+            action("layer.tape.tape", "tray.retry", ""),
+        ],
+    );
+    assert_eq!(app.entries.len(), entries);
+    assert_eq!(app.hub.next_msg(), next_post);
+    assert!(app.agents[0].queue.is_empty());
+    assert!(!output.iter().any(|writes| writes.contains("unknown-secret")));
+    assert!(output[3].contains("/stop @alice"));
+    assert!(!output[4].contains("/stop @alice"));
+    assert!(output[5].contains("There is no finished job card"));
+    assert!(output[7].contains("Use Retry on the failed turn"), "{}", output[7]);
+    assert!(!output[8].contains("Use Retry on the failed turn"));
+}
+
+#[test]
+fn terminal_error_logs_only_safe_diagnostics() {
+    let mut app = conversation();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("collab.log");
+    crate::platform::log::to_file(&log).unwrap();
+    run(
+        &mut app,
+        true,
+        vec![serde_json::json!({
+            "ev":"error","sf":"s1","s":4,"op":2,"msg":"private-value","sheet":"private-sheet","id":"private-node"
+        })],
+    );
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(text.contains("Tern stylesheet"));
+    assert!(text.contains("frame=4") && text.contains("op=2"));
+    assert!(!text.contains("private-"));
+}
+
+#[test]
+#[ignore = "measure on a quiet core"]
+fn tern_session_event_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let mut app = conversation();
+    let count = 3000;
+    let visible = std::env::var_os("COLLAB_MEASURE_HIDDEN").is_none();
+    let events = std::iter::once(serde_json::json!({"ev":"visible","sf":"s1","visible":visible}))
+        .chain((0..count).map(|i| serde_json::json!({"ev":"edit","sf":"s1","id":"dock.line.ed","from":0,"to":usize::from(i > 0),"text":if i % 2 == 0 { "a" } else { "b" },"cursor":1,"len":usize::from(i > 0)})))
+        .collect();
+    let before = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let time = Instant::now();
+    let output = run(&mut app, true, events);
+    println!(
+        "visible={visible}: {:?}, {:.2} allocations, {:.2} bytes per event (about {} wire bytes)",
+        time.elapsed() / count,
+        (crate::ALLOCS.load(Relaxed) - before.0) as f64 / f64::from(count),
+        (crate::ALLOC_BYTES.load(Relaxed) - before.1) as f64 / f64::from(count),
+        output.iter().map(String::len).sum::<usize>() / count as usize,
+    );
+}

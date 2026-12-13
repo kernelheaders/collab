@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tern_sdk::ui::{self, Side, Span, Tone, View};
-use tern_sdk::{Input, Key, Node, Options, Session, SurfaceOptions, wire::RevealAt, wire::feature};
+use tern_sdk::{Input, Key, Node, Options, Session, SurfaceOptions, wire::Event, wire::RevealAt, wire::feature};
 
 use super::{App, AskState, Ev, Filter, Kind, Mark, Panel, ToolState, activity, board_item, cut, part_of, poll_item, setup, stale};
 use crate::runtime::agents::{Agent, Job, Status};
@@ -35,6 +35,8 @@ mod inbox;
 mod input;
 mod members;
 mod review;
+#[cfg(test)]
+mod session_tests;
 mod spend;
 pub(super) use spend::ContextChart;
 mod tape;
@@ -67,6 +69,10 @@ pub(super) struct State {
     wide: bool,
     /// Tern's pane width in columns, 0 until it says.
     cols: u32,
+    /// The terminal did not offer its Agents tray.
+    no_tray: bool,
+    /// A local reply to a tray action Collab cannot carry out.
+    tray_notice: Option<(usize, String, Instant)>,
     /// The position in sent messages and the draft to restore after recall.
     recall: Option<(usize, String)>,
     /// The composer's draft while a post is open for a reply.
@@ -214,6 +220,8 @@ pub(super) enum Msg {
     /// Stop turn in a member card's menu, or Stop on a background shell's
     /// (its ref, name/id).
     Stop(String),
+    /// A tray or Tape action without an equivalent Collab operation.
+    TrayAction(TrayAction, String),
     /// Steer in a member card's menu: "!@name " in the composer, to cut in.
     Steer(String),
     /// A chip over the composer: what a member thinks the person writes
@@ -365,6 +373,7 @@ pub(super) fn button(m: &Msg) -> Option<String> {
             | Msg::Effort(_)
             | Msg::Rewind(_)
             | Msg::Copy(_)
+            | Msg::TrayAction(..)
     ) {
         return None;
     }
@@ -378,9 +387,28 @@ pub(super) fn connect() -> Option<Session<Msg>> {
     if std::env::var_os("COLLAB_TSP").is_some_and(|v| v == "0") {
         return None;
     }
-    Session::connect(Options::new().app("collab").version(env!("CARGO_PKG_VERSION")).feature(feature::SEND).feature(feature::EDIT).feature("tray"))
-        .ok()
-        .flatten()
+    Session::connect(options()).ok().flatten()
+}
+
+fn options() -> Options {
+    Options::new().app("collab").version(env!("CARGO_PKG_VERSION")).feature(feature::SEND).feature(feature::EDIT)
+}
+
+fn log_terminal_error(error: &tern_sdk::wire::ErrorEvent) {
+    // Terminal-controlled strings can quote the rejected document or CSS.
+    let kind = if error.sheet.is_some() { "stylesheet" } else { "protocol" };
+    crate::log!(
+        "Tern {kind} error: frame={} op={}",
+        error.s.map_or_else(|| "-".into(), |n| n.to_string()),
+        error.op.map_or_else(|| "-".into(), |n| n.to_string())
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum TrayAction {
+    Kill,
+    Dismiss,
+    Retry,
 }
 
 /// What an input asks of the screen beside the app's state: a field to

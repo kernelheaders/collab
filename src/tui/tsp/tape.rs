@@ -246,7 +246,8 @@ impl App {
             .prop("follow", true)
             .children(lanes)
             .on_action_with("fleet.tape", move |a| Msg::Tape(value(a) == "on"))
-            .on_action_with("tray.thread", move |a| Msg::Thread(value(a)));
+            .on_action_with("tray.thread", move |a| Msg::Thread(value(a)))
+            .on_action_with("tray.retry", move |a| Msg::TrayAction(TrayAction::Retry, value(a)));
         ui::overlay().key("tape").role("omp.overlay.tape").size(ui::OverlaySize::Full).prop("modal", true).child(tape).into()
     }
 

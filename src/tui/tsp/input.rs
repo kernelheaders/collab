@@ -171,6 +171,7 @@ impl App {
             }
             Msg::Open(name) => self.open(&name),
             Msg::Stop(r) => self.stop(r),
+            Msg::TrayAction(action, r) => self.tray_action(action, &r),
             Msg::SteerQueued(names) => self.interrupt(&names),
             Msg::CancelQueued(id) => self.unsend(id),
             Msg::Steer(name) => {
@@ -397,6 +398,7 @@ impl App {
         forced: &mut bool,
     ) -> io::Result<()> {
         self.tern = true;
+        self.surface.no_tray = !s.caps().has_feature("tray");
         let sf =
             s.open(SurfaceOptions::inline().title(self.opts.name.clone().unwrap_or_else(|| "collab".into())).role("omp.session")).map_err(io::Error::other)?;
         // the hub's and the members' events wake the wait for keys
@@ -430,6 +432,7 @@ impl App {
         // how many entries were looked at for a done's png
         let mut scanned = 0;
         let mut gone = false;
+        let mut visible = true;
         self.prepare_report();
         while !self.quit {
             let was_signing_in = self.sign_in.is_some();
@@ -466,34 +469,39 @@ impl App {
             if !matches!(self.panel, Some((Panel::Inbox, _))) && self.reading.take().is_some() {
                 self.left_post();
             }
-            // a done's png goes to tern once, as the blob its card shows;
-            // looked for only when entries came
-            // the oldest half dropped (push): the last SHOWN again
-            if self.entries.len() < scanned {
+            if visible {
+                // a done's png goes to tern once, as the blob its card shows;
+                // looked for only when entries came
+                // the oldest half dropped (push): the last SHOWN again
+                if self.entries.len() < scanned {
+                    scanned = 0;
+                }
+                let new = self.entries.len() - scanned;
+                scanned = self.entries.len();
+                for e in self.entries.iter().rev().take(new.min(SHOWN)) {
+                    if let Some(path) = shot_of(e)
+                        && !self.surface.shots.contains_key(path)
+                    {
+                        let blob = std::fs::read(path).ok().and_then(|d| {
+                            let (w, h) = png_size(&d)?;
+                            let (w, h) = shot_preview_size(w, h);
+                            Some((s.blob(d, Some("image/png")).ok()?, w, h))
+                        });
+                        self.surface.shots.insert(path.to_owned(), blob);
+                    }
+                }
+                s.render(sf, self.view()).map_err(io::Error::other)?;
+                if !self.close_screen.confirming {
+                    if let Some(i) = reveal.take() {
+                        s.reveal(sf, &format!("main.{i}"), RevealAt::Start).map_err(io::Error::other)?;
+                    }
+                    if let Some(id) = caret.take() {
+                        s.focus(sf, Some(id)).map_err(io::Error::other)?;
+                    }
+                }
+            } else {
+                // The transcript can roll over while hidden. Rescan the visible window once it returns.
                 scanned = 0;
-            }
-            let new = self.entries.len() - scanned;
-            scanned = self.entries.len();
-            for e in self.entries.iter().rev().take(new.min(SHOWN)) {
-                if let Some(path) = shot_of(e)
-                    && !self.surface.shots.contains_key(path)
-                {
-                    let blob = std::fs::read(path).ok().and_then(|d| {
-                        let (w, h) = png_size(&d)?;
-                        let (w, h) = shot_preview_size(w, h);
-                        Some((s.blob(d, Some("image/png")).ok()?, w, h))
-                    });
-                    self.surface.shots.insert(path.to_owned(), blob);
-                }
-            }
-            s.render(sf, self.view()).map_err(io::Error::other)?;
-            if !self.close_screen.confirming {
-                if let Some(i) = reveal.take() {
-                    s.reveal(sf, &format!("main.{i}"), RevealAt::Start).map_err(io::Error::other)?;
-                }
-                if let Some(id) = caret.take() {
-                    s.focus(sf, Some(id)).map_err(io::Error::other)?;
-                }
             }
             let input = s.next(if self.sign_in.is_some() { Some(Duration::from_millis(100)) } else { wait });
             // a button of the person's, counted; typing and sending are not
@@ -503,10 +511,11 @@ impl App {
                 self.used(&name);
             }
             match input {
-                Ok(Some(Input::Event(tern_sdk::wire::Event::Gone(_)))) if !s.is_open(sf) => {
+                Ok(Some(Input::Event(Event::Gone(_)))) if !s.is_open(sf) => {
                     gone = true;
                     break;
                 }
+                Ok(Some(Input::Event(event))) => self.terminal_event(event, s.surface_id(sf), &mut visible),
                 Ok(Some(Input::Key(k))) if self.close_screen.confirming => {
                     if let Some(k) = key_event(&k) {
                         self.close_key(k);
@@ -597,6 +606,30 @@ impl App {
             self.restart = false;
         }
         closed.and(s.close().map_err(io::Error::other))
+    }
+
+    fn terminal_event(&mut self, event: Event, surface: &str, visible: &mut bool) {
+        match event {
+            Event::Visible(v) if v.sf.as_deref().is_none_or(|sf| sf == surface) => *visible = v.visible,
+            Event::Resize(r) if r.sf.as_deref().is_none_or(|sf| sf == surface) => {
+                if let Some(shown) = r.visible {
+                    *visible = shown;
+                }
+            }
+            Event::Unknown(raw) if raw.get("ev").and_then(serde_json::Value::as_str) == Some("features") => {
+                if let Some(features) = raw.get("features").and_then(serde_json::Value::as_array)
+                    && features.iter().all(serde_json::Value::is_string)
+                {
+                    self.surface.no_tray = !features.iter().any(|value| value.as_str() == Some("tray"));
+                    if self.surface.no_tray {
+                        self.peek = None;
+                        self.tape = false;
+                    }
+                }
+            }
+            Event::Error(error) => log_terminal_error(&error),
+            _ => {}
+        }
     }
 
     /// Alt+↑ in an empty composer: the newest of the person's posts no

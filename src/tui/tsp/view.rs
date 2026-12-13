@@ -104,6 +104,9 @@ impl App {
             let line = cut(text.lines().next().unwrap_or_default(), 60);
             dock.push(ui::node("toast").key(format!("copied{n}")).prop("text", "Copied").prop("sub", line).prop("tone", "success"));
         }
+        if let Some((n, text, _)) = &self.surface.tray_notice {
+            dock.push(ui::node("toast").key(format!("tray.notice{n}")).prop("text", "Tray action unavailable").prop("sub", text.clone()).prop("tone", "info"));
+        }
         if let Some(&i) = self.asks.front() {
             let e = &self.entries[i];
             // the asks behind it are counted, as the ratatui bar does
@@ -549,7 +552,7 @@ impl App {
             let items: Vec<_> = self.ghosts.iter().rev().map(|g| ui::Suggestion::new(g.clone()).icon("sparkles")).collect();
             dock.push(ui::suggestions().key("next").role("collab.next").items(items).on_activate(|g| Msg::Suggest(g.to_owned())).into());
         }
-        if !fresh {
+        if !fresh && !self.surface.no_tray {
             dock.push(self.tray(&board));
         }
         // a reply being written shows in its box only, not here too

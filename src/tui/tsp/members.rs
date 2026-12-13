@@ -46,9 +46,42 @@ impl App {
         tray.on_action_with("tray.peek", move |a| Msg::Peek(value(a)))
             .on_action_with("tray.open", move |a| Msg::Open(value(a)))
             .on_action_with("tray.stop", move |a| Msg::Stop(value(a)))
+            .on_action_with("tray.kill", move |a| Msg::TrayAction(TrayAction::Kill, value(a)))
+            .on_action_with("tray.dismiss", move |a| Msg::TrayAction(TrayAction::Dismiss, value(a)))
             .on_action_with("agent.steer", move |a| Msg::Steer(value(a)))
             .on_action_with("fleet.tape", move |a| Msg::Tape(value(a) == "on"))
             .into()
+    }
+
+    pub(super) fn tray_action(&mut self, action: TrayAction, reference: &str) {
+        if reference.is_empty() {
+            return;
+        }
+        let text = match action {
+            TrayAction::Retry => {
+                if !self.tape || !self.tape_lanes().2.iter().any(|lane| lane.key == reference) {
+                    return;
+                }
+                "This Tape lane does not identify a failed turn. Use Retry on the failed turn in the conversation.".into()
+            }
+            TrayAction::Kill | TrayAction::Dismiss => {
+                let Some(agent) = self.agents.iter().find(|a| !a.removed && a.name == reference) else { return };
+                if self.surface.no_tray {
+                    return;
+                }
+                match action {
+                    TrayAction::Kill => format!("Collab does not kill members from the tray. Use /stop @{} to stop a turn.", agent.name),
+                    _ => "Collab keeps member cards in the tray. There is no finished job card to dismiss.".into(),
+                }
+            }
+        };
+        if let Some((_, previous, shown)) = &self.surface.tray_notice
+            && previous == &text
+            && shown.elapsed() < Duration::from_secs(3)
+        {
+            return;
+        }
+        self.surface.tray_notice = Some((self.surface.tray_notice.as_ref().map_or(0, |(seq, ..)| seq + 1), text, Instant::now()));
     }
 
     /// A tray card's Stop: a member's ends its turn; a background shell's

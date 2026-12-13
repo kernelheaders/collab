@@ -138,6 +138,7 @@ impl App {
                     self.restart = false;
                     return result.unwrap_or_else(|| closing.wait());
                 }
+                Ok(Some(Input::Event(Event::Error(error)))) => log_terminal_error(&error),
                 Err(tern_sdk::Error::InputClosed) => {
                     self.restart = false;
                     return result.unwrap_or_else(|| closing.wait());
