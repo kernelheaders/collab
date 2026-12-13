@@ -173,6 +173,7 @@ impl Member<'_> {
             stream: true,
             include: ["reasoning.encrypted_content"],
             prompt_cache_key: &self.session,
+            max_output_tokens: None,
         };
         let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
         let note = if self.login.route() == Route::Api {
@@ -304,6 +305,7 @@ impl Member<'_> {
                 stream: true,
                 include: ["reasoning.encrypted_content"],
                 prompt_cache_key: &self.session,
+                max_output_tokens: None,
             };
             let body = serde_json::to_vec(&req);
             list.pop();

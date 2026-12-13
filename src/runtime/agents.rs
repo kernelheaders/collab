@@ -1186,6 +1186,15 @@ impl Agent {
         (chat.prepare)(&self.launch(paths, opts, &place, None), side).map(Some)
     }
 
+    /// The person's recap from this member's model: one request with the
+    /// records block, no history and no tool; None when its program has
+    /// no such request.
+    pub fn recap_request(&self, paths: &Paths, opts: &Options, records: &str) -> io::Result<Option<harness::SideRun>> {
+        let Some(prepare) = Kind::of(self.model.as_deref().or(opts.model.as_deref())).features().recap else { return Ok(None) };
+        let place = self.place(paths, &opts.human);
+        prepare(&self.launch(paths, opts, &place, None), records).map(Some)
+    }
+
     /// A side answer joins the side thread, which keeps the last `SIDE`.
     pub fn side_answer(&mut self, question: String, answer: String) {
         self.side.push((question, answer));

@@ -162,6 +162,9 @@ enum Ev {
     /// A side question's (/btw) answer came: the member asked, and Claude
     /// Code's json result, or why there is none.
     Btw(String, String, Result<harness::SideAnswer, String>),
+    /// A member's model wrote the recap: the run's stop, its answer or
+    /// why there is none, and the records line that stands in for it.
+    Recap(Arc<AtomicBool>, io::Result<harness::SideAnswer>, String),
     /// The plan's limits, read of the codex program for /spend
     /// (`Provider::read_limits`).
     CodexLimits(Vec<agents::Limit>),

@@ -59,6 +59,7 @@ pub(crate) const FEATURES: Features = Features {
     jobs: false,
     suggestions: true,
     side_chat: Some(&crate::harness::SideChat { prepare: btw }),
+    recap: Some(recap),
     records_requests: true,
     idle_compaction: false,
     plan_marker: None,
@@ -730,6 +731,59 @@ fn btw(l: &Launch, side: SideQuestion) -> io::Result<SideRun> {
             // there was no answer
             Ok((text, usage, limits)) => Ok(SideAnswer::Text { text, cost: None, cached: usage.cached, limits }),
             Err(e) => Err(io::Error::other(e.to_string())),
+        }
+    })))
+}
+
+/// The recap's output cap: its line and the reasoning a low effort spends
+/// before it. Guesses, the nearest kept requests, used at most 99 output
+/// tokens with 81 of reasoning.
+pub(super) const RECAP_OUTPUT: u32 = 600;
+
+/// The person's recap: one request with the recap prompt and `records`,
+/// with no history and no tool, kept as this member's of kind recap. Its
+/// own cache key, the member's model at low effort when the model takes
+/// one. A refused login (401, 403, the plan's subscription_sharing codes)
+/// is PermissionDenied, so no recap goes on its own after it.
+fn recap(l: &Launch, records: &str) -> io::Result<SideRun> {
+    let model = l.model.map(|m| slug(m).to_owned()).ok_or_else(|| io::Error::other("no model: pick openai/<model>"))?;
+    let (url, login) = auth::effective(l.hub).map_err(io::Error::other)?;
+    let mut login = login.map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+    let store =
+        Session::new(stoolap::Database::open(&l.paths.dsn).map_err(io::Error::other)?).map_err(io::Error::other)?.with_api_spend(l.hub.map(|h| &h.api_spend));
+    let items = [item(&serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": records}]}))];
+    let effort = l.effort.or_else(|| (login.route() == auth::Route::Api).then(|| super::models::api_model(&model).1).flatten()).map(|_| "low");
+    let (session, name) = (format!("recap:{}", l.name), l.name.to_owned());
+    let url = format!("{url}/responses");
+    let hub = l.hub.cloned();
+    Ok(SideRun::Exchange(Box::new(move |cancelled| {
+        let _work = hub.as_ref().map(|h| h.admit().ok_or_else(|| io::Error::other("collab is closing"))).transpose()?;
+        let tools = RawValue::from_string("[]".into()).map_err(io::Error::other)?;
+        match super::turn::aside_capped(
+            &url,
+            &mut *login,
+            &store,
+            &name,
+            "recap",
+            &model,
+            effort,
+            crate::harness::RECAP_PROMPT,
+            &items,
+            &tools,
+            &session,
+            Some(RECAP_OUTPUT),
+            cancelled,
+            Duration::from_secs(60),
+        ) {
+            Ok((text, usage, limits)) => Ok(SideAnswer::Text { text, cost: None, cached: usage.cached, limits }),
+            Err(e) => {
+                let refused = match &e {
+                    crate::harness::http::Error::Status(401 | 403, _) => true,
+                    crate::harness::http::Error::Status(_, body) | crate::harness::http::Error::Failed(body) => body.contains("subscription_sharing"),
+                    _ => false,
+                };
+                Err(io::Error::new(if refused { io::ErrorKind::PermissionDenied } else { io::ErrorKind::Other }, e.to_string()))
+            }
         }
     })))
 }

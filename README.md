@@ -543,7 +543,13 @@ mouse capture in collab's terminal front end.
 When a member's turn ends with news for you and the group then stays
 idle for 240 seconds, collab writes one recap line at the end of the
 stream (`※ recap: …`). It says what was merged, what runs and what
-waits for you, and comes once until there is news again. Set
+waits for you, and comes once until there is news again. The advisor's
+model writes it (else the first member whose model can) from a short,
+masked list of the group's records, in one request of a few hundred
+tokens with no tools and no member's conversation; the request counts
+in `/spend`. With no such member, or when the request fails, collab
+writes the line from the records itself. `/stop` and your next message
+stop a recap under way. Set
 `COLLAB_RECAP=0` to turn it off, or `COLLAB_RECAP_IDLE` to a number of
 seconds from 1 to 3600 to change the wait. `/recap` writes one at any
 time, also when it is off. Only you see the line: no member reads it.

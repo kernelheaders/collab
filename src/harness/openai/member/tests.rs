@@ -1679,3 +1679,123 @@ fn a_restart_before_the_first_request_offers_the_mcp_tools() {
     assert!(own.mcp_due && offer_mcp(&mut own, &items, &AtomicBool::new(false), &mut |_| {}));
     assert_eq!((own.specs.get(), own.store.prompt_of("s1").unwrap().unwrap().1.as_deref()), (specs.get(), Some(specs.get())));
 }
+
+/// The recap's records, as the screen sends them.
+const RECORDS: &str = "<records>\nMerged: #5 Fix the lexer\nRunning: none\nWaiting for the person: plan #12\n</records>";
+
+/// recap() for member ann on the fake service's `answers`, with a test
+/// API key: its run, the requests the service saw, and the store.
+fn recap_on(answers: Vec<Option<String>>) -> (io::Result<SideAnswer>, Vec<Value>, Session) {
+    use super::super::turn::tests::server;
+    let (url, got) = server(answers);
+    let home = tempfile::tempdir().unwrap();
+    let paths = crate::platform::paths::Paths::new(home.path().to_owned(), home.path().join("sock"));
+    paths.make_data().unwrap();
+    let db = stoolap::Database::open(&paths.dsn).unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let hub = Arc::new(crate::runtime::hub::Hub::new(Session::new(db.clone()).unwrap()).unwrap());
+    let base = url.trim_end_matches("/responses").to_owned();
+    hub.openai_selection.lock().unwrap().test_api = Some(auth::TestApi { url: base, home: home.path().to_owned(), env: Some("test-api-key".into()) });
+    let launch = Launch {
+        name: "ann",
+        dir: home.path(),
+        paths: &paths,
+        model: Some("openai/gpt-test"),
+        effort: Some("high"),
+        session: Some("s1"),
+        origin: None,
+        rewind_at: None,
+        place: "Test.",
+        mode: "",
+        edits: false,
+        group: None,
+        hub: Some(&hub),
+    };
+    let run = (FEATURES.recap.unwrap())(&launch, RECORDS).unwrap();
+    let answer = run.run(hub.stop_flag(), &AtomicBool::new(false));
+    let got = got.lock().unwrap().clone();
+    (answer, got, Session::new(db).unwrap())
+}
+
+/// The recap is one request with no tools and no history, on its own
+/// cache key, capped, kept as kind recap; the member's conversation
+/// stays as it was.
+#[test]
+fn a_recap_is_one_request_without_tools_or_history() {
+    use super::super::turn::tests::answer;
+    let (answer, got, store) = recap_on(vec![Some(answer("Task #5 merged. Approve plan #12."))]);
+    assert!(matches!(answer, Ok(SideAnswer::Text { ref text, .. }) if text == "Task #5 merged. Approve plan #12."), "{answer:?}");
+    let req = &got[0];
+    assert_eq!(req["_instructions"], crate::harness::RECAP_PROMPT);
+    assert_eq!(req["input"].as_array().unwrap().len(), 1);
+    assert_eq!((req["input"][0]["role"].as_str(), req["input"][0]["content"][0]["text"].as_str()), (Some("user"), Some(RECORDS)));
+    assert_eq!(req["tools"], serde_json::json!([]));
+    assert_eq!((req["tool_choice"].as_str(), req["store"].as_bool()), (Some("none"), Some(false)));
+    assert_eq!((req["prompt_cache_key"].as_str(), req["max_output_tokens"].as_u64()), (Some("recap:ann"), Some(u64::from(RECAP_OUTPUT))));
+    assert_eq!(req["reasoning"]["effort"], "low");
+    let mut out = String::new();
+    store.query("SELECT name, session, kind, effort FROM openai_requests", 4096, &mut out).unwrap();
+    let rows: Vec<&str> = out.lines().skip(1).filter(|l| !l.starts_with('(')).collect();
+    assert_eq!(rows, ["ann | recap:ann | recap | low"]);
+    let mut items = Vec::new();
+    store.items_of("s1", &mut items).unwrap();
+    assert!(items.is_empty());
+}
+
+/// A refused key is a refusal the screen reads: the recap on its own
+/// stops; other failures are not.
+#[test]
+fn a_refused_recap_says_so() {
+    let refused = "HTTP/1.1 401 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned();
+    let (answer, got, _) = recap_on(vec![Some(refused.clone()), Some(refused)]);
+    assert_eq!(answer.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(got.len(), 1);
+    let busy = "HTTP/1.1 400 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned();
+    let (answer, _, _) = recap_on(vec![Some(busy)]);
+    assert_ne!(answer.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+}
+
+/// /stop before the recap's request sends none; /stop while it runs
+/// ends it at once.
+#[test]
+fn stop_ends_a_recap_before_and_while_it_runs() {
+    use super::super::turn::tests::server;
+    let (url, got) = server(vec![None]);
+    let home = tempfile::tempdir().unwrap();
+    let paths = crate::platform::paths::Paths::new(home.path().to_owned(), home.path().join("sock"));
+    paths.make_data().unwrap();
+    let db = stoolap::Database::open(&paths.dsn).unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let hub = Arc::new(crate::runtime::hub::Hub::new(Session::new(db).unwrap()).unwrap());
+    let base = url.trim_end_matches("/responses").to_owned();
+    hub.openai_selection.lock().unwrap().test_api = Some(auth::TestApi { url: base, home: home.path().to_owned(), env: Some("test-api-key".into()) });
+    let launch = Launch {
+        name: "ann",
+        dir: home.path(),
+        paths: &paths,
+        model: Some("openai/gpt-test"),
+        effort: None,
+        session: None,
+        origin: None,
+        rewind_at: None,
+        place: "Test.",
+        mode: "",
+        edits: false,
+        group: None,
+        hub: Some(&hub),
+    };
+    let recap = FEATURES.recap.unwrap();
+    let r = recap(&launch, RECORDS).unwrap().run(hub.stop_flag(), &AtomicBool::new(true));
+    assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert!(got.lock().unwrap().is_empty());
+    let stop = Arc::new(AtomicBool::new(false));
+    let later = stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        later.store(true, Ordering::Release);
+    });
+    let start = Instant::now();
+    assert!(recap(&launch, RECORDS).unwrap().run(hub.stop_flag(), &stop).is_err());
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    assert_eq!(got.lock().unwrap().len(), 1);
+}

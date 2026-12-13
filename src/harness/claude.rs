@@ -352,6 +352,7 @@ pub(super) const FEATURES: super::Features = super::Features {
     jobs: true,
     suggestions: true,
     side_chat: Some(&super::SideChat { prepare: btw }),
+    recap: None,
     records_requests: false,
     idle_compaction: true,
     plan_marker: None,

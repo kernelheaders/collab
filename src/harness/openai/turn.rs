@@ -182,6 +182,27 @@ pub fn aside(
     cancelled: &(dyn Fn() -> bool + Sync),
     limit: Duration,
 ) -> Result<(String, responses::Usage, Vec<crate::runtime::agents::Limit>), Error> {
+    aside_capped(url, login, store, name, kind, model, effort, instructions, input, tools, session, None, cancelled, limit)
+}
+
+/// `aside` with an output cap: the recap's, as its answer is a line.
+#[allow(clippy::too_many_arguments)]
+pub fn aside_capped(
+    url: &str,
+    login: &mut dyn Login,
+    store: &Session,
+    name: &str,
+    kind: &str,
+    model: &str,
+    effort: Option<&str>,
+    instructions: &str,
+    input: &[Box<RawValue>],
+    tools: &RawValue,
+    session: &str,
+    max_output: Option<u32>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    limit: Duration,
+) -> Result<(String, responses::Usage, Vec<crate::runtime::agents::Limit>), Error> {
     if cancelled() {
         return Err(Error::Stopped);
     }
@@ -205,6 +226,7 @@ pub fn aside(
         stream: true,
         include: ["reasoning.encrypted_content"],
         prompt_cache_key: session,
+        max_output_tokens: max_output,
     };
     let body = serde_json::to_vec(&req).map_err(|_| Error::Bad("the side question's request is not JSON"))?;
     let mut text = String::new();
@@ -266,6 +288,9 @@ struct Request<'a> {
     stream: bool,
     include: [&'static str; 1],
     prompt_cache_key: &'a str,
+    /// The recap's cap; a side question and a guess send none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u32>,
 }
 
 /// A request's input: the session's instructions as its first developer
@@ -541,6 +566,7 @@ impl Member<'_> {
                 stream: true,
                 include: ["reasoning.encrypted_content"],
                 prompt_cache_key: &self.session,
+                max_output_tokens: None,
             };
             let body = match serde_json::to_vec(&req) {
                 Ok(b) => b,

@@ -47,6 +47,7 @@ pub(super) const FEATURES: Features = Features {
     jobs: false,
     suggestions: false,
     side_chat: None,
+    recap: None,
     records_requests: false,
     idle_compaction: true,
     plan_marker: Some(PLAN_NOTE),

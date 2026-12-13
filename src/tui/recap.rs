@@ -30,6 +30,8 @@ pub(super) const LIMIT: usize = 280;
 const TITLE: usize = 40;
 /// The longest question line kept.
 const QUESTION: usize = 120;
+/// The longest records block, inside its tags.
+const RECORDS: usize = 2000;
 
 pub(super) struct State {
     /// A member's turn ended with news since the last recap or the
@@ -43,11 +45,16 @@ pub(super) struct State {
     off: bool,
     /// `COLLAB_RECAP_IDLE`, in seconds.
     idle: Duration,
+    /// The model's recap under way: its stop.
+    running: Option<Arc<AtomicBool>>,
+    /// A login was refused (401, 403, the plan's codes): no recap goes on
+    /// its own until collab starts again.
+    refused: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { armed: false, settled: None, seen: 0, off: false, idle: IDLE }
+        State { armed: false, settled: None, seen: 0, off: false, idle: IDLE, running: None, refused: false }
     }
 }
 
@@ -59,10 +66,14 @@ impl State {
         State { off, idle, ..State::default() }
     }
 
-    /// The person wrote or ran a command: they are here.
+    /// The person wrote or ran a command, or a member's turn started: no
+    /// recap comes, and one under way stops, as omp's does.
     pub(super) fn disarm(&mut self) {
         self.armed = false;
         self.settled = None;
+        if let Some(stop) = self.running.take() {
+            stop.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -158,21 +169,110 @@ impl App {
         f
     }
 
-    /// `/recap`, and the recap that comes on its own: written now.
+    /// `/recap`, and the recap that comes on its own. With news, a
+    /// member's model writes it from the records block; with no member
+    /// that can, the records line goes at once.
     pub(super) fn recap(&mut self) {
         let newest = self.newest_post();
         let (since, recapped) = self.recap_since();
         let f = self.recap_facts(since);
-        let text = if newest <= since {
+        self.recap.disarm();
+        self.recap.seen = newest;
+        if newest <= since {
             let head = if recapped { "No change since the last recap" } else { "No change since your last message" };
-            recap_line(&Facts { merged: Vec::new(), running: Vec::new(), ..f }, Some(head))
-        } else {
-            recap_line(&f, None)
-        };
+            return self.write_recap(recap_line(&Facts { merged: Vec::new(), running: Vec::new(), ..f }, Some(head)));
+        }
+        let line = recap_line(&f, None);
+        let records = self.recap_records(&f, since);
+        let Some((tx, (name, run))) = self.tx.clone().and_then(|tx| Some((tx, self.recap_author(&records)?))) else { return self.write_recap(line) };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (hub, worker_stop, fallback) = (self.hub.clone(), stop.clone(), line.clone());
+        // /stop @name and the close stop it with the side questions
+        self.commands.side_runs.retain(|run| !run.thread.is_finished());
+        match thread::Builder::new().name("recap".into()).spawn(move || {
+            let answer = run.run(hub.stop_flag(), &worker_stop);
+            let _ = tx.send(Ev::Recap(worker_stop, answer, fallback));
+        }) {
+            Ok(thread) => {
+                self.recap.running = Some(stop.clone());
+                self.commands.side_runs.push(SideWork { name, stop, thread });
+            }
+            Err(_) => self.write_recap(line),
+        }
+    }
+
+    fn write_recap(&mut self, text: String) {
         let ix = self.entry("collab", None, Kind::Info, text, String::new());
         self.entries[ix].topic = "recap".into();
-        self.recap.seen = newest;
-        self.recap.disarm();
+    }
+
+    /// The model's recap came: its text, else `line`. One stopped meanwhile
+    /// (/stop, the person's input, a turn) writes nothing. A refused login
+    /// stops the recap that comes on its own.
+    pub(super) fn recap_answer(&mut self, stop: &Arc<AtomicBool>, answer: io::Result<harness::SideAnswer>, line: String) {
+        if self.recap.running.as_ref().is_some_and(|r| Arc::ptr_eq(r, stop)) {
+            self.recap.running = None;
+        }
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        let text = match answer {
+            Ok(harness::SideAnswer::Text { text, limits, .. }) => {
+                self.take_limits(limits);
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                // an empty answer is a failed one
+                if text.is_empty() { line } else { cut(&secrets::mask(&text), LIMIT) }
+            }
+            Ok(harness::SideAnswer::Empty(_)) => line,
+            Err(e) => {
+                self.recap.refused |= e.kind() == io::ErrorKind::PermissionDenied;
+                crate::log!("collab: the recap request failed: {e}");
+                line
+            }
+        };
+        self.write_recap(text);
+    }
+
+    /// The member whose model writes the recap, with its request: the
+    /// advisor when it can, else the first that can in the group's order.
+    fn recap_author(&self, records: &str) -> Option<(String, harness::SideRun)> {
+        let mut order: Vec<usize> = (0..self.agents.len()).collect();
+        order.sort_by_key(|&i| self.hub.role(&self.agents[i].name) != Some(Role::Advisor));
+        order.into_iter().filter(|&i| !self.agents[i].removed && !self.agents[i].limited && self.agents[i].status != Status::Exited).find_map(|i| {
+            let a = &self.agents[i];
+            match a.recap_request(&self.paths, &self.opts, records) {
+                Ok(run) => run.map(|run| (a.name.clone(), run)),
+                Err(e) => {
+                    crate::log!("collab: @{} cannot write the recap: {e}", a.name);
+                    None
+                }
+            }
+        })
+    }
+
+    /// The records the model's recap is written from, masked, in
+    /// `<records>`, at most `RECORDS` characters inside.
+    fn recap_records(&self, f: &Facts, since: i64) -> String {
+        use std::fmt::Write as _;
+        let list = |items: Vec<String>| if items.is_empty() { "none".to_owned() } else { items.join("; ") };
+        let mut r = String::new();
+        let _ = writeln!(r, "Merged: {}", list(f.merged.iter().map(|(id, t)| format!("#{id} {t}")).collect()));
+        let _ = writeln!(r, "Running: {}", list(f.running.iter().map(|(id, who, t)| format!("#{id} @{who} {t}")).collect()));
+        let _ = writeln!(r, "Waiting for the person: {}", list(f.waiting.clone()));
+        for q in &f.questions {
+            let _ = writeln!(r, "Question to the person: {q}");
+        }
+        if let Some(mine) = self.entries.iter().rev().find(|e| e.kind == Kind::Mine) {
+            let _ = writeln!(r, "Person's last message: {}", cut(mine.text.lines().next().unwrap_or_default(), 200));
+        }
+        let _ = writeln!(r, "Recent posts:");
+        let posts: Vec<&Entry> = self.entries.iter().rev().filter(|e| matches!(e.kind, Kind::Post { .. }) && e.post > since).take(10).collect();
+        for e in posts.into_iter().rev() {
+            let _ = writeln!(r, "- @{}: {}", e.who, cut(e.text.lines().next().unwrap_or_default(), 120));
+        }
+        // the data cannot close its own tag
+        let body = secrets::mask(&r).replace("<records>", "(records)").replace("</records>", "(/records)");
+        format!("<records>\n{}\n</records>", cut(body.trim_end(), RECORDS))
     }
 
     /// A member's turn ended: news arms the recap. The advisor's closing
@@ -190,11 +290,18 @@ impl App {
     /// Writes the recap once the group has stayed settled long enough;
     /// how long until then, while one is armed and the group settled.
     pub(super) fn recap_tick(&mut self, now: Instant) -> Option<Duration> {
-        if !self.recap.armed || self.recap.off {
+        if self.recap.running.is_none() && (!self.recap.armed || self.recap.off || self.recap.refused) {
             return None;
         }
+        // a member's turn: the wait starts again, and a recap under way stops
         if hub::busy(&self.agents) || self.agents.iter().any(|a| !a.removed && !a.queue.is_empty()) {
             self.recap.settled = None;
+            if let Some(stop) = self.recap.running.take() {
+                stop.store(true, Ordering::Release);
+            }
+            return None;
+        }
+        if !self.recap.armed || self.recap.off || self.recap.refused {
             return None;
         }
         let settled = *self.recap.settled.get_or_insert(now);
