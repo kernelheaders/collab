@@ -5,7 +5,9 @@ printf "COLLAB_HOME='%s' '%s' scratch\nsleep 5\n" "$COLLAB_HOME" "$COLLAB" > sho
 # ann stays: her leaving would reopen task 1
 STAY=90 sh "$SHOTS/mcp.sh" ann task '{"title":"Lexer: numbers","claim":true}' &
 # bob's task after ann's, so the ids are 1 and 2
-while ! ann=$(find "$COLLAB_HOME" -path '*/ann/1' -type d | head -1) || [ -z "$ann" ]; do sleep 0.2; done
+. "$SHOTS/wait.sh"
+shot_deadline 60
+while ! ann=$(find "$COLLAB_HOME" -path '*/ann/1' -type d | head -1) || [ -z "$ann" ]; do shot_tick 'ann scratch' 0.2; done
 sh "$SHOTS/mcp.sh" bob task '{"title":"Parser: spans","claim":true}' drop '{"id":2,"note":"not needed: task 1 covers it"}'
 bob=$(find "$COLLAB_HOME" -path '*/bob/2' -type d | head -1)
 mkdir -p "$ann/target"

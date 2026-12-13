@@ -4,7 +4,9 @@
 # says the change is already there
 git update-ref -d HEAD
 (
-  while [ -z "$(find "$COLLAB_HOME" -name shared 2>/dev/null)" ]; do sleep 0.2; done
+  . "$SHOTS/wait.sh"
+  shot_deadline 60
+  while [ -z "$(find "$COLLAB_HOME" -name shared 2>/dev/null)" ]; do shot_tick 'shared worktree' 0.2; done
   # ann is placed in the root first: a commit before it would give ann a worktree
   sleep 5
   printf 'fn lex() {}\n' > lex.rs

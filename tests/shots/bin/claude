@@ -44,7 +44,12 @@ if [ -n "$mcp" ] && [ ! -f "$SHOTS_PLAYS/$COLLAB_MEMBER.scripted" ]; then
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}'
   fi
   # shellcheck disable=SC2086
-  { [ -n "$list" ] && printf '%s\n' "$list"; sleep 100000; } | "$exe" $args > /dev/null 2>&1 &
+  {
+    [ -n "$list" ] && printf '%s\n' "$list"
+    . "${SHOTS:-$(dirname "$0")/..}/wait.sh"
+    shot_deadline 300
+    while kill -0 "$$" 2>/dev/null; do shot_tick 'fake Claude exit' 0.2; done
+  } | "$exe" $args > /dev/null 2>&1 &
 fi
 read -r first
 play="$SHOTS_PLAYS/$COLLAB_MEMBER.jsonl"

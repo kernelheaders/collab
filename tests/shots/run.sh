@@ -10,8 +10,8 @@ usage() {
 Usage: tests/shots/run.sh SCENARIO [SCENARIO ...]
 
 Pass a bare name (readme) from tests/shots/ or a path to a .txt file
-(tests/shots/readme.txt). Requires tern. Uses a fresh repository and fake
-members for each scenario. Beside NAME.txt, optional NAME.sh sets it up,
+(tests/shots/readme.txt). Requires tern and Python 3. Uses a fresh repository
+and fake members for each scenario. Beside NAME.txt, optional NAME.sh sets it up,
 NAME/ holds the fake member replies, and NAME.py serves fake OpenAI replies.
 
 Environment:
@@ -58,6 +58,7 @@ for scenario do
   }
 done
 command -v tern >/dev/null || { echo 'run.sh: tern is required' >&2; exit 1; }
+. "$SHOTS/wait.sh"
 
 if [ -z "$COLLAB" ]; then
   target=${CARGO_TARGET_DIR:-target}
@@ -74,6 +75,20 @@ fi
 
 out=${OUT:-$root/shots}
 members=${MEMBERS:-ann,bob}
+cleanup() {
+  rm -f "$tmp/scene.live"
+  for pid in "$shot" "$serve"; do
+    [ -n "$pid" ] || continue
+    kill "$pid" 2>/dev/null || :
+    wait "$pid" 2>/dev/null || :
+  done
+  # A pane may be collecting its children after Tern has already exited.
+  for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    [ -e "$tmp/scene.active" ] || break
+    sleep 0.2
+  done
+  rm -rf "$tmp" "$repo"
+}
 for scenario do
   scenario=$(scenario_path "$scenario")
   name=$(basename "$scenario" .txt)
@@ -84,7 +99,11 @@ for scenario do
   # it is removed at the end: one that is there already is not the shot's
   if [ -e "$repo" ]; then echo "run.sh: $repo is there already" >&2; exit 1; fi
   # a failed shot leaves no repo behind
-  trap 'rm -rf "$tmp" "$repo"' EXIT
+  shot= serve=
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   mkdir -p "$repo"
   git -C "$repo" init -q
   echo hello > "$repo/a.txt"
@@ -95,11 +114,8 @@ for scenario do
   # the shot's data and socket stay in its own collab home, removed with it
   home="COLLAB_HOME='$tmp/home'"
   if [ -f "$dir/$name.sh" ]; then
-    if [ "${PREPARE:-0}" = 1 ]; then
-      (cd "$repo" && SHOTS="$SHOTS" COLLAB="$COLLAB" COLLAB_HOME="$tmp/home" STOOLAP="${STOOLAP:-stoolap}" sh "$dir/$name.sh")
-    else
-      setup="(SHOTS='$SHOTS' COLLAB='$COLLAB' $home sh '$dir/$name.sh' &); "
-    fi
+    : > "$tmp/scene.live"
+    setup="python3 -I '$SHOTS/scene.py' '$tmp/scene.live' '$dir/$name.sh' '${PREPARE:-0}' "
   fi
   plays=
   [ -d "$dir/$name" ] && plays="SHOTS_PLAYS='$dir/$name' SHOTS_DELAY='${SHOTS_DELAY:-0.3}' "
@@ -109,9 +125,11 @@ for scenario do
   if [ -f "$dir/$name.py" ]; then
     python3 -I "$dir/$name.py" "$tmp/port" &
     serve=$!
-    # the loop's end kills it first: set -e must not end the trap there
-    trap 'kill $serve 2>/dev/null || :; rm -rf "$tmp" "$repo"' EXIT
-    while [ ! -s "$tmp/port" ]; do sleep 0.1; done
+    shot_deadline 10
+    while [ ! -s "$tmp/port" ]; do
+      kill -0 "$serve" 2>/dev/null || { echo 'run.sh: fake server exited before publishing its port' >&2; exit 1; }
+      shot_tick 'fake server port' 0.1
+    done
     openai="COLLAB_OPENAI_URL=http://127.0.0.1:$(cat "$tmp/port")/v1 COLLAB_OPENAI_TOKEN=fake "
   fi
   # COLLAB_TSP=0 keeps collab off tern's own screen, in its terminal
@@ -120,10 +138,11 @@ for scenario do
   # $PERSON names the person in place of the login name (the README's shots:
   # PERSON=you); the scenes write to @robin
   person="USER='${PERSON:-robin}' "
-  up="PATH='$SHOTS/bin':\$PATH ${person}${plays}$openai$ui$home '$COLLAB' up --members $members${MODEL:+ --model $MODEL}${MODE:+ --permission-mode $MODE}"
+  env="PATH='$SHOTS/bin':\$PATH SHOTS='$SHOTS' COLLAB='$COLLAB' STOOLAP='${STOOLAP:-stoolap}' ${person}${plays}$openai$ui$home"
+  up="'$COLLAB' up --members $members${MODEL:+ --model $MODEL}${MODE:+ --permission-mode $MODE}"
   {
     echo ready
-    echo "run \"cd '$repo' && $setup$up\""
+    echo "run \"cd '$repo' && $env $setup$up\""
     echo "move 100 100"
     while IFS= read -r line; do
       case $line in
@@ -136,12 +155,17 @@ for scenario do
           ;;
         # relaunch: /quit, then collab up again on the same home and repo,
         # as a restart does (a headless /restart keeps the old frame)
-        relaunch) printf '%s\n' 'type "/quit"' 'key Return' 'finished' "run \"cd '$repo' && $up\"" ;;
+        relaunch) printf '%s\n' 'type "/quit"' 'key Return' 'finished' "run \"cd '$repo' && $env $up\"" ;;
         *) printf '%s\n' "$line" ;;
       esac
     done < "$dir/$name.txt"
   } > "$tmp/$name.txt"
-  tern shot "$tmp/$name.txt" --out "$out" --size "${SIZE:-1200x700}" --scale "${SCALE:-1}" --theme "${THEME:-dark}"
-  [ -n "$openai" ] && kill $serve
-  rm -rf "$tmp" "$repo"
+  tern shot "$tmp/$name.txt" --out "$out" --size "${SIZE:-1200x700}" --scale "${SCALE:-1}" --theme "${THEME:-dark}" &
+  shot=$!
+  status=0
+  wait "$shot" || status=$?
+  shot=
+  [ "$status" -eq 0 ] || exit "$status"
+  cleanup
+  trap - EXIT INT TERM HUP
 done

@@ -9,6 +9,8 @@ EOF
 cat > "$COLLAB_HOME/codex-login.json" <<'EOF'
 {"host_id":"fake","issuer":"https://auth.openai.com","access_token":"fake-token","scopes":["chatgpt.tokens.use.direct"]}
 EOF
-while [ -z "$(find "$COLLAB_HOME" -name collab.log 2>/dev/null)" ]; do sleep 0.2; done
+. "$SHOTS/wait.sh"
+shot_deadline 60
+while [ -z "$(find "$COLLAB_HOME" -name collab.log 2>/dev/null)" ]; do shot_tick 'collab log' 0.2; done
 data=$(dirname "$(find "$COLLAB_HOME" -name collab.log | head -1)")
 echo "bob openai/gpt-6.2-sol -" > "$data/picks"

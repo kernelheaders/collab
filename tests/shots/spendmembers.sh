@@ -8,9 +8,11 @@ EOF
 "$COLLAB" serve . >/dev/null 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || :' EXIT
+. "$SHOTS/wait.sh"
+shot_deadline 60
 while ! test -S "$(find "$COLLAB_HOME" -name sock -print -quit)"; do
     kill -0 "$server"
-    sleep .05
+    shot_tick 'collab socket' 0.05
 done
 kill "$server"
 wait "$server" || :

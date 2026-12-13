@@ -6,6 +6,9 @@ Each item says what happens, how to avoid it, and the task that found it.
 
 ## Scenes
 
+- **A scene must not leave a process or wait without a limit.** Use
+  `shot_deadline` and `shot_tick` from `wait.sh` for readiness polls.
+  Start scene helpers through `run.sh` so they stop with their pane. (1573)
 - **A terminal shot after the split closes is blank.** With `UI=terminal`,
   take the shot while the split pane is still open: `split down`,
   `run "sleep N" done`, then `shot NAME`. Type into collab before the

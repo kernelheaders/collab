@@ -1,23 +1,32 @@
 #!/bin/sh
 # mcp.sh NAME TOOL ARGS [TOOL ARGS ...]: NAME calls collab's tools in order,
 # each ARGS a JSON object, e.g. mcp.sh ann post '{"kind":"say","body":"hi"}'.
-# Runs in the shot's repo; waits up to a minute for collab to come up and
-# tries again until the last call has its result. A `read` goes before every
-# call, as post refuses a member with unread messages. STAY=N keeps NAME
-# connected N seconds after its calls: its end is NAME leaving, which
-# reopens the tasks it claimed.
+# Runs in the shot's repo and has a minute to start making calls. A `read`
+# goes before each call, as post refuses a member with unread messages.
+# STAY=N waits for a connection before it sends the calls once. It keeps NAME
+# connected N seconds afterwards, so its claimed tasks do not reopen early.
 name=$1
 shift
+. "${SHOTS:-$(dirname "$0")}/wait.sh"
 init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"shot","version":"1"}}}'
+mcp() {
+  python3 -I -c '
+import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=int(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(1)
+' "$1" "$COLLAB" mcp --as "$name"
+}
+shot_deadline 60
 # with STAY, collab up first, so a try before it is does not wait STAY seconds
 if [ -n "$STAY" ]; then
-  for n in $(seq 1 60); do
-    sleep 1
-    printf '%s\n' "$init" | "$COLLAB" mcp --as "$name" 2>&1 | grep -q '"id":1,"result"' && break
+  until printf '%s\n' "$init" | mcp 5 2>&1 | grep -q '"id":1,"result"'; do
+    shot_tick 'collab MCP' 1
   done
 fi
-for n in $(seq 1 60); do
-  sleep 1
+while :; do
+  shot_tick 'MCP call result' 1
   out=$({
     printf '%s\n' "$init" '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     id=2
@@ -28,9 +37,10 @@ for n in $(seq 1 60); do
       shift 2
     done
     sleep "${STAY:-1}"
-  } | "$COLLAB" mcp --as "$name" 2>&1)
+  } | mcp "$(( ${STAY:-1} + 5 ))" 2>&1)
   last=$(( $# + 1 ))
   echo "$out" | grep -q "\"id\":$last,\"result\"" && exit 0
+  [ -z "$STAY" ] || break
 done
 echo "mcp.sh: $name's calls got no answer" >&2
 exit 1
