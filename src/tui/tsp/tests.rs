@@ -46,6 +46,20 @@ fn a_tern_question_shares_answers_across_pages_and_sends_once() {
     app.on_msg(Msg::Question(id, 1, Action::EditText { from: 0, to: 0, text: "Clippy 🙂".into(), cursor: 9, len: 0 }));
     app.on_msg(Msg::Question(id, 1, Action::EditText { from: 0, to: 0, text: "stale".into(), cursor: 5, len: 0 }));
     assert!(dock(&app).contains("Clippy 🙂") && !dock(&app).contains("stale"));
+    app.select_question_text();
+    app.paste_question("old");
+    assert!(dock(&app).contains(r#""text":"old""#));
+    app.select_question_text();
+    assert!(app.question_edit_key(KeyEvent::from(KeyCode::Char('x'))));
+    assert!(dock(&app).contains(r#""text":"x""#));
+    for key in [KeyCode::Backspace, KeyCode::Delete] {
+        app.select_question_text();
+        assert!(app.question_edit_key(KeyEvent::from(key)));
+        app.paste_question("Clippy 🙂");
+        assert!(dock(&app).contains(r#""text":"Clippy 🙂""#));
+    }
+    app.select_question_text();
+    assert!(app.question_edit_key(KeyEvent::from(KeyCode::Left)));
     assert!(app.question_edit_key(KeyEvent::from(KeyCode::Char('!'))));
     app.on_msg(Msg::Send("Do not send the group draft".into()));
     assert!(rx.try_recv().is_err());
@@ -57,15 +71,16 @@ fn a_tern_question_shares_answers_across_pages_and_sends_once() {
     app.on_msg(Msg::Question(id, 0, Action::Go(1)));
     let view = dock(&app);
     assert_eq!(view.matches("☑ ").count(), 2);
-    assert!(view.contains("Clippy 🙂"));
+    assert!(view.contains("Clippy !🙂"));
     app.on_msg(Msg::Question(id, 1, Action::Send));
     app.on_msg(Msg::Question(id, 1, Action::Send));
     assert!(!dock(&app).contains("collab.question"));
     let answer = rx.try_recv().unwrap();
     assert_eq!(answer.mentions, ["alice"]);
-    for text in ["Text files", "Format", "Tests", "Clippy 🙂!"] {
+    for text in ["Text files", "Format", "Tests", "Clippy !🙂"] {
         assert!(answer.body.contains(text), "{text} missing: {}", answer.body);
     }
+    assert!(!answer.body.contains("old") && !answer.body.contains("Clippy 🙂"));
     assert!(rx.try_recv().is_err());
 }
 

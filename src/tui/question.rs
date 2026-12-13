@@ -160,6 +160,7 @@ impl App {
 
     pub(super) fn paste_question(&mut self, text: &str) {
         if let Some((_, _, prompt)) = &mut self.question_drafts.edit {
+            prompt.clear_selected();
             prompt.insert_str(text);
         }
     }
@@ -178,6 +179,9 @@ impl App {
 
     pub(super) fn question_edit_key(&mut self, key: KeyEvent) -> bool {
         let Some((id, page, prompt)) = &mut self.question_drafts.edit else { return false };
+        if prompt.consume_key_selection(key) {
+            return true;
+        }
         let (id, page) = (*id, *page);
         match key.code {
             KeyCode::Esc => self.question_action(id, page, Action::BackOther),

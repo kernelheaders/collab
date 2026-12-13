@@ -15,6 +15,7 @@
 //! The line the user writes on: a small text editor with a cursor, several
 //! lines, and wrapping to the screen's width.
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
 
 #[derive(Default)]
@@ -54,6 +55,23 @@ impl Prompt {
     /// Drops the selection, telling whether there was one.
     pub fn take_all(&mut self) -> bool {
         std::mem::take(&mut self.all)
+    }
+
+    pub(super) fn clear_selected(&mut self) {
+        if self.take_all() {
+            self.clear();
+        }
+    }
+
+    /// Drops the selection. Returns true if deleting the selection handled the key.
+    pub(super) fn consume_key_selection(&mut self, key: KeyEvent) -> bool {
+        let typed = matches!(key.code, KeyCode::Char(_)) && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let deleted = matches!(key.code, KeyCode::Backspace | KeyCode::Delete);
+        let cut = self.take_all() && (typed || deleted);
+        if cut {
+            self.clear();
+        }
+        cut && deleted
     }
 
     /// Replaces the text; the cursor goes to its end.

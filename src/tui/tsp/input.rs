@@ -650,9 +650,7 @@ impl App {
                     if self.tern_question_editing() {
                         self.paste_question(&k.text.unwrap_or_default());
                     } else {
-                        if self.input.take_all() {
-                            self.input.clear();
-                        }
+                        self.input.clear_selected();
                         self.handle(Ev::Paste(k.text.unwrap_or_default()));
                     }
                 }
@@ -812,14 +810,7 @@ impl App {
     /// A key tern sent, past the history's ↑↓.
     pub(super) fn tern_key(&mut self, k: KeyEvent) -> Effect {
         let had_reply = self.reply_index().is_some();
-        // typing or deleting replaces the selection; any other key drops it
-        let typed = matches!(k.code, KeyCode::Char(_)) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        let deleted = matches!(k.code, KeyCode::Backspace | KeyCode::Delete);
-        let cut = self.input.take_all() && (typed || deleted);
-        if cut {
-            self.input.clear();
-        }
-        if !(cut && deleted) {
+        if !self.input.consume_key_selection(k) {
             self.key(k);
         }
         let reveal = (k.code == KeyCode::Char('g') && k.modifiers.contains(KeyModifiers::CONTROL)).then_some(self.sel).flatten();
