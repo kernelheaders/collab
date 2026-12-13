@@ -56,9 +56,6 @@ pub(super) const SCHEMA: &[&str] = &[
     // tools not offered, until the screen shows them. No row: a new
     // conversation lists them first, one from before lists none
     "CREATE TABLE IF NOT EXISTS mcp_offers (id INTEGER PRIMARY KEY AUTO_INCREMENT, name TEXT NOT NULL UNIQUE, tools TEXT NOT NULL, notes TEXT NOT NULL)",
-    // A pending warning per conversation and tool (or ACP call fingerprint),
-    // found without searching the call journal.
-    "CREATE TABLE IF NOT EXISTS mcp_warnings (id INTEGER PRIMARY KEY AUTO_INCREMENT, scope TEXT NOT NULL UNIQUE, session TEXT NOT NULL, call TEXT NOT NULL)",
     // an OpenAI member's conversation, an item a row in its order, as the
     // model's service gave it or collab sent it: resumed from
     // here, as the request's input
@@ -94,6 +91,15 @@ pub fn init_schema(db: &Database) -> Result<()> {
     for sql in SCHEMA {
         db.execute(sql, ())?;
     }
+    // A pending warning per conversation and tool (or ACP call fingerprint),
+    // found without searching the call journal; added after 0.5.1
+    match db
+        .execute("CREATE TABLE mcp_warnings (id INTEGER PRIMARY KEY AUTO_INCREMENT, scope TEXT NOT NULL UNIQUE, session TEXT NOT NULL, call TEXT NOT NULL)", ())
+    {
+        Ok(_) => super::mcp_offers::mcp_warnings_backfill(db),
+        Err(stoolap::Error::TableAlreadyExists(_)) => Ok(()),
+        Err(e) => Err(e),
+    }?;
     // added later: the member that reviews a finished task, the task a
     // subtask is part of, the commit a task was done at and the commit of
     // a member's branch last approved

@@ -32,7 +32,7 @@ use crate::mcp_tools::{self, Approval, COLLAB, Pinned};
 use crate::runtime::agents::AgentEvent;
 use crate::runtime::grant::Grants;
 use crate::runtime::hub::Hub;
-use crate::store::{Call, Offered, Session, mcp_calls};
+use crate::store::{ACP_CALL, Call, Offered, Session, acp_scope, mcp_calls};
 
 /// Whether `tool`, as the member's program names it, is a person's MCP
 /// tool that collab's server lists: `mcp__collab__<server>__<tool>`.
@@ -405,7 +405,7 @@ impl AcpNotices {
         if !self.recovered {
             for (id, full) in self.store.calls_started_in(&self.session)? {
                 if AcpKey::is_acp(&id) && !running(&id) {
-                    self.store.mcp_unknown(&self.session, &id, AcpKey::selector(&id).unwrap_or(&full), UNCERTAIN, false)?;
+                    self.store.mcp_unknown(&self.session, &id, acp_scope(&id).unwrap_or(&full), UNCERTAIN, false)?;
                 }
             }
             self.recovered = true;
@@ -440,7 +440,7 @@ struct AcpKey {
 }
 
 impl AcpKey {
-    const PREFIX: &str = "agy:";
+    const PREFIX: &str = ACP_CALL;
 
     fn new(full: &str, args: &Value) -> Result<Self, &'static str> {
         use ring::{digest, rand};
@@ -463,11 +463,6 @@ impl AcpKey {
     }
     fn prefix(&self) -> &str {
         &self.id[..self.fingerprint_end]
-    }
-
-    fn selector(id: &str) -> Option<&str> {
-        let (fingerprint, _) = id.rsplit_once(':')?;
-        id.get(..fingerprint.len() + 1)
     }
 }
 

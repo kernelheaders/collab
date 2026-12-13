@@ -44,6 +44,64 @@ fn warning_key(session: &str, tool: &str) -> String {
     format!("{}:{session}{tool}", session.len())
 }
 
+/// What the id of an ACP agent's call begins with.
+pub(crate) const ACP_CALL: &str = "agy:";
+
+/// The scope an ACP call's warning is kept under: its id up to its
+/// nonce, the fingerprint of its tool and arguments. None for a call of
+/// another provider, whose scope is its tool.
+pub(crate) fn acp_scope(call: &str) -> Option<&str> {
+    let (fingerprint, _) = call.strip_prefix(ACP_CALL).and(call.rsplit_once(':'))?;
+    call.get(..fingerprint.len() + 1)
+}
+
+/// Member `old`'s warnings are member `new`'s: a /rename, or its undo.
+pub(super) fn mcp_warnings_rename(db: &Database, old: &str, new: &str) -> Result<()> {
+    let (old, new) = (mcp_calls(old), mcp_calls(new));
+    let head = warning_key(&old, "").len();
+    let mut moved = Vec::new();
+    let mut rows = db.query("SELECT id, scope FROM mcp_warnings WHERE session = $1", (old.as_str(),))?;
+    while rows.advance() {
+        let r = rows.current_row();
+        if let Some(tool) = text(r, 1).get(head..) {
+            moved.push((int(r, 0), warning_key(&new, tool)));
+        }
+    }
+    rows.error().map_or(Ok(()), Err)?;
+    drop(rows);
+    for (id, scope) in moved {
+        db.execute("UPDATE mcp_warnings SET session = $1, scope = $2 WHERE id = $3", (new.as_str(), scope, id))?;
+    }
+    Ok(())
+}
+
+/// The table is new: a database from 0.5.1 kept an unknown call only in
+/// `calls`, and 0.5.1 warned of it on each card. Each such call of a
+/// conversation that goes on warns once more. A conversation that ended
+/// lost its member's calls (`mcp_offer_drop`), or its OpenAI prompt
+/// (`items_drop`).
+pub(super) fn mcp_warnings_backfill(db: &Database) -> Result<()> {
+    let mut found = Vec::new();
+    let mut rows = db.query("SELECT session, call, tool FROM calls WHERE status IN ('mcp_unknown', 'mcp_notified') ORDER BY id", ())?;
+    while rows.advance() {
+        let r = rows.current_row();
+        found.push((text(r, 0).to_owned(), text(r, 1).to_owned(), text(r, 2).to_owned()));
+    }
+    rows.error().map_or(Ok(()), Err)?;
+    drop(rows);
+    for (session, call, tool) in found {
+        if !session.starts_with("mcp:") && !db.query("SELECT 1 FROM openai_prompts WHERE session = $1", (session.as_str(),))?.advance() {
+            continue;
+        }
+        let scope = warning_key(&session, acp_scope(&call).unwrap_or(&tool));
+        db.execute(
+            "INSERT INTO mcp_warnings (scope, session, call) VALUES ($1, $2, $3) ON CONFLICT (scope) DO UPDATE SET call = $3",
+            (scope, session.as_str(), call.as_str()),
+        )?;
+    }
+    Ok(())
+}
+
 impl Session {
     /// What member `name`'s conversation is offered: as kept; due when
     /// none is kept and the member has no conversation to go on with.
@@ -206,4 +264,60 @@ fn reviews_do_not_erase_a_later_warning_and_the_journal_changes_atomically() {
     assert!(s.mcp_warning("mcp:bob", tool).unwrap().is_none());
     s.mcp_offer_drop("ann").unwrap();
     assert!(s.mcp_warning(session, tool).unwrap().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn a_renamed_member_keeps_its_warnings_and_an_undo_gives_them_back() {
+    let db = Database::open("memory://").unwrap();
+    init_schema(&db).unwrap();
+    let s = Session::new(db.clone()).unwrap();
+    let (tool, acp) = ("mcp__collab__example__echo", "agy:00ff:");
+    for (call, scope) in [("lost", tool), ("agy:00ff:01", acp)] {
+        s.call_started("mcp:ann", call, tool).unwrap();
+        s.mcp_unknown("mcp:ann", call, scope, "unknown", false).unwrap();
+    }
+    s.call_started("mcp:annb", "other", tool).unwrap();
+    s.mcp_unknown("mcp:annb", "other", tool, "unknown", false).unwrap();
+    s.rename_member("ann", "bea", false).unwrap();
+    assert_eq!(s.mcp_warning("mcp:bea", tool).unwrap().as_deref(), Some("lost"));
+    assert_eq!(s.mcp_warning("mcp:bea", acp).unwrap().as_deref(), Some("agy:00ff:01"));
+    assert!(s.mcp_warning("mcp:ann", tool).unwrap().is_none());
+    assert_eq!(s.mcp_warning("mcp:annb", tool).unwrap().as_deref(), Some("other"));
+    s.rename_member("bea", "ann", true).unwrap();
+    assert_eq!(s.mcp_warning("mcp:ann", tool).unwrap().as_deref(), Some("lost"));
+    assert!(s.mcp_warning("mcp:bea", acp).unwrap().is_none());
+}
+
+/// A 0.5.1 database kept an unknown call only in `calls`: it warns once
+/// after the upgrade, as 0.5.1 warned, and a reviewed warning stays gone.
+#[cfg(test)]
+#[test]
+fn an_upgrade_keeps_the_unknown_calls_of_live_conversations_as_warnings_once() {
+    let db = Database::open("memory://").unwrap();
+    init_schema(&db).unwrap();
+    db.execute("DROP TABLE mcp_warnings", ()).unwrap();
+    let s = Session::new(db.clone()).unwrap();
+    let (tool, openai) = ("mcp__collab__example__echo", "mcp__example__echo");
+    let row = |session: &str, call: &str, tool: &str, status: &str| {
+        db.execute("INSERT INTO calls (session, call, tool, status, result, is_error) VALUES ($1, $2, $3, $4, 'r', TRUE)", (session, call, tool, status))
+            .unwrap();
+    };
+    row("mcp:ann", "agy:00ff:01", tool, "mcp_notified");
+    row("mcp:ann", "agy:00ff:02", tool, "mcp_unknown");
+    row("mcp:bob", "toolu_1", tool, "mcp_notified");
+    row("mcp:bob", "toolu_2", "mcp__collab__example__other", "done");
+    // an OpenAI conversation that goes on, and one /clear ended
+    s.prompt_set("live", "instructions", None).unwrap();
+    row("live", "call_1", openai, "mcp_notified");
+    row("cleared", "call_2", openai, "mcp_unknown");
+    init_schema(&db).unwrap();
+    assert_eq!(s.mcp_warning("mcp:ann", "agy:00ff:").unwrap().as_deref(), Some("agy:00ff:02"));
+    assert_eq!(s.mcp_warning("mcp:bob", tool).unwrap().as_deref(), Some("toolu_1"));
+    assert!(s.mcp_warning("mcp:bob", "mcp__collab__example__other").unwrap().is_none());
+    assert_eq!(s.mcp_warning("live", openai).unwrap().as_deref(), Some("call_1"));
+    assert!(s.mcp_warning("cleared", openai).unwrap().is_none());
+    s.mcp_reviewed("mcp:bob", tool, "toolu_1").unwrap();
+    init_schema(&db).unwrap();
+    assert!(s.mcp_warning("mcp:bob", tool).unwrap().is_none());
 }

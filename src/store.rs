@@ -30,6 +30,7 @@ use serde_json::value::RawValue;
 use stoolap::{Database, Result, Row, Rows, Statement, Value};
 
 mod mcp_offers;
+pub(crate) use mcp_offers::{ACP_CALL, acp_scope};
 pub use mcp_offers::{Offered, mcp_calls, move_calls};
 mod openai;
 pub(crate) mod openai_migration;
@@ -1021,7 +1022,9 @@ impl Session {
             [mcp_calls, move_calls]
                 .iter()
                 .try_for_each(|session| db.execute("UPDATE calls SET session = $2 WHERE session = $1", (session(old), session(new))).map(drop))
-        });
+        })
+        // and a warning of an unknown result still shows on its next card
+        .and_then(|()| mcp_offers::mcp_warnings_rename(&db, old, new));
         match moved {
             Ok(()) => db.execute("COMMIT", ()).map(drop),
             Err(e) => {
