@@ -7923,7 +7923,7 @@ fn a_merge_whose_hook_hangs_leaves_the_screen_free_and_a_stop_ends_it() {
     let news = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(matches!(&news, server::MergeNews::Slow(who) if who == "alice"));
     app.handle(Ev::Merge(news));
-    assert_eq!(app.entries.last().unwrap().text, "merging collab/alice: git has run 2 s; /stop @all stops it");
+    assert_eq!(app.entries.last().unwrap().text, "merging collab/alice: git has run 2 s; /stop @all stops it and every member's turn");
     app.submit("/stop @all");
     let news = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(matches!(&news, server::MergeNews::Ended { merged: server::Merged::Done { .. }, .. }));

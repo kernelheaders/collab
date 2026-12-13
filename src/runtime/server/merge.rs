@@ -118,6 +118,10 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
         }
         Merged::Failed(why)
     };
+    // stopped before git starts: no git of collab's left anything
+    if stop() {
+        return fail(stopped(who));
+    }
     let secs = limit.as_secs();
     let cut = match run_limited(&mut cmd, limit, stop) {
         Ok((End::Exit(s), _)) if s.success() => String::new(),
@@ -131,7 +135,7 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
                 true => "; /stop @all stopped its post-merge hook half way".to_owned(),
                 false => {
                     let why = match late {
-                        true => format!("{branch} was not merged: git merge did not end in {secs} s and was stopped. /merge @{who} tries again."),
+                        true => format!("{branch} was not merged: git merge did not end in {secs} s, so collab stopped it. /merge @{who} tries again."),
                         false => stopped(who),
                     };
                     return fail(why + &left_behind(&paths.root));
@@ -157,8 +161,9 @@ pub(super) fn merge_within(hub: &Hub, paths: &Paths, who: &str, notice: Option<&
     Merged::Done { task, left: marked.is_some() && head(git(&["rev-parse", &branch])) != marked }
 }
 
-/// What a stopped `git merge` can leave in the main checkout at `root`,
-/// and what the person does about it; empty when it is clean.
+/// What a `git merge` collab stopped can leave in the main checkout at
+/// `root`, and what the person does about it; empty when it is clean. Only
+/// after such a stop: a lock otherwise can be another git's.
 pub(super) fn left_behind(root: &Path) -> String {
     let lock = git(root, &["rev-parse", "--git-path", "index.lock"]).map(|p| root.join(p));
     if lock.is_some_and(|l| l.exists()) {
@@ -166,7 +171,7 @@ pub(super) fn left_behind(root: &Path) -> String {
     }
     match git(root, &["status", "--porcelain", "--untracked-files=no"]) {
         Some(changed) if changed.is_empty() => String::new(),
-        _ => " The main checkout has changed files: check them with git status before the next merge.".into(),
+        _ => " The main checkout has changed files. Run git status there before the next merge.".into(),
     }
 }
 
@@ -198,7 +203,7 @@ pub const SLOW: Duration = Duration::from_secs(2);
 
 /// The line that says member `who`'s merge still runs.
 pub fn slow(who: &str) -> String {
-    format!("merging collab/{who}: git has run {} s; /stop @all stops it", SLOW.as_secs())
+    format!("merging collab/{who}: git has run {} s; /stop @all stops it and every member's turn", SLOW.as_secs())
 }
 
 /// What the merge worker tells of its jobs.
