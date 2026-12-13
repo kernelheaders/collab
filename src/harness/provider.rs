@@ -367,14 +367,6 @@ impl Provider {
         }
     }
 
-    /// Whether a turn's error is a plan's usage limit: the member sends
-    /// nothing until the person chooses Retry.
-    pub fn usage_limited(error: &str) -> bool {
-        Self::ALL.into_iter().any(|p| match p {
-            Self::Codex => error.contains(openai::USAGE_LIMIT),
-        })
-    }
-
     /// The plan's usage page: its label and its address.
     pub const fn manage_usage(self) -> (&'static str, &'static str) {
         match self {

@@ -492,10 +492,8 @@ impl App {
             Ok(harness::SideAnswer::Empty(why)) => return self.error(format!("@{name} gave no side answer ({why})")),
             // the plan's usage limit holds the member as a turn's does: a
             // failed line with Retry, and nothing sent until then
-            Err(e)
-                if let Some(i) = i
-                    && harness::provider::Provider::usage_limited(&e) =>
-            {
+            Ok(harness::SideAnswer::PlanLimit(e)) => {
+                let Some(i) = i else { return self.error(format!("@{name}'s side answer failed: {e}")) };
                 self.agents[i].limited = true;
                 self.events.retries.remove(name);
                 // its text is the question: Retry asks it again aside

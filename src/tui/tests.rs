@@ -1,6 +1,6 @@
 use super::startup::StatusMsg;
 use super::*;
-use agents::TurnRetry::{Never, ProviderText};
+use agents::TurnRetry::{Never, PlanLimit, ProviderText};
 
 pub(super) fn app() -> App {
     App::offline(&["alice"])
@@ -4630,7 +4630,7 @@ fn a_report_plan_limit_holds_user_wakes_until_manual_retry() {
     app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     app.tell(0, 0, "A queued user wake".into());
     let error = "HTTP 429: the ChatGPT plan's usage is used up (subscription_sharing_usage_limit_exceeded)";
-    app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: Never }));
+    app.handle(Ev::Agent(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: PlanLimit }));
     assert!(app.agents[0].limited);
     assert!(!app.events.retries.contains_key("alice"));
     let card = app.entries.iter().rposition(|e| e.text.contains("nothing until you choose Retry")).unwrap();
@@ -6675,7 +6675,7 @@ fn the_chatgpt_plan_s_usage_limit_holds_the_member_until_retry() {
     app.agents[0].status = Status::Working;
     let error =
         "HTTP 429: the ChatGPT plan's usage is used up (subscription_sharing_usage_limit_exceeded). Manage ChatGPT usage: https://chatgpt.com/settings/usage";
-    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: Never });
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: PlanLimit });
     // no timer and no reset time guessed: it waits for the person
     let ix = app.entries.iter().rposition(|e| e.topic == "failed").unwrap();
     assert!(app.agents[0].limited && !app.events.retries.contains_key("alice"));
@@ -6696,7 +6696,7 @@ fn the_chatgpt_plan_s_usage_limit_holds_the_member_until_retry() {
     app.retry(ix);
     assert!(!app.agents[0].limited);
     // a side question the limit refuses holds the member too, with Retry
-    app.btw_answer("alice", "what now?".into(), Err(format!("HTTP 429: {error}")));
+    app.btw_answer("alice", "what now?".into(), Ok(harness::SideAnswer::PlanLimit(error.into())));
     let ix = app.entries.iter().rposition(|e| e.topic == "btw failed").unwrap();
     assert!(app.agents[0].limited && app.entries[ix].detail.contains("nothing until you choose Retry"));
     // a turn that ends meanwhile leaves the side question's Retry be
@@ -6712,6 +6712,12 @@ fn the_chatgpt_plan_s_usage_limit_holds_the_member_until_retry() {
     assert!(app.agents[0].status == Status::Idle);
     assert!(!app.entries.iter().any(|e| e.text.contains("Your last turn failed")));
     assert_eq!(app.entries.last().unwrap().text, "asking @alice aside: what now?");
+    // Even the exact display text does not hold an ordinary error.
+    app.btw_answer("alice", "what now?".into(), Err(error.into()));
+    assert!(!app.agents[0].limited);
+    app.agents[0].status = Status::Working;
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: error.into(), retry: Never });
+    assert!(!app.agents[0].limited && !app.events.retries.contains_key("alice"));
     // a failure that passes holds nothing
     app.agents[0].status = Status::Working;
     app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "API Error: 529 Overloaded".into(), retry: ProviderText });

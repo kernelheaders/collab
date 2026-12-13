@@ -182,7 +182,12 @@ impl ApiFailure {
         let mut held = [false; 4];
         let searched = fields.each_ref().map(|(field, t)| {
             t.as_deref()
-                .filter(|t| !matches!((*field, *t), ("code", CYBER_POLICY) | ("type", "invalid_request")) && !KNOWN.contains(t) && transient(t).is_none())
+                .filter(|t| {
+                    !matches!((*field, *t), ("code", CYBER_POLICY) | ("type", "invalid_request"))
+                        && !(*field == "code" && plan_refusal(t).is_some())
+                        && !KNOWN.contains(t)
+                        && transient(t).is_none()
+                })
                 .map(str::as_bytes)
         });
         for at in 0..request.len() {
@@ -424,8 +429,6 @@ fn window_name(mins: u64) -> String {
 /// errors-and-recovery); none for a code the page does not name.
 pub(super) fn meaning(code: &str, param: Option<&str>) -> Option<String> {
     Some(match code {
-        // the code stays in the text: collab then sends nothing until the
-        // person chooses Retry, and guesses no reset time (tui retry_after)
         super::USAGE_LIMIT => format!("the ChatGPT plan's usage is used up ({code}). {}: {}", super::MANAGE_USAGE_LABEL, super::MANAGE_USAGE),
         super::USAGE_UNAVAILABLE | "subscription_sharing_user_unavailable" => format!("ChatGPT plan usage is not available now ({code})"),
         "subscription_sharing_user_not_eligible" => "this ChatGPT account cannot use its plan in collab".into(),
@@ -437,6 +440,23 @@ pub(super) fn meaning(code: &str, param: Option<&str>) -> Option<String> {
         "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context" => format!("the login's grant does not allow this request ({code})"),
         _ => return None,
     })
+}
+
+/// The local constant for a known plan refusal, never provider text.
+pub(super) fn plan_refusal(code: &str) -> Option<&'static str> {
+    [
+        super::USAGE_LIMIT,
+        super::USAGE_UNAVAILABLE,
+        "subscription_sharing_user_unavailable",
+        "subscription_sharing_user_not_eligible",
+        "subscription_sharing_unsupported_capability",
+        "subscription_sharing_route_not_supported",
+        "subscription_sharing_invalid_user",
+        "chatpass_v2_scope_not_authorized",
+        "chatpass_v2_invalid_authorization_context",
+    ]
+    .into_iter()
+    .find(|known| *known == code)
 }
 
 /// A refusal's body: an error with a code, or a `detail` when the service

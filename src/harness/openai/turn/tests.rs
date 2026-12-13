@@ -209,6 +209,7 @@ fn turn_with_login(
         turn: 1,
         seq: 0,
         unrecorded: (0, String::new()),
+        retry: TurnRetry::Never,
     };
     let mut events = Vec::new();
     m.turn("hi", &Settings { model: "gpt-test", effort: Some("low"), mode, window: None }, &mut items, &mut |e| {
@@ -582,6 +583,7 @@ fn a_compaction_moves_to_the_instructions_as_they_are_now_kept_with_its_items_or
         turn: 7,
         seq: 0,
         unrecorded: (0, String::new()),
+        retry: TurnRetry::Never,
     };
     let set = Settings { model: "gpt-test", effort: None, mode: "auto", window: None };
     // the turn before had a context of 1500 tokens
@@ -1418,6 +1420,7 @@ fn web_turn(url: &str, store: &Session, session: &str, context: u64) -> (Vec<Age
         turn: 1,
         seq: 0,
         unrecorded: (0, String::new()),
+        retry: TurnRetry::Never,
     };
     let mut events = Vec::new();
     m.turn("find it", &Settings { model: "gpt-test", effort: None, mode: "auto", window: None }, &mut items, &mut |e| events.push(e));
@@ -1580,6 +1583,7 @@ fn an_open_member_and_a_compact_see_the_kept_web_search_state() {
         turn: 1,
         seq: 0,
         unrecorded: (0, String::new()),
+        retry: TurnRetry::Never,
     };
     let set = Settings { model: "gpt-test", effort: None, mode: "auto", window: None };
     let mut items = Vec::new();
@@ -1969,6 +1973,64 @@ fn a_failed_response_ends_the_turn_with_its_error() {
 }
 
 #[test]
+fn a_plan_limit_stream_code_survives_a_matching_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let code = super::super::USAGE_LIMIT;
+    let failed = sse(&[serde_json::json!({"type":"error","code":code,"message":"fixture private plan data"})]);
+    let (url, seen) = server(vec![Some(failed), Some(answer("not sent"))]);
+    let mut login = super::super::auth::Token("fake-plan-token".into());
+    let mut tried = Tried::default();
+    let mut got = send(&url, &mut login, "s1", format!(r#"{{"input":"{code}"}}"#).as_bytes(), &AtomicBool::new(false), &|| false, true, &mut tried, |_| {});
+    let row = store::Request { name: "ann", session: "s1", turn: 1, seq: 0, kind: "btw", model: "gpt-test", effort: None };
+    let store = db();
+    keep(&store, &row, &mut got, &tried).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(store.side_refused("s1", code, 1).unwrap());
+    assert!(!got.unwrap_err().to_string().contains("fixture private plan data"));
+}
+
+#[test]
+fn only_a_plan_code_on_the_plan_route_sets_a_typed_hold() {
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let code = super::super::USAGE_LIMIT;
+    for (api, error, limit) in [
+        (false, serde_json::json!({"type":"error","code":code}), true),
+        (true, serde_json::json!({"type":"error","code":code}), false),
+        (false, serde_json::json!({"type":"error","message":code}), false),
+        (false, serde_json::json!({"type":"error","code":format!("{code}_other")}), false),
+    ] {
+        let (url, seen) = server(vec![Some(sse(&[error])), Some(answer("not sent"))]);
+        let mut login: Box<dyn Login> = if api {
+            Box::new(super::super::api_key::ApiKey::parse("sk-test".into()).unwrap())
+        } else {
+            Box::new(super::super::auth::Token("fake-plan-token".into()))
+        };
+        let store = db();
+        let run = turn_with_login("s1", Vec::new(), false, &url, home.path(), &store, "auto", &AtomicBool::new(false), &Live::default(), &mut *login, |_| {});
+        assert!(end(&run.events).0);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let Some(AgentEvent::TurnEnd { retry, .. }) = run.events.last() else { panic!("missing TurnEnd") };
+        assert_eq!(*retry == TurnRetry::PlanLimit, limit);
+    }
+}
+
+#[test]
+fn a_plan_stream_quota_error_does_not_mention_api_credit() {
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let failed = sse(&[serde_json::json!({"type":"error","code":"insufficient_quota","message":"fixture private plan data"})]);
+    let (url, seen) = server(vec![Some(failed), Some(answer("not sent"))]);
+    let run = turn(&url, home.path(), &db(), "auto", &AtomicBool::new(false), |_| {});
+    let (failed, said) = end(&run.events);
+    assert!(failed);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(!said.contains("project's credit") && !said.contains("fixture private plan data"), "{said}");
+    assert!(matches!(run.events.last(), Some(AgentEvent::TurnEnd { retry: TurnRetry::Never, .. })));
+}
+
+#[test]
 fn each_request_is_kept_with_its_tokens_status_and_error() {
     let dir = tempfile::tempdir().unwrap();
     let store = db();
@@ -2058,6 +2120,7 @@ fn a_refusal_and_its_retry_are_kept_in_order() {
         turn: 7,
         seq: 0,
         unrecorded: (0, String::new()),
+        retry: TurnRetry::Never,
     };
     let set = Settings { model: "gpt-test", effort: None, mode: "auto", window: None };
     assert!(m.request("turn", &set, b"{}", |_| {}).0.is_ok());
@@ -2817,7 +2880,7 @@ fn a_side_question_the_usage_limit_refuses_in_a_503_s_wait_holds_the_next_try() 
         aside(&side, &mut login, &store, "ann", "btw", "gpt-test", None, "Work.", &[], &tools, "s1", &|| false, Duration::from_secs(5)).unwrap_err()
     });
     let r = turn(&url, dir.path(), &store, "auto", &AtomicBool::new(false), |_| {});
-    refused.join().unwrap();
+    assert!(matches!(refused.join().unwrap(), Error::PlanRefused { limited: true, .. }));
     assert_eq!((asked.lock().unwrap().len(), got.lock().unwrap().len()), (1, 1), "no try after the wait");
     let end = r.events.iter().find_map(|e| if let AgentEvent::TurnEnd { is_error: true, error, .. } = e { Some(error) } else { None });
     assert!(end.is_some_and(|e| e.contains(super::super::USAGE_LIMIT)), "{end:?}");
@@ -2891,7 +2954,7 @@ fn a_side_refusal_while_login_waits_prevents_the_main_post() {
         let mut token = super::super::auth::Token("side-token".into());
         assert!(matches!(
             aside(&side, &mut token, &store, "ann", "btw", "gpt-test", None, "Work.", &[], &tools, "s1", &|| false, Duration::from_secs(5)),
-            Err(Error::Status(429, _))
+            Err(Error::PlanRefused { limited: true, .. })
         ));
     }));
     let mut tried = Tried::default();
@@ -2947,6 +3010,7 @@ fn a_stop_after_a_post_is_kept_but_a_failed_sign_in_before_a_post_is_not() {
         turn: 7,
         seq: 0,
         unrecorded: (0, String::new()),
+        retry: TurnRetry::Never,
     };
     let set = Settings { model: "gpt-test", effort: None, mode: "auto", window: None };
     // /stop while it waits to try the 503 again: one POST, its status, stopped

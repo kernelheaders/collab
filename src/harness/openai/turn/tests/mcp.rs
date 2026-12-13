@@ -97,6 +97,7 @@ fn mcp_turn_answer(
         turn: 1,
         seq: 0,
         unrecorded: (0, String::new()),
+        retry: TurnRetry::Never,
     };
     let mut events = Vec::new();
     m.turn("hi", &Settings { model: "gpt-test", effort: Some("low"), mode, window: None }, &mut Vec::new(), &mut |e| {

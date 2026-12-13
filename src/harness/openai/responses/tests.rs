@@ -222,6 +222,34 @@ fn policy_diagnostics_exempt_only_the_named_fields_and_not_the_key() {
 }
 
 #[test]
+fn known_plan_refusals_are_exempt_in_the_code_field_only() {
+    for (code, known) in [
+        ("subscription_sharing_usage_limit_exceeded", true),
+        ("subscription_sharing_usage_unavailable", true),
+        ("subscription_sharing_user_unavailable", true),
+        ("subscription_sharing_user_not_eligible", true),
+        ("subscription_sharing_unsupported_capability", true),
+        ("subscription_sharing_route_not_supported", true),
+        ("subscription_sharing_invalid_user", true),
+        ("chatpass_v2_scope_not_authorized", true),
+        ("chatpass_v2_invalid_authorization_context", true),
+        ("subscription_sharing_unrecognized", false),
+    ] {
+        let failure = || {
+            let error = Failure { code: code.into(), kind: code.into(), message: String::new(), param: None };
+            ApiFailure::new("error", Some(error), Some(code.into()), 0)
+        };
+        let mut f = failure();
+        f.drop_echoes("sk-test", code.as_bytes());
+        assert_eq!(f.code.as_deref(), known.then_some(code));
+        assert_eq!((f.kind, f.reason), (None, None));
+        let mut f = failure();
+        f.drop_echoes(code, b"");
+        assert!(f.code.is_none());
+    }
+}
+
+#[test]
 fn only_a_transient_stream_code_or_a_cut_is_retried() {
     let failure = |event, status, code: &str| {
         let error = Failure { code: code.into(), kind: "a_type".into(), message: "m".into(), param: None };
@@ -257,6 +285,7 @@ fn echo_cost() {
     let error = Failure { code: "rate_limit_exceeded".into(), kind: "an_unknown_type".into(), message: "m".into(), param: None };
     let mut failure = ApiFailure::new("http", Some(error), Some("an_unknown_reason".into()), 1);
     failure.request_id = Some("req_6b8f0c2a9e4d4f1b".into());
+    let (a, b) = (crate::ALLOCS.load(Ordering::Relaxed), crate::ALLOC_BYTES.load(Ordering::Relaxed));
     let start = Instant::now();
     for _ in 0..n {
         let mut f = ApiFailure {
@@ -269,7 +298,8 @@ fn echo_cost() {
         f.drop_echoes("sk-test-key", std::hint::black_box(request.as_bytes()));
         std::hint::black_box(f);
     }
-    println!("{} bytes searched for 4 texts: {:?}", request.len(), start.elapsed() / n);
+    let (elapsed, a, b) = (start.elapsed(), crate::ALLOCS.load(Ordering::Relaxed) - a, crate::ALLOC_BYTES.load(Ordering::Relaxed) - b);
+    println!("{} bytes searched for 4 texts in {n} passes: {elapsed:?}, {a} allocations, {b} B", request.len());
 }
 
 #[test]

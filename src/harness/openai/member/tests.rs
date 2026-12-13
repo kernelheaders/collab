@@ -1830,6 +1830,46 @@ fn a_refused_recap_says_so() {
     }
 }
 
+#[test]
+fn a_recap_uses_the_typed_plan_refusal_not_the_message() {
+    use super::super::turn::tests::server;
+    let home = tempfile::tempdir().unwrap();
+    super::super::models::HOME.set(Some(home.path().to_owned()));
+    let db = stoolap::Database::open_in_memory().unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let store = Session::new(db).unwrap();
+    let tools = RawValue::from_string("[]".into()).unwrap();
+    let code = super::super::USAGE_LIMIT;
+    for (status, body, refused) in [
+        (200, format!("data: {{\"type\":\"error\",\"code\":\"{code}\"}}\n\n"), true),
+        (200, format!("data: {{\"type\":\"error\",\"message\":\"{code}\"}}\n\n"), false),
+        (400, format!("{{\"error\":{{\"message\":\"{code}\"}}}}"), false),
+    ] {
+        let reply = format!("HTTP/1.1 {status} Fixture\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let (url, sent) = server(vec![Some(reply)]);
+        let mut login = auth::Token("fake-plan-token".into());
+        let error = super::super::turn::aside_capped(
+            &url,
+            &mut login,
+            &store,
+            "ann",
+            "recap",
+            "gpt-test",
+            None,
+            "Work.",
+            &[],
+            &tools,
+            "recap:ann",
+            Some(RECAP_OUTPUT),
+            &|| false,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(recap_error(error).kind() == io::ErrorKind::PermissionDenied, refused);
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+}
+
 /// /stop before the recap's request sends none; /stop while it runs
 /// ends it at once.
 #[test]

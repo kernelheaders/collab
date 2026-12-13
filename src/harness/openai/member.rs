@@ -730,6 +730,7 @@ fn btw(l: &Launch, side: SideQuestion) -> io::Result<SideRun> {
             // an empty one too: its plan's usage is told; the tui says
             // there was no answer
             Ok((text, usage, limits)) => Ok(SideAnswer::Text { text, cost: None, cached: usage.cached, limits }),
+            Err(crate::harness::http::Error::PlanRefused { limited: true, message }) => Ok(SideAnswer::PlanLimit(message)),
             Err(e) => Err(io::Error::other(e.to_string())),
         }
     })))
@@ -776,16 +777,15 @@ fn recap(l: &Launch, records: &str) -> io::Result<SideRun> {
             Duration::from_secs(60),
         ) {
             Ok((text, usage, limits)) => Ok(SideAnswer::Text { text, cost: None, cached: usage.cached, limits }),
-            Err(e) => {
-                let refused = match &e {
-                    crate::harness::http::Error::Status(401 | 403, _) => true,
-                    crate::harness::http::Error::Status(_, body) | crate::harness::http::Error::Failed(body) => body.contains("subscription_sharing"),
-                    _ => false,
-                };
-                Err(io::Error::new(if refused { io::ErrorKind::PermissionDenied } else { io::ErrorKind::Other }, e.to_string()))
-            }
+            Err(e) => Err(recap_error(e)),
         }
     })))
+}
+
+fn recap_error(error: crate::harness::http::Error) -> io::Error {
+    use crate::harness::http::Error;
+    let refused = matches!(error, Error::Status(401 | 403, _) | Error::PlanRefused { .. });
+    io::Error::new(if refused { io::ErrorKind::PermissionDenied } else { io::ErrorKind::Other }, error.to_string())
 }
 
 /// How many of `items` reply `at` ends: none when `at` is not one of them.
@@ -1024,6 +1024,7 @@ fn turn(
         turn: super::turn::now_ms(),
         seq: 0,
         unrecorded: (0, String::new()),
+        retry: TurnRetry::Never,
     };
     // the turn's end waits for its reply's id: collab takes a turn's
     // rewind point at its end; it gives the screen the model's window
@@ -1060,7 +1061,7 @@ fn turn(
         (Some(text), Ok(())) => synced = m.turn(text, set, items, &mut hold),
         (None, _) => {
             let error = m.compact(set, items, false, &mut hold).err().unwrap_or_default();
-            hold(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: TurnRetry::Never });
+            hold(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: m.retry });
         }
     }
     (own.context, own.estimate) = (m.context, m.estimate);

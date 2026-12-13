@@ -136,6 +136,7 @@ pub struct Member<'a> {
     /// The requests sent whose openai_requests row could not be kept: how
     /// many, and why the last could not.
     pub unrecorded: (u32, String),
+    pub retry: TurnRetry,
 }
 
 /// A member's mode as collab sets it, which collab's thread writes and
@@ -274,7 +275,7 @@ pub fn aside_capped(
     match got {
         Ok(usage) => Ok((text, usage, tried.limits)),
         Err(Error::Stopped) if Instant::now() >= deadline && !cancelled() => Err(Error::Bad("the side question got no answer in time")),
-        Err(e) => Err(e),
+        Err(e) => Err(tried.typed_error(e)),
     }
 }
 
@@ -483,6 +484,7 @@ impl Member<'_> {
         let api =
             (self.login.route() == Route::Api).then(|| ApiRetry { name: self.name, deadline: None, ledger: store.api_ledger(), epoch: self.login.api_epoch() });
         let mut got = send_on(self.url, self.login, session, body, self.stop, &held, kind != "transition", &mut tried, api, on);
+        self.retry = tried.retry(&got);
         if let (Some((ledger, attempt)), Some(limits), Some(at)) = (scope, tried.api_limits, tried.api_observed) {
             ledger.report_at(attempt, self.name, set.model, limits, at);
         }
@@ -534,7 +536,7 @@ impl Member<'_> {
         if self.auto && self.history_route == self.login.route() && self.context.max(self.estimate) >= compact_at(set.window, self.login.route()) {
             if let Err(error) = self.compact_before(set, items, true, Some(&user), emit) {
                 items.push(user);
-                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: TurnRetry::Never });
+                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: self.retry });
                 return true;
             }
         } else {
@@ -828,7 +830,7 @@ impl Member<'_> {
                 && self.context >= compact_at(set.window, self.login.route())
                 && let Err(error) = self.compact(set, items, true, emit)
             {
-                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: TurnRetry::Never });
+                emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: self.retry });
                 return true;
             }
             kept = items.len();
@@ -846,7 +848,7 @@ impl Member<'_> {
             }
             error.push_str(&format!("collab cannot keep the conversation: {e}"));
         }
-        emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: TurnRetry::Never });
+        emit(AgentEvent::TurnEnd { is_error: !error.is_empty(), cost: 0.0, window: 0, error, retry: self.retry });
         kept.is_ok()
     }
 }

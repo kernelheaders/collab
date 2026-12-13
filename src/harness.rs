@@ -480,6 +480,7 @@ pub enum SideAnswer {
         limits: Vec<crate::runtime::agents::Limit>,
     },
     Empty(String),
+    PlanLimit(String),
 }
 
 impl Features {

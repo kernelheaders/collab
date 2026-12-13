@@ -141,6 +141,7 @@ pub(super) fn send_on(
             return Err(Error::Stopped);
         }
         if route == Route::Plan && held() {
+            tried.plan_refusal = Some(super::super::USAGE_LIMIT);
             tried.code = Some(super::super::USAGE_LIMIT.to_owned());
             return Err(Error::Status(429, responses::meaning(super::super::USAGE_LIMIT, None).unwrap_or_default()));
         }
@@ -155,6 +156,7 @@ pub(super) fn send_on(
         tried.tries += 1;
         tried.route = route;
         (tried.status, tried.code) = (None, None);
+        tried.plan_refusal = None;
         let bearer = format!("Bearer {token}");
         let headers = [("Authorization", bearer.as_str()), ("User-Agent", http::USER_AGENT), ("session-id", session), ("thread-id", session)];
         let headers = if route == Route::Plan { &headers[..] } else { &headers[..2] };
@@ -181,13 +183,21 @@ pub(super) fn send_on(
                     on(Event::ApiAttempt(ApiAttempt::Begin));
                 }
             }
-            Event::Code(c) => tried.code = Some(c.to_owned()),
+            Event::Code(c) => {
+                tried.code = Some(c.to_owned());
+                if route == Route::Plan {
+                    tried.plan_refusal = responses::plan_refusal(c);
+                }
+            }
             Event::Limits(l) => tried.limits = l,
             Event::ApiLimits(l) => {
                 tried.api_limits = Some(l);
                 tried.api_observed = Some(Instant::now());
             }
             Event::ApiFailure(mut f) => {
+                if route == Route::Plan {
+                    tried.plan_refusal = f.code.as_deref().and_then(responses::plan_refusal);
+                }
                 // a refusal may quote the key or the request
                 f.drop_echoes(&token, body);
                 if route == Route::Plan {
@@ -285,7 +295,7 @@ pub(super) fn send_on(
                 on(Event::ApiAttempt(ApiAttempt::Discard(None)));
             }
         }
-        if refusal == Some(responses::ApiRefusal::Quota) {
+        if route == Route::Api && refusal == Some(responses::ApiRefusal::Quota) {
             let message = "The OpenAI API quota is exhausted. Check the project's credit and spending limit".into();
             return Err(match got {
                 Err(Error::Status(status, _)) => Error::Status(status, message),
@@ -375,6 +385,7 @@ pub struct Tried {
     /// What the service said of each API try that failed, for the local
     /// log; none when every try completed.
     pub api_failures: Vec<responses::ApiFailure>,
+    plan_refusal: Option<&'static str>,
     previous: Vec<FailedAttempt>,
     ms: u64,
 }
@@ -390,6 +401,24 @@ impl Tried {
 
     fn last_failed_usage(&self) -> responses::Usage {
         self.last_failure().and_then(|f| f.usage).unwrap_or_default()
+    }
+
+    fn refused(&self, error: &Error) -> Option<&'static str> {
+        match error {
+            Error::Status(_, _) | Error::Failed(_) => self.plan_refusal,
+            _ => None,
+        }
+    }
+
+    pub(super) fn retry(&self, result: &Result<responses::Usage, Error>) -> TurnRetry {
+        if result.as_ref().err().and_then(|e| self.refused(e)) == Some(super::super::USAGE_LIMIT) { TurnRetry::PlanLimit } else { TurnRetry::Never }
+    }
+
+    pub(super) fn typed_error(&self, error: Error) -> Error {
+        let Some(code) = self.refused(&error) else { return error };
+        let Some(message) = responses::meaning(code, None) else { return error };
+        let message = if let Error::Status(status, _) = error { format!("HTTP {status}: {message}") } else { message };
+        Error::PlanRefused { limited: code == super::super::USAGE_LIMIT, message }
     }
 }
 
@@ -487,7 +516,7 @@ fn attempt_error<'a>(error: &Error, code: Option<&'a str>) -> &'a str {
         Error::Io(_) => "io",
         Error::Status(..) => "status",
         Error::Bad(_) => "bad",
-        Error::Failed(_) | Error::RetryExhausted(_) => "failed",
+        Error::Failed(_) | Error::RetryExhausted(_) | Error::PlanRefused { .. } => "failed",
         Error::Full => "full",
         Error::EncryptedReasoning => "invalid_encrypted_content",
     })

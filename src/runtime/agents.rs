@@ -184,6 +184,8 @@ pub enum RequestState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TurnRetry {
     Never,
+    /// The ChatGPT plan is held until the person chooses Retry.
+    PlanLimit,
     /// The harness has only a provider message, not a structured failure.
     ProviderText,
 }

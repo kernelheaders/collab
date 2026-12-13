@@ -47,6 +47,11 @@ pub enum Error {
     Bad(&'static str),
     /// The model's service said the response failed.
     Failed(String),
+    /// The plan service supplied a known refusal code.
+    PlanRefused {
+        limited: bool,
+        message: String,
+    },
     /// The harness spent the request's retry budget.
     RetryExhausted(String),
     /// The model refused the request: it is longer than its context window.
@@ -71,6 +76,7 @@ impl fmt::Display for Error {
             Error::Status(code, body) => write!(f, "HTTP {code}: {body}"),
             Error::Bad(what) => f.write_str(what),
             Error::Failed(msg) | Error::RetryExhausted(msg) => f.write_str(msg),
+            Error::PlanRefused { message, .. } => f.write_str(message),
             Error::Full => f.write_str("the conversation is longer than the model's context window"),
             Error::EncryptedReasoning => f.write_str("OpenAI rejected encrypted reasoning in this conversation"),
         }

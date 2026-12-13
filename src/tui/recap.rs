@@ -240,6 +240,10 @@ impl App {
                 if text.is_empty() { line } else { cut(&secrets::mask(&text), LIMIT) }
             }
             Ok(harness::SideAnswer::Empty(_)) => line,
+            Ok(harness::SideAnswer::PlanLimit(_)) => {
+                self.recap.refused = true;
+                line
+            }
             Err(e) => {
                 self.recap.refused |= e.kind() == io::ErrorKind::PermissionDenied;
                 crate::log!("collab: the recap request failed: {e}");
