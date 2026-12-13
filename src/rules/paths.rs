@@ -181,7 +181,7 @@ pub(crate) fn in_tree(tree: &Path, at: &Path) -> bool {
 /// its symlinks followed, the rest as written (the file need not exist);
 /// a symlink whose target is not there yet (a write makes it) is followed
 /// too. None past 40 links, as a loop is.
-fn real(at: &Path, links: u32) -> Option<PathBuf> {
+pub(super) fn real(at: &Path, links: u32) -> Option<PathBuf> {
     let parts: Vec<Component> = at.components().collect();
     for n in (1..=parts.len()).rev() {
         let base: PathBuf = parts[..n].iter().collect();

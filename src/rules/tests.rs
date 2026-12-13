@@ -1,6 +1,175 @@
 use super::*;
 
 #[test]
+fn looking_up_a_command_does_not_run_it() {
+    use crate::harness::openai::permit::{Decision, decide};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let cwd = data.join("worktrees/alice");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let check = |command| {
+        let input = serde_json::json!({"command":command});
+        let claude = serde_json::json!({"hook_event_name":"PreToolUse", "tool_name":"Bash", "tool_input":input, "cwd":cwd});
+        let agy = serde_json::json!({"hookEventName":"PreToolUse", "cwd":cwd, "toolCall":{"name":"run_command", "args":{"CommandLine":command}}});
+        (
+            hook(data, Some("alice"), &claude.to_string()).is_none(),
+            decide(data, "alice", &cwd, "default", "shell", &input),
+            crate::harness::antigravity::hook(data, "alice", &cwd, &data.join("probe"), "fixture", &agy.to_string()),
+        )
+    };
+    for command in ["command -v python3", "command -V python3", "which python3", "type node"] {
+        let (claude, openai, agy) = check(command);
+        assert!(claude, "{command}");
+        assert_eq!(openai, Decision::Allow, "{command}");
+        assert_eq!(agy["decision"], "allow", "{command}");
+    }
+    for command in ["python3", "command python3", "command -p python3", "exec python3", "command -v python3; python3"] {
+        assert!(matches!(check(command).1, Decision::Deny(why) if why.contains("open to type into")), "{command}");
+    }
+    for command in [
+        "cd ../../main && env GIT_DIR=.git git status",
+        "cd ../../main && env GIT_WORK_TREE=. git status",
+        "cd ../../main && env CARGO_TARGET_DIR=. cargo build",
+        "cd ../../main && git -c core.fsmonitor=reader status",
+        "cd ../../main && git -c alias.x='!reader' x",
+        "cd ../../main && git --exec-path=/tmp status",
+    ] {
+        let (claude, openai, agy) = check(command);
+        assert!(!claude, "{command}");
+        assert!(matches!(openai, Decision::Deny(_)), "{command}");
+        assert_eq!(agy["decision"], "deny", "{command}");
+    }
+}
+
+#[test]
+fn known_reads_pass_in_a_protected_directory() {
+    let data = Path::new("/home/u/.collab/p/1");
+    let cwd = data.join("worktrees/alice");
+    let check = |command: &str| redirected(data, Some("alice"), &cwd, Some(Path::new("/home/u")), command);
+    for command in [
+        "which python3",
+        "date -u +%s",
+        "taskset -c 7 df -h /",
+        "timeout 5s ps -ef",
+        "env LC_ALL=C time du /home",
+        "tern --version",
+        "git tag --list 'v*'",
+        "git tag",
+        "git ls-remote --tags origin",
+        "git remote get-url origin",
+        "git rev-parse HEAD",
+        "for f in a b; do cat \"$f\"; done",
+        "for f in a b; do cat \"$f\" | head; done; ls",
+        r#"for f in a b; do printf '%s\n' "$f"; done"#,
+        "check() { date -u; df -h /; }; check",
+        "git archive -o /tmp/collab-rules-archive.tar HEAD",
+        "git clone --no-hardlinks --no-checkout . /tmp/collab-rules-clone",
+    ] {
+        assert!(check(&format!("cd ../../main && {command}")).is_none(), "{command}");
+    }
+    for command in [
+        "date -s noon",
+        "not-a-known-reader --version",
+        "git tag v1",
+        "git tag --list --delete v1",
+        "git ls-remote --upload-pack=other origin",
+        "git remote set-url origin something",
+        "git archive -o result.tar HEAD",
+        "git archive --remote=origin -o /tmp/result.tar HEAD",
+        "git clone --no-hardlinks --no-checkout . ../bob/clone",
+        "git clone --reference . . /tmp/collab-clone",
+        "git clone --shared . /tmp/collab-clone",
+        "env GIT_DIR=../bob/.git git rev-parse HEAD",
+        "env GIT_WORK_TREE=../bob git rev-parse HEAD",
+        "env CARGO_TARGET_DIR=../bob cargo build",
+        "git -c core.fsmonitor=other status",
+        "git --exec-path=/tmp status",
+        "git -c alias.x='!other' x",
+        "rm -rf ~",
+        "chmod -R 700 /home",
+        "cp /tmp/fixture ../bob/a.txt",
+        "echo text > a.txt",
+        "git reset --hard HEAD",
+        "git checkout other",
+        "git commit -m other",
+        "for c in rm ls; do \"$c\" a; done",
+        "for f in a b; do eval \"$f\"; done",
+        "for f in a b; do cat \"$f\" > out; done",
+        "for f in a b; do cat \"$f\"; done; rm \"$f\"",
+        "for f in 'x --pre=other'; do rg sample $f; done",
+        "check() { rm x; }; check",
+    ] {
+        assert!(check(&format!("cd ../../main && {command}")).is_some(), "{command}");
+    }
+    let why = check("cd ../../main && printf '%s' null; rm x").unwrap();
+    assert!(why.contains("rm") && why.contains("3") && !why.contains("null"), "{why}");
+    let why = check("cd ../../main && >/dev/null rm x").unwrap();
+    assert!(why.contains("rm") && why.contains("2") && !why.contains("null"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn in_place_sed_only_accepts_simple_scripts_on_real_scratch_paths() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let data = dir.path().join("data");
+    let tree = data.join("worktrees/alice");
+    let temp = dir.path().join("temp.txt");
+    std::fs::create_dir_all(tree.join(".git")).unwrap();
+    std::fs::create_dir_all(data.join("main")).unwrap();
+    std::fs::write(&temp, "a").unwrap();
+    let outside = tree.join("outside.txt");
+    let link = dir.path().join("link.txt");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let check = |command| refusal(&data, Some("alice"), "Bash", &serde_json::json!({"command":command}), &tree, true, false);
+    for script in ["s/a/b/g", "1,2d", "1p", r"s/a\/b/c/"] {
+        assert_eq!(check(format!("cd ../../main && sed -i -e '{script}' '{}'", temp.display())), None, "{script}");
+    }
+    assert_eq!(check(format!("cd '{}' && sed -i 's/a/b/' temp.txt", dir.path().display())), None);
+    assert!(check(format!("true || cd '{}' && sed -i 's/a/b/' temp.txt", dir.path().display())).is_some());
+    assert!(check(format!("cd '{}' ; sed -i 's/a/b/' temp.txt", dir.path().display())).is_some());
+    for script in ["s/a/b/e", "s/a/b/w file", "r file", "w file", "W file", "e something", "s/a/b/;w file"] {
+        assert!(check(format!("sed -i '{script}' '{}'", temp.display())).is_some(), "{script}");
+    }
+    for path in [outside, link, data.join("main/../rules"), tree.join("../alice/a.txt")] {
+        assert!(check(format!("sed -i 's/a/b/' '{}'", path.display())).is_some(), "{}", path.display());
+    }
+    assert!(check(format!("sed -i -f ed.sed '{}'", temp.display())).is_some());
+    assert!(!reads_only(&format!("sed -i s/a/b/ '{}'", temp.display())));
+}
+
+#[test]
+#[ignore = "measure alone on a pinned core"]
+fn shell_verdict_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let cwd = data.join("worktrees/alice");
+    std::fs::create_dir_all(data.join("main")).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let fixtures = [
+        "command -v python3",
+        "cd ../../main && taskset -c 2 df -h /",
+        "cd ../../main && git tag --list",
+        "cd ../../main && rm notes.txt",
+        "git diff --stat",
+        "sed -i 's/a/b/' /tmp/collab-rule-probe.txt",
+    ]
+    .map(|command| serde_json::json!({"command":command}));
+    let n = std::env::var("COLLAB_RULE_PROBE_N").map_or(60_000usize, |v| v.parse().unwrap());
+    let start = std::time::Instant::now();
+    let (allocs, bytes) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    for i in 0..n {
+        std::hint::black_box(verdict(data, Some("alice"), "Bash", &fixtures[i % fixtures.len()], &cwd, true, false));
+    }
+    let ns = start.elapsed().as_nanos() as f64 / n.max(1) as f64;
+    let a = (crate::ALLOCS.load(Relaxed) - allocs) as f64 / n.max(1) as f64;
+    let b = (crate::ALLOC_BYTES.load(Relaxed) - bytes) as f64 / n.max(1) as f64;
+    eprintln!("n={n} {ns:.2} ns, {a:.2} allocations, {b:.2} bytes per call");
+}
+
+#[test]
 #[ignore = "measure alone on a pinned core"]
 fn read_check_cost() {
     use std::sync::atomic::Ordering::Relaxed;

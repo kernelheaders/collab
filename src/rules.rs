@@ -34,7 +34,7 @@ pub use loop_guard::{LOOP, call_key, keep_loop};
 pub use paths::asked;
 pub(crate) use paths::in_tree;
 use paths::{ASK_HINT, closed, lexical, mcp_settings_message, own_tree, patched, person_file, private_settings, resolve, shut, under};
-use shell::{Word, shell_words, shell_words_with_patches, starts};
+use shell::{Word, read_group, shell_words, shell_words_with_patches, simple_group_source, starts};
 
 pub const FILE: &str = "rules";
 
@@ -114,7 +114,7 @@ pub(crate) fn read_exception(command: &str, mode: &str) -> Option<String> {
         return Some(not_read());
     }
     let words = shell_words(command);
-    let mut git_setting = None;
+    let (mut git_setting, mut cargo_setting) = (None, None);
     for cmd in words.split(|w| matches!(w, Word::Op(op) if starts(op))) {
         let to_file = cmd.iter().enumerate().any(|(i, w)| {
             matches!(w, Word::Op(op) if matches!(op.as_str(), ">" | ">>" | ">|" | "&>" | "&>>"))
@@ -126,14 +126,19 @@ pub(crate) fn read_exception(command: &str, mode: &str) -> Option<String> {
         let args = texts(cmd);
         let start = command_at(&args);
         let Some(first) = args.get(start) else {
-            git_setting = git_setting.or_else(|| args.iter().filter_map(|a| a.split_once('=')).map(|(key, _)| key).find(|key| git_override(key)));
+            let keys = || args.iter().filter_map(|a| a.split_once('=')).map(|(key, _)| key);
+            git_setting = git_setting.or_else(|| keys().find(|key| read_override("git", key)));
+            cargo_setting = cargo_setting.or_else(|| keys().find(|key| read_override("cargo", key)));
             continue;
         };
         let name = program(first);
         let rest = &args[start + 1..];
-        if let Some((option, reason)) =
-            read_option(name, &args[..start], rest).or_else(|| (name == "git").then_some(git_setting).flatten().map(|key| (key, "can change how Git runs")))
-        {
+        let setting = match name {
+            "git" => git_setting,
+            "cargo" => cargo_setting,
+            _ => None,
+        };
+        if let Some((option, reason)) = read_option(name, &args[..start], rest).or_else(|| setting.map(|key| (key, "can change how the program runs"))) {
             return Some(format!("{name} {option} is not a read: it {reason}"));
         }
         // The project's test runner needs no prompt after planning. Do not
@@ -164,9 +169,15 @@ pub(crate) fn read_exception(command: &str, mode: &str) -> Option<String> {
 /// and `grep "sed -i"` is no call of sed.
 fn runs(command: &str, depth: u32) -> Option<String> {
     let words = shell_words(command);
+    let scratch = match words.as_slice() {
+        [Word::Text(cd, false), Word::Text(dir, _), Word::Op(and), ..] if cd == "cd" && and == "&&" && literal_scratch_path(dir) && Path::new(dir).is_dir() => {
+            Some(Path::new(dir))
+        }
+        _ => None,
+    };
     // a program named by a variable set before (s=sed; $s -i) is that one
     let mut vars: Vec<(&str, &str)> = Vec::new();
-    words.split(|w| matches!(w, Word::Op(op) if starts(op))).find_map(|cmd| {
+    words.split(|w| matches!(w, Word::Op(op) if starts(op))).enumerate().find_map(|(i, cmd)| {
         let mut args = texts(cmd);
         let at = command_at(&args);
         if at == args.len() {
@@ -178,7 +189,7 @@ fn runs(command: &str, depth: u32) -> Option<String> {
         {
             args[at] = value;
         }
-        ran(&args, depth)
+        ran(&args, depth, if i == 1 { scratch } else { None })
     })
 }
 
@@ -202,15 +213,7 @@ fn waits(command: &str) -> Option<String> {
         from = i + 1;
         // a heredoc leaves no word behind: any in the command counts
         let fed = piped || command.contains("<<") || cmd.iter().any(|w| matches!(w, Word::Op(op) if op.starts_with('<')));
-        // a redirect's target (sh 2> err) is no script of its
-        let args: Vec<&str> = cmd
-            .iter()
-            .enumerate()
-            .filter_map(|(k, w)| match w {
-                Word::Text(t, _) if !matches!(k.checked_sub(1).map(|p| &cmd[p]), Some(Word::Op(_))) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
+        let args = texts(cmd);
         let (first, rest) = args.get(command_at(&args)..)?.split_first()?;
         let name = program(first);
         let shell = matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish");
@@ -239,27 +242,39 @@ fn waits(command: &str) -> Option<String> {
     })
 }
 
-/// A command's words, its operators (redirects) left out.
+/// A command's words without redirections or their targets.
 fn texts(cmd: &[Word]) -> Vec<&str> {
     cmd.iter()
-        .filter_map(|w| match w {
-            Word::Text(t, _) => Some(t.as_str()),
-            Word::Op(_) => None,
+        .enumerate()
+        .filter_map(|(i, w)| match w {
+            Word::Text(t, _) if !matches!(i.checked_sub(1).map(|p| &cmd[p]), Some(Word::Op(op)) if !starts(op)) => Some(t.as_str()),
+            _ => None,
         })
         .collect()
 }
 
 /// Why one command, its words `args`, is refused for what it runs.
-fn ran(args: &[&str], depth: u32) -> Option<String> {
+fn ran(args: &[&str], depth: u32, scratch: Option<&Path>) -> Option<String> {
     let (first, rest) = args.get(command_at(args)..)?.split_first()?;
     let name = program(first);
     let in_place = match name {
         // a scratch file in /tmp is no change to review
-        "sed" | "gsed" => sed_in_place(rest) && !scratch(rest, "ef", "ef"),
-        "perl" | "ruby" => switch_in_place(rest) && !scratch(rest, "eEMmIr", "eE"),
+        "sed" | "gsed" => {
+            sed_in_place(rest)
+                && !sed_scratch(rest).is_some_and(|files| {
+                    files.iter().all(|file| {
+                        if Path::new(file).is_absolute() {
+                            scratch_path(file)
+                        } else {
+                            scratch.and_then(|dir| dir.join(file).to_str().map(scratch_path)).unwrap_or(false)
+                        }
+                    })
+                })
+        }
+        "perl" | "ruby" => switch_in_place(rest) && !scratch_files(rest, "eEMmIr", "eE"),
         "awk" | "gawk" => rest.windows(2).any(|w| w == ["-i", "inplace"]) || rest.iter().any(|a| matches!(*a, "-iinplace" | "--include=inplace")),
         "bash" | "sh" | "zsh" | "dash" | "eval" if depth < 3 => return inner(name, rest).and_then(|c| runs(&c, depth + 1)),
-        "find" if depth < 3 => return found_runs(rest).into_iter().find_map(|cmd| ran(cmd, depth + 1)),
+        "find" if depth < 3 => return found_runs(rest).into_iter().find_map(|cmd| ran(cmd, depth + 1, None)),
         "git" if stash_popped(rest) => {
             return Some(
                 "Never pop the shared stash, nor apply or drop it without naming your entry (git stash apply <sha>): another \
@@ -280,9 +295,11 @@ fn ran(args: &[&str], depth: u32) -> Option<String> {
         }
         _ => false,
     };
-    in_place.then(|| {
-        format!("Change files with your Edit or Write tool (apply_patch on Codex), not {name} in place: each change then stays one exact, reviewable edit.")
-    })
+    in_place.then(|| in_place_refusal(name))
+}
+
+fn in_place_refusal(name: &str) -> String {
+    format!("Change files with your Edit or Write tool (apply_patch on Codex), not {name} in place: each change then stays one exact, reviewable edit.")
 }
 
 /// Where in a command's words `args` its program is: past what only runs
@@ -292,6 +309,9 @@ fn command_at(args: &[&str]) -> usize {
     let mut at = 0;
     let mut prefixed = false;
     while let Some(w) = args.get(at) {
+        if program(w) == "command" && args.get(at + 1).is_some_and(|flag| matches!(*flag, "-v" | "-V")) {
+            break;
+        }
         let prefix = matches!(program(w), "sudo" | "command" | "env" | "nice" | "nohup" | "time" | "timeout" | "exec" | "xargs" | "busybox" | "taskset");
         let numeric = w.starts_with(|c: char| c.is_ascii_digit());
         if !(prefix || matches!(*w, "{" | "!") || (w.contains('=') && !w.starts_with('-')) || (prefixed && (w.starts_with('-') || numeric || *w == "{}"))) {
@@ -327,11 +347,11 @@ fn found_runs<'a>(rest: &'a [&'a str]) -> Vec<&'a [&'a str]> {
     out
 }
 
-/// Whether every file a sed's or perl's `args` change is in /tmp: the
+/// Whether every file a perl's or ruby's `args` change is in /tmp: the
 /// words past its script, the first word that is no flag unless a flag in
 /// `script` gave it (-e). A flag of `takes` at a cluster's end takes the
 /// next word.
-fn scratch(args: &[&str], takes: &str, script: &str) -> bool {
+fn scratch_files(args: &[&str], takes: &str, script: &str) -> bool {
     let (mut given, mut skip, mut files) = (false, false, Vec::new());
     for a in args {
         if std::mem::take(&mut skip) {
@@ -350,6 +370,85 @@ fn scratch(args: &[&str], takes: &str, script: &str) -> bool {
         }
     }
     !files.is_empty() && files.iter().all(|f| f.starts_with("/tmp/") && !f.contains("/../"))
+}
+
+/// Simple scripts for scratch files: numeric addresses, delete, print, or
+/// substitution without the flags that run commands or write other files.
+fn sed_scratch_script(script: &str) -> bool {
+    if script.contains(['\n', '\r', '$', '`']) {
+        return false;
+    }
+    let script = script.trim_start_matches(|c: char| c.is_ascii_digit() || c == ',' || c == ' ');
+    if matches!(script, "d" | "p") {
+        return true;
+    }
+    let Some(script) = script.strip_prefix('s') else { return false };
+    let mut chars = script.chars();
+    let Some(delimiter) = chars.next().filter(|d| "/|:#,@~".contains(*d)) else { return false };
+    for _ in 0..2 {
+        loop {
+            match chars.next() {
+                Some(c) if c == delimiter => break,
+                Some('\\') if chars.next().is_none() => return false,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    }
+    chars.all(|c| matches!(c, 'g' | 'p' | 'i' | 'I' | 'm' | 'M' | '0'..='9'))
+}
+
+fn sed_scratch<'a>(mut args: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let (mut script, mut in_place) = (false, false);
+    while let Some((&arg, rest)) = args.split_first() {
+        match arg {
+            "-e" | "--expression" => {
+                let (&expression, rest) = rest.split_first()?;
+                if !sed_scratch_script(expression) {
+                    return None;
+                }
+                script = true;
+                args = rest;
+                continue;
+            }
+            "-n" | "-E" | "-r" | "--quiet" | "--silent" | "--regexp-extended" => {}
+            "-i" | "-ni" | "-Ei" | "-ri" | "--in-place" => in_place = true,
+            a if a
+                .strip_prefix("-i")
+                .or_else(|| a.strip_prefix("--in-place="))
+                .is_some_and(|suffix| suffix.starts_with('.') && suffix.bytes().all(|b| b == b'.' || b.is_ascii_alphanumeric())) =>
+            {
+                in_place = true
+            }
+            "--" if script => {
+                args = rest;
+                break;
+            }
+            a if !script && sed_scratch_script(a) => script = true,
+            _ => break,
+        }
+        args = rest;
+    }
+    (script && in_place && !args.is_empty() && args.iter().all(|p| literal_path(p))).then_some(args)
+}
+
+fn literal_path(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with(['-', '~']) && !path.contains(['$', '`', '*', '?', '[', ']', '{', '}', '\n', '\r'])
+}
+
+fn literal_scratch_path(path: &str) -> bool {
+    path.starts_with("/tmp/") && literal_path(path)
+}
+
+fn scratch_path(path: &str) -> bool {
+    if !literal_scratch_path(path) {
+        return false;
+    }
+    let path = Path::new(path);
+    let Some(root) = paths::real(Path::new("/tmp"), 0) else { return false };
+    let Some(target) = paths::real(path, 0) else { return false };
+    let in_worktree = |path: &Path, root: &Path| path.ancestors().take_while(|p| *p != root).any(|p| p.join(".git").exists());
+    target != root && under(&target, &root) && !in_worktree(&target, &root) && !in_worktree(&lexical(path), Path::new("/tmp"))
 }
 
 /// Whether sed's `args` hold -i, alone or in a cluster (-Ei, -ni, -i.bak),
@@ -558,7 +657,22 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         )
     };
     let words = shell_words(command);
-    for cmd in words.split(|w| matches!(w, Word::Op(op) if starts(op))) {
+    let mut remaining = words.as_slice();
+    let mut step = 0;
+    while !remaining.is_empty() {
+        if (matches!(remaining.first(), Some(Word::Text(t, false)) if t == "for") || matches!(remaining.get(1), Some(Word::Op(op)) if op == "("))
+            && simple_group_source(command)
+            && read_group(remaining, |args, var| {
+                let safe_path = |arg: &str| at(&here, arg, &vars).is_none_or(|path| private_settings(data, &path).is_none());
+                compound_read(args, var, safe_path)
+            })
+            .is_some()
+        {
+            break;
+        }
+        let n = remaining.iter().position(|w| matches!(w, Word::Op(op) if starts(op))).unwrap_or(remaining.len());
+        let cmd = &remaining[..n];
+        remaining = &remaining[(n + 1).min(remaining.len())..];
         for (i, w) in cmd.iter().enumerate() {
             if let (Word::Op(op), Some(Word::Text(t, _))) = (w, cmd.get(i + 1))
                 && matches!(op.as_str(), "<" | ">" | ">>" | ">|" | "&>" | "&>>")
@@ -584,6 +698,7 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
             continue;
         }
         let (prefix, first, rest) = (&args[..start], args[start], &args[start + 1..]);
+        step += 1;
         let name = program(first);
         let read_only = reads(name, rest);
         if (matches!(name, "cd" | "cp" | "dd" | "tar" | "zip") || (read_only && !matches!(name, "cargo" | "git" | "echo" | "printf")))
@@ -597,9 +712,8 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         {
             return Some(settings.message(false));
         }
-        let effect = read_option(name, prefix, rest).or_else(|| {
-            (name == "git").then(|| vars.iter().find(|(key, _)| git_override(key))).flatten().map(|(key, _)| (key.as_str(), "can change how Git runs"))
-        });
+        let effect = read_option(name, prefix, rest)
+            .or_else(|| vars.iter().find(|(key, _)| read_override(name, key)).map(|(key, _)| (key.as_str(), "can change how the program runs")));
         match name {
             // a cd with no directory goes home; cd - goes where this cannot tell
             "cd" => here = rest.first().map_or(home.map(Path::to_path_buf), |t| if t.starts_with('-') { None } else { at(&here, t, &vars) }),
@@ -641,6 +755,22 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
                     ));
                 }
             }
+            "sed" | "gsed" if sed_in_place(rest) => {
+                if let Some(files) = sed_scratch(rest)
+                    && files.iter().filter_map(|file| at(&here, file, &vars)).any(|path| ours(&path) || shut(&path))
+                {
+                    return Some(in_place_refusal(name));
+                }
+                // `runs` refuses in-place edits unless all files are scratch files.
+            }
+            "git"
+                if git_scratch_output(rest).is_some_and(|dest| {
+                    !prefix.iter().filter_map(|a| a.split_once('=')).any(|(key, _)| read_override(name, key))
+                        && !vars.iter().any(|(key, _)| read_override(name, key))
+                        && scratch_path(dest)
+                        && !ours(Path::new(dest))
+                        && !shut(Path::new(dest))
+                }) => {}
             "bash" | "sh" | "zsh" | "dash" | "eval" if depth < 3 && inner(name, rest).is_some() => {
                 if let Some(why) = inner(name, rest).and_then(|c| writes(data, own, cwd, home, here.clone(), &c, depth + 1)) {
                     return Some(why);
@@ -673,12 +803,10 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
                 });
                 if let Some(a) = hit {
                     if let Some((option, reason)) = effect {
-                        return Some(format!("{name} {option} is not a read: it {reason}. Only reads can reach {}", lexical(&a).display()));
+                        return Some(format!("Command {step} ({name}): {option} {reason}. Only reads can reach {}", lexical(&a).display()));
                     }
                     return Some(format!(
-                        "this {name} reaches {}, which is collab's, not yours to change: there only a read runs (cat, ls, grep, \
-                         sed -n, head, diff, find, git log/show/diff/status, cargo build/test). Post what should change in it, or \
-                         ask the person{}",
+                        "Command {step} ({name}) may write to {}. That path is collab's. Ask the person to make changes{}",
                         lexical(&a).display(),
                         hint(&a)
                     ));
@@ -688,6 +816,21 @@ fn writes(data: &Path, own: Option<&Path>, cwd: &Path, home: Option<&Path>, mut 
         }
     }
     None
+}
+
+fn compound_read(args: &[&str], var: Option<(&str, &[Word])>, safe_path: impl Fn(&str) -> bool) -> bool {
+    let Some((&name, rest)) = args.split_first() else { return false };
+    if name != program(name) || matches!(name, "cargo" | "python" | "python3") || !reads(name, rest) || read_option(name, &[], rest).is_some() {
+        return false;
+    }
+    rest.iter().all(|arg| {
+        if let Some((var, items)) = var
+            && arg.strip_prefix('$').is_some_and(|name| name == var || name.strip_prefix('{').and_then(|name| name.strip_suffix('}')) == Some(var))
+        {
+            return items.iter().all(|w| matches!(w, Word::Text(item, _) if !item.starts_with('-') && paths(item).into_iter().all(&safe_path)));
+        }
+        !arg.contains(['$', '*', '?', '[', ']', '{', '}', '~']) && paths(arg).into_iter().all(&safe_path)
+    })
 }
 
 /// The paths a word may name: itself, what follows its `=` (of=x,
@@ -723,13 +866,17 @@ fn sed_written<'a>(rest: &[&'a str]) -> Vec<&'a str> {
 /// (collab asks to build and measure in main); sed -i is refused anyway.
 fn reads(name: &str, rest: &[&str]) -> bool {
     match name {
+        "command" => matches!(rest, ["-v" | "-V", ..]),
+        "which" | "type" | "df" | "ps" => true,
+        "date" => rest.iter().all(|a| matches!(*a, "-u" | "--utc" | "--universal" | "--version" | "--help") || a.starts_with('+')),
+        "tern" | "omp" | "rustc" | "rustup" | "cargo-nextest" => rest == ["--version"],
         "cat" | "ls" | "grep" | "rg" | "egrep" | "fgrep" | "head" | "tail" | "wc" | "diff" | "cmp" | "file" | "stat" | "du" | "tree" | "realpath"
         | "readlink" | "basename" | "dirname" | "pwd" | "echo" | "printf" | "test" | "[" | "true" | "cut" | "jq" | "less" | "nl" | "sha256sum" | "md5sum"
         | "xxd" | "od" | "strings" | "tac" | "column" | "bat" | "batcat" | "tr" => true,
         // fd lists, unless it runs a command on what it found
         // (-x or -X, alone or in a cluster such as -Hx)
         "fd" | "fdfind" => !rest.iter().any(|a| a.starts_with("--exec") || (!a.starts_with("--") && a.starts_with('-') && a.contains(['x', 'X']))),
-        "sed" => sed_written(rest).is_empty(),
+        "sed" | "gsed" => !sed_in_place(rest) && sed_written(rest).is_empty(),
         // sort -o FILE writes it; so does uniq's second file
         "sort" => !rest.iter().any(|a| a.starts_with("-o") || a.starts_with("--output")),
         "uniq" => rest.iter().filter(|a| !a.starts_with('-')).count() <= 1,
@@ -756,16 +903,22 @@ fn cargo_sub<'a>(rest: &[&'a str]) -> Option<&'a str> {
     rest.iter().copied().find(|a| !a.starts_with(['-', '+']))
 }
 
-fn git_override(key: &str) -> bool {
-    key.starts_with("GIT_CONFIG") || matches!(key, "GIT_EXTERNAL_DIFF" | "GIT_PAGER" | "GIT_EXEC_PATH")
+fn read_override(name: &str, key: &str) -> bool {
+    match name {
+        "git" => {
+            key.starts_with("GIT_CONFIG") || matches!(key, "GIT_EXTERNAL_DIFF" | "GIT_PAGER" | "GIT_EXEC_PATH" | "GIT_DIR" | "GIT_WORK_TREE" | "GIT_INDEX_FILE")
+        }
+        "cargo" => key == "CARGO_TARGET_DIR",
+        _ => false,
+    }
 }
 
 /// A command option that is not safe to treat as a read.
 fn read_option<'a>(name: &str, prefix: &[&'a str], rest: &'a [&'a str]) -> Option<(&'a str, &'static str)> {
+    if let Some(key) = prefix.iter().filter_map(|a| a.split_once('=')).map(|(key, _)| key).find(|key| read_override(name, key)) {
+        return Some((key, "can change how the program runs"));
+    }
     if name == "git" {
-        if let Some(key) = prefix.iter().filter_map(|a| a.split_once('=')).map(|(key, _)| key).find(|key| git_override(key)) {
-            return Some((key, "can change how Git runs"));
-        }
         let (sub, rest) = match git_parts(rest) {
             Ok(parts) => parts,
             Err(option) => return Some((option, "is not an approved Git global option")),
@@ -862,6 +1015,23 @@ fn git_reads(args: &[&str]) -> bool {
         "" => true,
         "log" | "show" | "diff" | "status" | "blame" | "rev-parse" | "rev-list" | "ls-files" | "ls-tree" | "cat-file" | "grep" | "shortlog" | "describe"
         | "merge-base" => true,
+        "tag" => {
+            rest.is_empty()
+                || (rest.iter().any(|a| matches!(*a, "-l" | "--list"))
+                    && it.all(|a| !a.starts_with('-') || matches!(a, "-l" | "--list") || a.starts_with("--sort=")))
+        }
+        "ls-remote" => {
+            for arg in it.by_ref() {
+                if !arg.starts_with('-') {
+                    return simple_remote(arg) && it.all(|pattern| !pattern.starts_with('-'));
+                }
+                if !matches!(arg, "--heads" | "--branches" | "--tags" | "--refs" | "--quiet" | "-q" | "--exit-code" | "--symref") {
+                    return false;
+                }
+            }
+            true
+        }
+        "remote" => matches!(rest, ["get-url", remote] | ["get-url", "--all" | "--push", remote] if simple_remote(remote)),
         // a listing: a bare name makes a branch, unless --list (or a
         // filter) makes it a pattern
         "branch" => {
@@ -878,6 +1048,29 @@ fn git_reads(args: &[&str]) -> bool {
         "worktree" => it.next() == Some("list"),
         "stash" => matches!(it.next(), Some("list" | "show")),
         _ => false,
+    }
+}
+
+fn simple_remote(arg: &str) -> bool {
+    !arg.is_empty() && !arg.starts_with('-') && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+/// Git operations that write only an explicit scratch destination. They
+/// still need write permission; they are not general read exceptions.
+fn git_scratch_output<'a>(args: &'a [&'a str]) -> Option<&'a str> {
+    let (sub, rest) = git_parts(args).ok()?;
+    match (sub, rest) {
+        ("archive", ["-o" | "--output", dest, tree] | ["--format=tar" | "--format=zip", "-o" | "--output", dest, tree])
+            if !tree.starts_with('-') && (dest.ends_with(".tar") || dest.ends_with(".zip")) =>
+        {
+            Some(dest)
+        }
+        ("clone", ["--no-hardlinks", "--no-checkout", source, dest] | ["--no-checkout", "--no-hardlinks", source, dest])
+            if !source.starts_with('-') && !source.contains(':') && (source.starts_with('/') || source.starts_with('.')) =>
+        {
+            Some(dest)
+        }
+        _ => None,
     }
 }
 

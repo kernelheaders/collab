@@ -138,3 +138,102 @@ pub(super) fn shell_words_with_patches(command: &str, mut patch: impl FnMut(&str
 pub(super) fn starts(op: &str) -> bool {
     matches!(op, "|" | "||" | "&&" | ";" | "&" | "\n" | "(" | ")")
 }
+
+/// Reject syntax that can hide a compound command from the word scanner.
+pub(super) fn simple_group_source(command: &str) -> bool {
+    let mut quote = None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quote == Some('\'') {
+            if c == '\'' {
+                quote = None;
+            }
+        } else if c == '\\' {
+            if quote.is_none() {
+                return false;
+            }
+            chars.next();
+        } else if c == '`' || (c == '$' && chars.peek() == Some(&'(')) {
+            return false;
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+        }
+    }
+    quote.is_none()
+}
+
+/// Take a simple loop or an immediately called function, only if each
+/// body command is a read. Leave other shell grammar to the normal checks.
+pub(super) fn read_group(words: &[Word], mut read: impl FnMut(&[&str], Option<(&str, &[Word])>) -> bool) -> Option<usize> {
+    let identifier = |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+    let separator = |w: &Word| matches!(w, Word::Op(op) if matches!(op.as_str(), ";" | "\n"));
+    let join = |w: &Word| matches!(w, Word::Op(op) if matches!(op.as_str(), "&&" | "||" | "|"));
+    let (mut at, var, end, function) = match words {
+        [Word::Text(f, false), Word::Text(var, false), Word::Text(input, false), ..]
+            if f == "for" && identifier(var) && !var.bytes().any(|b| b.is_ascii_uppercase()) && input == "in" =>
+        {
+            let split = words.iter().position(separator)?;
+            let items = &words[3..split];
+            if items.is_empty()
+                || !items.iter().all(|w| {
+                    matches!(w, Word::Text(t, _) if !t.starts_with('-') && !t.contains(char::is_whitespace) && !t.contains(['$', '`', '*', '?', '[', ']', '{', '}', '~']))
+                })
+            {
+                return None;
+            }
+            let next = (split + 1..words.len()).find(|&i| !separator(&words[i]))?;
+            if !matches!(&words[next], Word::Text(t, false) if t == "do") {
+                return None;
+            }
+            (next + 1, Some((var.as_str(), items)), "done", None)
+        }
+        [Word::Text(name, false), Word::Op(l), Word::Op(r), Word::Text(open, false), ..] if identifier(name) && l == "(" && r == ")" && open == "{" => {
+            (4, None, "}", Some(name))
+        }
+        _ => return None,
+    };
+    let mut body_read = false;
+    let mut closed = false;
+    while at < words.len() {
+        if separator(&words[at]) {
+            at += 1;
+            continue;
+        }
+        if !closed && matches!(&words[at], Word::Text(t, false) if t == end) {
+            if !body_read {
+                return None;
+            }
+            if let Some(name) = function {
+                let tail = &words[at + 1..];
+                let call = tail.iter().position(|w| !separator(w))?;
+                if call == 0 || !matches!(&tail[call], Word::Text(t, false) if t == name) || !tail[call + 1..].iter().all(separator) {
+                    return None;
+                }
+                return Some(words.len());
+            }
+            closed = true;
+            at += 1;
+            if words.get(at).is_some_and(|w| !separator(w) && !join(w)) {
+                return None;
+            }
+            at += 1;
+            continue;
+        }
+        let n = words[at..].iter().position(|w| separator(w) || join(w)).unwrap_or(words.len() - at);
+        let args = words[at..at + n]
+            .iter()
+            .map(|w| match w {
+                Word::Text(t, _) => Some(t.as_str()),
+                Word::Op(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if !read(&args, var) {
+            return None;
+        }
+        at += n + 1;
+        body_read = true;
+    }
+    closed.then_some(words.len())
+}
