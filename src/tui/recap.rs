@@ -28,6 +28,8 @@ const IDLE: Duration = Duration::from_secs(240);
 pub(super) const LIMIT: usize = 280;
 /// The longest task title in a recap.
 const TITLE: usize = 40;
+/// The longest question line kept.
+const QUESTION: usize = 120;
 
 pub(super) struct State {
     /// A member's turn ended with news since the last recap or the
@@ -71,9 +73,12 @@ pub(super) struct Facts {
     pub(super) merged: Vec<(i64, String)>,
     /// Claimed tasks: id, owner, title.
     pub(super) running: Vec<(i64, String, String)>,
-    /// What waits for the person: "plan #12", "poll 3", "2 messages",
+    /// What waits for the person: "plan #12", "poll 3", "2 questions",
     /// "74 commits to push".
     pub(super) waiting: Vec<String>,
+    /// The first line of each question to the person they wrote nothing
+    /// after.
+    pub(super) questions: Vec<String>,
 }
 
 impl App {
@@ -131,10 +136,19 @@ impl App {
             }
             options.clear();
         }
-        match self.unread.len() {
+        // questions to the person that they wrote nothing after, oldest first
+        for e in self.entries.iter().rev().take_while(|e| e.kind != Kind::Mine) {
+            if e.kind == (Kind::Post { to_me: true })
+                && let Some(body) = e.text.strip_prefix("[question] ")
+            {
+                f.questions.push(cut(&secrets::mask(body.lines().next().unwrap_or_default()), QUESTION));
+            }
+        }
+        f.questions.reverse();
+        match f.questions.len() {
             0 => {}
-            1 => f.waiting.push("1 message".into()),
-            n => f.waiting.push(format!("{n} messages")),
+            1 => f.waiting.push("1 question".into()),
+            n => f.waiting.push(format!("{n} questions")),
         }
         match ahead.flatten() {
             Some(1) => f.waiting.push("1 commit to push".into()),

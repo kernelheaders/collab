@@ -56,6 +56,20 @@ fn recap_says_what_was_merged_what_runs_and_what_waits() {
 }
 
 #[test]
+fn a_question_to_the_person_waits_until_they_write() {
+    let mut app = super::super::tests::app();
+    say(&mut app, "semih", "@alice go on");
+    let body = "@semih should tabs count as one column?\nmore";
+    let id = app.hub.post("alice", "question", body).unwrap();
+    app.posted(Posted { id, author: "alice".into(), kind: "question".into(), body: body.into(), mentions: vec!["semih".into()], about: About::default() });
+    let f = app.recap_facts(0);
+    assert_eq!(f.questions, ["@semih should tabs count as one column?"]);
+    assert_eq!(f.waiting, ["1 question"]);
+    say(&mut app, "semih", "@alice yes");
+    assert!(app.recap_facts(0).questions.is_empty());
+}
+
+#[test]
 fn recap_with_nothing_new_and_nothing_waiting_says_both() {
     let mut app = super::super::tests::app();
     say(&mut app, "semih", "@alice hi");
