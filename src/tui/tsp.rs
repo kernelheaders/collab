@@ -103,9 +103,12 @@ impl State {
     /// A "15:05" the stream keeps, as the person's clock reads it: "3:05 PM"
     /// on a 12-hour one. Any other text stays as it is.
     pub(super) fn clock(&self, at: &str) -> String {
+        if !self.hour12 {
+            return at.to_owned();
+        }
         match chrono::NaiveTime::parse_from_str(at, "%H:%M") {
-            Ok(t) if self.hour12 => t.format("%-I:%M %p").to_string(),
-            _ => at.to_owned(),
+            Ok(t) => t.format("%-I:%M %p").to_string(),
+            Err(_) => at.to_owned(),
         }
     }
 
