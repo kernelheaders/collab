@@ -1,10 +1,13 @@
 name: Release
 
 # a v* tag builds collab for each platform and publishes the archives as
-# the tag's release, which install.sh downloads
+# the tag's release, which install.sh downloads. Started by hand, it is a
+# rehearsal: the same builds, checks and archives, kept as the run's
+# artifacts, with no tag and no release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -32,6 +35,8 @@ jobs:
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
+    # 0.6.0's longest, both Macs on one runner, took 23 min
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -40,12 +45,16 @@ jobs:
       - shell: bash
         run: |
           host=$(rustc -vV | sed -n 's/^host: //p')
-          want="collab ${GITHUB_REF_NAME#v}"
+          # a tag names the version; a rehearsal checks Cargo.toml's
+          case $GITHUB_REF in
+            refs/tags/v*) want="collab ${GITHUB_REF_NAME#v}" ;;
+            *) want="collab $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)" ;;
+          esac
           for t in $(echo "${{ matrix.target }}" | tr , ' '); do
             cargo build --profile dist --locked --target "$t"
             # run each binary the runner can run (its own target, and
-            # macOS x86_64 under Rosetta): one that does not start or
-            # names another version stops the release
+            # macOS x86_64 under Rosetta): one that does not start, names
+            # another version or fails the smoke test stops the release
             bin="target/$t/dist/collab"
             case $t in *windows*) bin="$bin.exe" ;; esac
             if [ "$t" = "$host" ] || { [ "$t" = x86_64-apple-darwin ] && arch -x86_64 /usr/bin/true 2>/dev/null; }; then
@@ -55,6 +64,7 @@ jobs:
                 exit 1
               fi
               echo "$t: $got"
+              tests/release-smoke.sh "$bin"
             else
               echo "$t: skipped, this runner cannot run it"
             fi
@@ -73,6 +83,7 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # the history and tags, for the notes
       - uses: actions/checkout@v7
@@ -83,7 +94,8 @@ jobs:
           merge-multiple: true
       # the notes: each commit since the previous release, which collab
       # shows on its first start after an update
-      - run: |
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: |
           prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
           if [ -n "$prev" ]; then
             # Remove internal task and message references from release notes.
@@ -100,7 +112,24 @@ jobs:
           fi
       # the hashes `collab update` checks a download against: a download
       # itself, which GitHub's API limit does not stop
-      - run: sha256sum collab-*.tar.gz collab-*.zip > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" collab-*.tar.gz collab-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md
+      # one archive per target; a missing one stops the release
+      - run: |
+          sha256sum collab-*.tar.gz collab-*.zip > SHA256SUMS
+          n=$(wc -l < SHA256SUMS)
+          if [ "$n" -ne 6 ]; then
+            echo "::error::$n archives, not 6"
+            exit 1
+          fi
+          cat SHA256SUMS
+      - if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: collab-rehearsal
+          path: |
+            collab-*.tar.gz
+            collab-*.zip
+            SHA256SUMS
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: gh release create "$GITHUB_REF_NAME" collab-*.tar.gz collab-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
