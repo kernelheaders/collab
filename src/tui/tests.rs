@@ -3560,6 +3560,13 @@ fn a_claude_member_s_move_lines_call_is_allowed_once_as_its_mode_says() {
     assert!(closed, "the exited process's pipe still had a reader after 100 ms");
     app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(gone, stdin, "mover").unwrap()));
     ask(&mut app, "q10", "toolu_tui_10", "auto");
+    // the answer goes on Claude's stdin thread: its failed write withdraws
+    // the allowance there, after ask returns
+    let start = std::time::Instant::now();
+    while crate::runtime::move_lines::allowed("mover", "toolu_tui_10") {
+        assert!(start.elapsed() < Duration::from_secs(5), "the failed answer kept its allowance");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(!allowed("toolu_tui_10", &input));
 }
 
