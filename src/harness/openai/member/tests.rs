@@ -1482,6 +1482,55 @@ fn a_rewind_forks_the_conversation_at_a_reply_and_keeps_the_old_one() {
 }
 
 #[test]
+fn a_read_cut_around_the_cursor_write_resumes_with_one_appended_output() {
+    for kept_result in [None, Some(false), Some(true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::platform::paths::Paths::new(dir.path().to_owned(), dir.path().join("sock"));
+        let db = stoolap::Database::open(&paths.dsn).unwrap();
+        crate::store::init_schema(&db).unwrap();
+        let store = Session::new(db.clone()).unwrap();
+        let hub = Arc::new(crate::runtime::hub::Hub::new(Session::new(db.clone()).unwrap()).unwrap());
+        let mut local = crate::runtime::server::Local::join(hub.clone(), &paths, "ann").unwrap();
+        let msg = hub.post("semih", "say", "a new note").unwrap();
+        let call = item(&serde_json::json!({"type":"function_call","call_id":"c1","name":"read","arguments":"{}"}));
+        store.items_add("s1", std::slice::from_ref(&call)).unwrap();
+        let observed = kept_result.map(|keep| {
+            store.call_started("s1", "c1", "read").unwrap();
+            let (text, error) = local.call("read", None, "c1", &AtomicBool::new(false));
+            assert!(!error && text.contains("a new note"));
+            if keep {
+                store.call_done("s1", "c1", &text, false).unwrap();
+            }
+            text
+        });
+        let seen = store.seen_of("ann").unwrap();
+        assert_eq!(seen >= msg, kept_result.is_some());
+        drop(local);
+        drop(hub);
+        drop(store);
+        db.close().unwrap();
+
+        let store = Session::new(stoolap::Database::open(&paths.dsn).unwrap()).unwrap();
+        let (_, items, _) = resume(&store, dir.path(), Some("s1"), || "new".into()).unwrap();
+        let after = store.seen_of("ann").unwrap();
+        assert_eq!(after >= msg, kept_result.is_some());
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].get(), call.get());
+        let output: Value = serde_json::from_str(items[1].get()).unwrap();
+        assert_eq!(output["type"], "function_call_output");
+        assert_eq!(output["call_id"], "c1");
+        if kept_result == Some(true) {
+            assert_eq!(output["output"].as_str(), observed.as_deref());
+        } else {
+            assert_eq!(output["output"], "The read position may have moved. Use query to check recent messages.");
+        }
+        let (_, again, _) = resume(&store, dir.path(), Some("s1"), || "new".into()).unwrap();
+        assert_eq!(again.iter().map(|item| item.get()).collect::<Vec<_>>(), items.iter().map(|item| item.get()).collect::<Vec<_>>());
+        assert_eq!(store.seen_of("ann").unwrap(), after);
+    }
+}
+
+#[test]
 fn a_call_cut_by_collab_s_end_gets_its_output_on_resume() {
     let db = stoolap::Database::open_in_memory().unwrap();
     crate::store::init_schema(&db).unwrap();
@@ -1494,10 +1543,12 @@ fn a_call_cut_by_collab_s_end_gets_its_output_on_resume() {
         r#"{"type":"message","role":"user"}"#,
         r#"{"type":"function_call","call_id":"c1","name":"shell","arguments":"{}"}"#,
         r#"{"type":"function_call","call_id":"c2","name":"apply_patch","arguments":"{}"}"#,
-        // a read keeps no row: it changed nothing, and goes again
+        // Without a journal row this could be an older read. Do not assume
+        // its cursor is unchanged.
         r#"{"type":"function_call","call_id":"c3","name":"read","arguments":"{}"}"#,
         // an image read neither: the file is not read on resume
         r#"{"type":"function_call","call_id":"c4","name":"view_image","arguments":"{\"path\":\"s.png\"}"}"#,
+        r#"{"type":"function_call","call_id":"c5","name":"read","arguments":"{\"before\":42}"}"#,
     ]
     .iter()
     .map(|s| RawValue::from_string((*s).into()).unwrap())
@@ -1519,9 +1570,10 @@ fn a_call_cut_by_collab_s_end_gets_its_output_on_resume() {
     assert_eq!(out("c0"), ["zero"]);
     assert_eq!(out("c1"), ["exit code: 0\none\n"], "the kept result");
     assert!(matches!(&out("c2")[..], [t] if t.starts_with("apply_patch not run again: collab stopped while it ran")));
-    assert_eq!(out("c3"), ["read not run: collab stopped first. Call it again."]);
+    assert_eq!(out("c3"), ["The read position may have moved. Use query to check recent messages."]);
     assert_eq!(out("c4"), ["view_image not run: collab stopped first. Call it again."]);
-    assert_eq!(items.len(), 11);
+    assert_eq!(out("c5"), ["read not run: collab stopped first. Call it again."]);
+    assert_eq!(items.len(), 13);
     // the outputs are kept: a second resume adds none
     let (_, again, _) = resume(&store, home.path(), Some("s1"), || "new".into()).unwrap();
     assert_eq!(again.iter().map(|i| i.get()).collect::<Vec<_>>(), items.iter().map(|i| i.get()).collect::<Vec<_>>());

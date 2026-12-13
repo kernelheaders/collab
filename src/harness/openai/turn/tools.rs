@@ -199,12 +199,18 @@ pub(super) fn web_call(raw: &RawValue) -> (String, Value) {
     }
 }
 
-/// The tools that change nothing: `calls` keeps no row for them.
-pub const UNKEPT: [&str; 3] = ["read", "query", "view_image"];
+/// These calls do not change state. A current read advances the cursor;
+/// only a page of older messages can be read without a journal entry.
+pub(crate) fn unkept(name: &str, before: Option<i64>) -> bool {
+    matches!(name, "query" | "view_image") || (name == "read" && before.is_some())
+}
 
 /// The output of call `name` that started and has no result: it is not
 /// run again, and it says how to check its effect.
 pub fn unknown(name: &str) -> String {
+    if name == "read" {
+        return "The read position may have moved. Use query to check recent messages.".into();
+    }
     let check = match name {
         "post" => "Query your last messages before you post again.",
         "task_accept" => "Query the task's acceptance criteria before you call it again.",
@@ -303,7 +309,7 @@ impl Member<'_> {
         }
         let collab = p.name != "shell" && p.name != "apply_patch";
         // they change nothing: run again, not kept
-        if collab && UNKEPT.contains(&&*p.name) {
+        if collab && unkept(&p.name, args["before"].as_i64()) {
             return self.tools.call(&Call { session: &self.session, id: &p.id, name: &p.name, args }, self.stop);
         }
         let mut approved = false;

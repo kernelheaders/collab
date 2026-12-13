@@ -832,18 +832,18 @@ struct Seen<'a> {
 /// ran. A call done has its kept result; else it may have run, unknown.
 /// The API refuses a list with a call and no output.
 pub(super) fn answer_open(store: &Session, session: &str, items: &mut Vec<Box<RawValue>>) -> io::Result<()> {
-    let mut open: Vec<(String, String)> = Vec::new();
-    for raw in items.iter() {
+    let mut open: Vec<(String, String, usize)> = Vec::new();
+    for (i, raw) in items.iter().enumerate() {
         let Ok(seen) = serde_json::from_str::<Seen>(raw.get()) else { continue };
         let id = seen.call_id.unwrap_or_default();
         match &*seen.kind {
-            "function_call" => open.push((id.into_owned(), seen.name.map(Cow::into_owned).unwrap_or_default())),
-            "function_call_output" => open.retain(|(o, _)| *o != id),
+            "function_call" => open.push((id.into_owned(), seen.name.map(Cow::into_owned).unwrap_or_default(), i)),
+            "function_call_output" => open.retain(|(o, _, _)| *o != id),
             _ => {}
         }
     }
     let from = items.len();
-    for (id, name) in open {
+    for (id, name, i) in open {
         let text = match store.call_of(session, &id).map_err(io::Error::other)? {
             Some(store::Call::Done { text, .. }) => text,
             Some(store::Call::Started(_)) if name.starts_with(crate::mcp_tools::OPENAI) => {
@@ -851,13 +851,21 @@ pub(super) fn answer_open(store: &Session, session: &str, items: &mut Vec<Box<Ra
                 store.mcp_unknown(session, &id, &name, &text, true).map_err(io::Error::other)?;
                 text
             }
-            // kept for none: it changed nothing
-            None if super::turn::UNKEPT.contains(&&*name) => format!("{name} not run: collab stopped first. Call it again."),
+            None if super::turn::unkept(&name, read_before(&name, &items[i])) => format!("{name} not run: collab stopped first. Call it again."),
             _ => super::turn::unknown(&name),
         };
         items.push(item(&serde_json::json!({"type": "function_call_output", "call_id": id, "output": text})));
     }
     store.items_add(session, &items[from..]).map_err(io::Error::other)
+}
+
+fn read_before(name: &str, raw: &RawValue) -> Option<i64> {
+    if name != "read" {
+        return None;
+    }
+    let call: Value = serde_json::from_str(raw.get()).ok()?;
+    let args: Value = serde_json::from_str(call["arguments"].as_str()?).ok()?;
+    args["before"].as_i64()
 }
 
 /// The thread: each command as it comes, on the conversation `items`,

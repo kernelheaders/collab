@@ -376,14 +376,60 @@ fn a_call_is_run_by_its_name_whatever_its_namespace_and_sent_back_as_it_came() {
 }
 
 #[test]
-fn read_and_query_are_run_and_not_kept() {
+fn a_btw_response_cannot_make_a_read_or_change_the_main_history() {
+    let store = db();
+    store.join("ann").unwrap();
+    store.set_seen("ann", 42).unwrap();
+    let user = |text| item(&serde_json::json!({"type":"message","role":"user","content":[{"type":"input_text","text":text}]}));
+    let main = user("main item");
+    store.items_add("s1", std::slice::from_ref(&main)).unwrap();
+    let (url, got) = server(vec![Some(calls("side", "read", serde_json::json!({})))]);
+    let mut login = super::super::auth::Token("test-only-plan-token".into());
+    let tools = RawValue::from_string("[]".into()).unwrap();
+    aside(
+        &url,
+        &mut login,
+        &store,
+        "ann",
+        "btw",
+        "gpt-test",
+        None,
+        "Work.",
+        &[main.clone(), user("side only")],
+        &tools,
+        "s1",
+        &|| false,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["tool_choice"], "none");
+    assert_eq!(store.seen_of("ann").unwrap(), 42);
+    assert!(store.call_of("s1", "side").unwrap().is_none());
+    assert_eq!(kept(&store), [main.get()]);
+}
+
+#[test]
+fn only_a_read_that_can_move_the_cursor_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let store = db();
-    let (url, _got) =
-        server(vec![Some(calls("c1", "read", serde_json::json!({}))), Some(calls("c2", "query", serde_json::json!({"sql": "SELECT 1"}))), Some(answer("ok"))]);
+    let (url, got) = server(vec![
+        Some(calls("c1", "read", serde_json::json!({}))),
+        Some(calls("c2", "query", serde_json::json!({"sql": "SELECT 1"}))),
+        Some(calls("c3", "read", serde_json::json!({"before": 42}))),
+        Some(answer("ok")),
+        Some(calls("c1", "read", serde_json::json!({}))),
+        Some(answer("ok")),
+    ]);
     let r = turn(&url, dir.path(), &store, "auto", &AtomicBool::new(false), |_| {});
-    assert_eq!(r.ran, ["read", "query"]);
-    assert!(store.call_of("s1", "c1").unwrap().is_none() && store.call_of("s1", "c2").unwrap().is_none());
+    assert_eq!(r.ran, ["read", "query", "read"]);
+    assert!(matches!(store.call_of("s1", "c1").unwrap(), Some(store::Call::Done { text, is_error: false }) if text == "read ran"));
+    assert!(store.call_of("s1", "c2").unwrap().is_none());
+    assert!(store.call_of("s1", "c3").unwrap().is_none());
+    let r = turn(&url, dir.path(), &store, "auto", &AtomicBool::new(false), |_| {});
+    assert!(r.ran.is_empty());
+    assert_eq!(output(&got.lock().unwrap()[5], "c1"), "read ran");
 }
 
 fn db() -> Session {

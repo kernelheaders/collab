@@ -34,9 +34,9 @@ impl Session {
         }))
     }
 
-    /// OpenAI call `call` of `session`, a `tool`'s, is about to take
-    /// effect: kept before it does. A call kept already is an error, and
-    /// stays as it was: of two deliveries at once, one is kept.
+    /// Commit the call before its effect. An existing record rejects a
+    /// second delivery. The group's Normal WAL mode syncs at one-second
+    /// intervals, so power loss can still erase a recent call record.
     pub fn call_started(&self, session: &str, call: &str, tool: &str) -> Result<()> {
         self.call_start.execute((session, call, tool))?;
         Ok(())
