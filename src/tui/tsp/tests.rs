@@ -2473,6 +2473,7 @@ fn mixed_work_names_its_thoughts_and_tools_without_breaking_order() {
     assert_eq!(nodes[0]["p"]["chatPart"], "reply");
     let section = &nodes[0]["c"][0];
     assert_eq!(section["p"]["chatPart"], "thought");
+    assert_eq!(section["p"]["role"], "omp.thinking");
     assert_eq!(section["p"]["head"], "@alice · Checking output");
     assert_eq!(section["p"]["collapsed"], true);
     assert!(section["p"].get("took").is_none());
@@ -3063,7 +3064,7 @@ fn polls_and_news_use_the_same_window_as_native_tool_steps() {
     assert_eq!(app.poll_at(1), poll);
     assert_eq!(app.toast().map(|(i, ..)| i), Some(news));
 
-    call(&mut app, SHOWN - 2);
+    app.agent_event(0, AgentEvent::Thinking("Check the window boundary.".into()));
     let end = app.entries.len() - 1;
     assert_eq!(app.poll_at(1), end);
     assert_eq!(app.toast().map(|(i, ..)| i), Some(news));

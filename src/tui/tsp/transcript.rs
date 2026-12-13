@@ -148,6 +148,8 @@ impl App {
         let title = thought_head(text);
         let mut thought = ui::section()
             .key("thought")
+            // Use Tern's native brain icon and thought typography.
+            .role("omp.thinking")
             .prop("chatPart", "thought")
             .head(if named { format!("@{} · {title}", e.who) } else { title.to_owned() })
             .prop("collapsible", true)
