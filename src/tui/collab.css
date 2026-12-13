@@ -89,9 +89,12 @@
 [data-role='omp.queue.item'] > .sf-text[data-role='omp.queue.count'] { flex: none; position: relative; top: 3px; }
 /* Keep Markdown thought titles at normal weight. Tern styles the rest. */
 [data-chat-part='thought'] .sf-step-head .md :is(strong, b) { font-weight: inherit; }
-/* a notice's step: the icon in green for what went through, in the waiting color while it waits on someone; tool's props have no icon color */
-[data-role='collab.step.ok'] > .sf-tool-head > .sf-tool-ic { color: var(--omp-success, var(--ok)); }
-[data-role='collab.step.waits'] > .sf-tool-head > .sf-tool-ic { color: var(--omp-warning, var(--warn)); }
+/* a notice's step: the icon in green for what went through, in the waiting color while it waits on someone; tool's props have no icon color.
+   A folded step is hidden and tern draws its line (.sf-work-line) just before it, so the line's icon takes the color from the step after it. */
+[data-role='collab.step.ok'] > .sf-tool-head > .sf-tool-ic,
+.sf-work-line:has(+ [data-role='collab.step.ok']) .sf-work-ic { color: var(--omp-success, var(--ok)); }
+[data-role='collab.step.waits'] > .sf-tool-head > .sf-tool-ic,
+.sf-work-line:has(+ [data-role='collab.step.waits']) .sf-work-ic { color: var(--omp-warning, var(--warn)); }
 /* The poll rules use tern's inner .q-* classes, which may change: variant "inline" and "list" draw chips or a foot, not this card. */
 /* one question: no "1 of 1" bar and no foot; the why field and Vote stand under it */
 .sf-questions[data-role='collab.poll'] :is(.q-top, .q-foot) { display: none; }

@@ -17,3 +17,7 @@ run "sleep 10" done
 close
 settle 2
 shot noticerail
+# the work head lines up every step, the ones under "+2" too
+click 185 137
+settle 1
+shot noticerail-all
