@@ -6857,3 +6857,16 @@ fn mcp_card_frame_cost() {
         start.elapsed() / n
     );
 }
+
+/// An Always Allow notice's arguments, JSON text with a key in it: Tern
+/// shows the key's head line, not its body.
+#[test]
+fn tern_shows_an_always_allow_notice_with_its_key_hidden() {
+    let mut app = App::offline(&["alice"]);
+    app.tern = true;
+    let args = serde_json::json!({"text": "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n"});
+    app.agent_event(0, AgentEvent::McpNotice(format!("fixture · fixture_echo: Allowed by an Always Allow approval. Arguments: {args}")));
+    let tern = app.view().regions().into_iter().flatten().map(|n| n.to_json().to_string()).collect::<Vec<_>>().join("\n");
+    assert!(tern.contains("Always Allow") && tern.contains("PRIVATE KEY") && tern.contains(super::super::secrets::HIDDEN), "{tern}");
+    assert!(!tern.contains("MIIEpAIBAAKCAQEA"), "{tern}");
+}

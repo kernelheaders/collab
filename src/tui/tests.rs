@@ -9742,3 +9742,47 @@ fn a_start_says_a_large_history_once_and_that_nothing_is_deleted() {
     let line = many_messages(crate::store::MESSAGES_WARN + 1).unwrap();
     assert_eq!(line, "The group has 100001 messages. collab deletes none of them; `collab doctor` shows the size of the database.");
 }
+
+/// An Always Allow notice of a call whose arguments hold keys: the server
+/// gets them byte for byte; the stream, the terminal and the kept stream
+/// show each key's body hidden. Tern draws the same entry (tsp's test).
+#[test]
+fn an_always_allow_notice_hides_the_keys_in_its_arguments() {
+    use crate::mcp::fake::{echo, recorded, serve};
+    use crate::mcp_tools::{OPENAI, check, pin, send};
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (url, log) = serve(recorded("call_json"));
+    crate::mcp_config::save(&dir, "fixture", &url, None, &[echo()]).unwrap();
+    let e = echo();
+    let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n";
+    let args = serde_json::json!({"text": pem, "auth": "Bearer eyJhbGciOi.J9eyJzdWIiOi.0xMjM0NTY3OD", "token": "ghp_0123456789abcdefABCDEF0123456789abcd"});
+    let pinned = pin(&dir, "alice", OPENAI, "mcp__fixture__fixture_echo", &e.description, &e.input_schema, &args).unwrap();
+    let reach = check(&dir, &pinned).unwrap();
+    let last = || check(&dir, &pinned).map(drop);
+    send(&dir, &pinned, &reach, &last, &AtomicBool::new(false), crate::mcp::TOTAL, &|| false).result.unwrap();
+    // the server gets the keys as the member wrote them
+    let body = log.lock().unwrap().last().unwrap().body.clone();
+    assert_eq!(body, crate::mcp::call_body("fixture_echo", &args));
+    assert!(String::from_utf8_lossy(&body).contains("MIIEpAIBAAKCAQEA"));
+
+    let notice = pinned.allowed_notice(&args);
+    let mut app = App::offline(&["alice"]);
+    app.paths.data = disk.path().to_path_buf();
+    app.agent_event(0, AgentEvent::McpNotice(notice));
+    assert_eq!(
+        app.entries.last().unwrap().text,
+        r#"@alice: fixture · fixture_echo: Allowed by an Always Allow approval. Arguments: {"text":"-----BEGIN RSA PRIVATE KEY-----\n…[secret]\n","auth":"Bearer …[secret]","token":"ghp_…[secret]"}"#
+    );
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(240, 32)).unwrap();
+    term.draw(|f| app.draw(f)).unwrap();
+    let screen = buffer_text(term.backend().buffer(), false);
+    app.keep().unwrap();
+    let kept = std::fs::read_to_string(disk.path().join(STREAM_FILE)).unwrap();
+    for (what, text) in [("terminal", &screen), ("kept stream", &kept)] {
+        assert!(text.contains("Always Allow"), "{what}: {text}");
+        for body in ["MIIEpAIBAAKCAQEA", "eyJhbGciOi", "0123456789abcdef"] {
+            assert!(!text.contains(body), "{what} shows {body}: {text}");
+        }
+    }
+}

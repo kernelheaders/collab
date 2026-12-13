@@ -104,13 +104,17 @@ fn secret(rest: &str, at_word: bool) -> Option<(usize, usize)> {
         return None;
     }
     if rest.starts_with("-----BEGIN ") {
-        let head = rest.find('\n')?;
-        if !rest[..head].trim_end().ends_with("PRIVATE KEY-----") {
+        // the head line ends at a newline, or at a JSON text's escaped one
+        let head = rest.find("PRIVATE KEY-----")? + "PRIVATE KEY-----".len();
+        let after = rest[head..].trim_start_matches([' ', '\t']);
+        let nl = ["\n", "\r\n", "\\n", "\\r\\n"].into_iter().find(|nl| after.starts_with(nl))?;
+        let body = rest.len() - after.len() + nl.len();
+        if rest[..head].contains(['\n', '\\']) || rest[body..].starts_with(HIDDEN) {
             return None;
         }
-        // to the END line's end, or all of it if cut before
-        let end = rest.find("-----END ").map_or(rest.len(), |e| rest[e..].find('\n').map_or(rest.len(), |n| e + n));
-        return Some((head + 1, end));
+        // to the END line's last dash, or all of it if cut before
+        let end = rest.find("-----END ").map_or(rest.len(), |e| rest[e + 9..].find("-----").map_or(rest.len(), |n| e + 9 + n + 5));
+        return Some((body, end));
     }
     if let Some(t) = rest.strip_prefix("Bearer ") {
         let n = t.find(|c: char| !(token(c) || ".+/=".contains(c))).unwrap_or(t.len());
@@ -173,5 +177,20 @@ mod tests {
         // masking twice changes nothing more
         let once = mask(&format!("{key} https://u:p@h"));
         assert_eq!(mask(&once), once);
+        let once = mask(pem);
+        assert_eq!(mask(&once), once);
+    }
+
+    #[test]
+    fn a_key_in_json_text_is_hidden_as_in_plain_text() {
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIB\r\nAKCAQEA\n-----END RSA PRIVATE KEY-----\n";
+        let args = serde_json::json!({"key": pem, "token": "Bearer eyJhbGciOi.J9eyJzdWIiOi.0xMjM0NTY3OD", "gh": "ghp_0123456789abcdefABCDEF0123456789abcd"});
+        let hidden = r#"{"key":"-----BEGIN RSA PRIVATE KEY-----\n…[secret]\n","token":"Bearer …[secret]","gh":"ghp_…[secret]"}"#;
+        assert_eq!(mask(&args.to_string()), hidden);
+        assert_eq!(mask(hidden), hidden);
+        let pretty = mask(&serde_json::to_string_pretty(&args).unwrap());
+        assert!(!pretty.contains("MIIEpAIB") && !pretty.contains("AKCAQEA") && pretty.contains("\"token\""), "{pretty}");
+        // a CRLF key, cut before its END: hidden to the end
+        assert_eq!(mask(r#"{"k":"-----BEGIN PRIVATE KEY-----\r\nMIIEv"#), r#"{"k":"-----BEGIN PRIVATE KEY-----\r\n…[secret]"#);
     }
 }
