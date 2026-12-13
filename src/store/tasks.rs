@@ -17,6 +17,22 @@
 
 use super::*;
 
+pub(crate) struct TaskNotice<'a> {
+    pub task: i64,
+    pub step: &'a str,
+    pub sha: &'a str,
+    pub body: &'a str,
+    pub title: &'a str,
+    pub owner: &'a str,
+}
+
+const TASK_NOTICES: &str = "SELECT m.task, m.step, m.sha, \
+    CASE WHEN m.step IN ('review.approve', 'check.alone') THEN m.body END, t.title, \
+    COALESCE(CASE WHEN m.step IN ('review.approve', 'review.back') THEN m.whom ELSE m.actor END, t.owner, t.author) \
+    FROM messages m JOIN tasks t ON t.id = m.task \
+    WHERE m.id BETWEEN $1 AND $2 AND m.author = 'collab' AND \
+    m.step IN ('merge.ok', 'review.back', 'check.back', 'review.approve', 'done.alone', 'check.alone', 'drop.drop') ORDER BY m.id DESC";
+
 fn append_criterion(list: &mut String, line: &str) {
     if !list.lines().any(|l| l == line) {
         if !list.is_empty() {
@@ -27,6 +43,17 @@ fn append_criterion(list: &mut String, line: &str) {
 }
 
 impl Session {
+    /// Task notices in a catch-up's older page, newest first. The message gives
+    /// the owner at that point; the task row supplies its title.
+    pub(crate) fn task_notices(&self, first: i64, last: i64, mut each: impl FnMut(TaskNotice<'_>)) -> Result<()> {
+        let mut rows = self.db.query(TASK_NOTICES, (first, last))?;
+        while rows.advance() {
+            let r = rows.current_row();
+            each(TaskNotice { task: int(r, 0), step: text(r, 1), sha: text(r, 2), body: text(r, 3), title: text(r, 4), owner: text(r, 5) });
+        }
+        rows.error().map_or(Ok(()), Err)
+    }
+
     pub fn set_done_at(&self, id: i64, commit: &str) -> Result<()> {
         self.set_done_at.execute((commit, id))?;
         Ok(())

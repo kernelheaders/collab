@@ -15,6 +15,10 @@
 //! What a member reads: its news, a catch-up, older pages and its waits.
 
 use super::*;
+use std::collections::HashSet;
+
+#[cfg(test)]
+mod tests;
 
 /// Appends the messages after `since` that member `name` is told, and
 /// returns the last id read. When they are too many to read whole, it is a
@@ -43,7 +47,7 @@ pub(super) fn news(session: &Session, name: &str, members: &[String], since: i64
                 true
             }
         });
-        catch_up(name, members, &msgs, out);
+        catch_up(session, name, members, &msgs, out)?;
     }
     Ok(last)
 }
@@ -93,9 +97,11 @@ pub fn read_for(hub: &Hub, name: &str, codex: bool) -> Option<String> {
     Some(out)
 }
 
+const TASK_RESULTS_BYTES: usize = 8 * 1024;
+
 /// Too much to read whole: the latest messages whole, and of the ones
-/// before them only what member `name` must not miss, one line each.
-fn catch_up(name: &str, members: &[String], msgs: &[Msg], out: &mut String) {
+/// before them only what member `name` must not miss and task results.
+fn catch_up(session: &Session, name: &str, members: &[String], msgs: &[Msg], out: &mut String) -> stoolap::Result<()> {
     let mut tail = msgs.len();
     let mut size = 0;
     while tail > 0 && msgs.len() - tail < CATCH_UP_LATEST {
@@ -111,16 +117,27 @@ fn catch_up(name: &str, members: &[String], msgs: &[Msg], out: &mut String) {
         for m in msgs {
             capped(out, m);
         }
-        return;
+        return Ok(());
     };
-    let _ = writeln!(
+    let last = older[older.len() - 1].id;
+    let tasks = task_results(session, name, first.id, last)?;
+    let more = if tasks.iter().all(String::is_empty) {
+        String::new()
+    } else {
+        format!("More results: use `query` on messages with `id BETWEEN {} AND {last} AND task IS NOT NULL`.\n", first.id)
+    };
+    let _ = write!(
         out,
         "You missed {} messages, #{} to #{}. Of those, below are only the ones that mention you \
              and the user's, whole, and plans and decisions, cut to one line; `read` with before=N shows the messages before #N whole.",
         older.len(),
         first.id,
-        older[older.len() - 1].id,
+        last,
     );
+    if !more.is_empty() {
+        out.push_str(" Task results below are from this period. See Tasks for the status now.");
+    }
+    out.push('\n');
     // newest first, while they fit in the budget with the cut's own line
     const CUT_ROOM: usize = 160;
     let (mut lines, mut used, mut cut) = (Vec::new(), 0, None);
@@ -135,7 +152,7 @@ fn catch_up(name: &str, members: &[String], msgs: &[Msg], out: &mut String) {
         } else {
             continue;
         }
-        if used + l.len() + CUT_ROOM > CATCH_UP_BYTES {
+        if used + l.len() + CUT_ROOM + more.len() > CATCH_UP_BYTES {
             cut = Some(older[i].id);
             break;
         }
@@ -148,6 +165,9 @@ fn catch_up(name: &str, members: &[String], msgs: &[Msg], out: &mut String) {
     for l in lines.iter().rev() {
         out.push_str(l);
     }
+    if !more.is_empty() {
+        write_task_results(out, &tasks, &more, TASK_RESULTS_BYTES.min(CATCH_UP_BYTES - CUT_ROOM - used));
+    }
     let _ = writeln!(out, "\nThe latest, from #{}:", newest.id);
     for m in latest {
         if aside(name, members, &m.author, &m.kind, &m.body) {
@@ -155,6 +175,55 @@ fn catch_up(name: &str, members: &[String], msgs: &[Msg], out: &mut String) {
         } else {
             capped(out, m);
         }
+    }
+    Ok(())
+}
+
+/// Keep the newest result for each task. Collect the reader's results first
+/// for display regardless of when the other members finished.
+fn task_results(session: &Session, reader: &str, first: i64, last: i64) -> stoolap::Result<[String; 2]> {
+    let mut tasks = [String::new(), String::new()];
+    let mut seen = HashSet::new();
+    session.task_notices(first, last, |n| {
+        let result = match n.step {
+            "merge.ok" if !n.sha.is_empty() => "merged",
+            "review.back" | "check.back" => "sent back",
+            "drop.drop" => "dropped",
+            "review.approve" if n.sha.is_empty() && n.body.ends_with(NO_COMMIT_END) => "done, no commit",
+            "check.alone" if n.body.ends_with("it made no commit, so nothing of it merges") => "done, no commit",
+            "done.alone" if n.sha.is_empty() => "done, no commit",
+            _ => return,
+        };
+        let lines = &mut tasks[usize::from(n.owner != reader)];
+        // Keep one extra line to let the formatter detect overflow.
+        if seen.insert(n.task) && lines.len() <= TASK_RESULTS_BYTES {
+            let _ = write!(lines, "- task {} {result}", n.task);
+            if result == "merged" {
+                let _ = write!(lines, " {}", &n.sha[..n.sha.floor_char_boundary(7)]);
+            }
+            let title = n.title.lines().next().unwrap_or_default();
+            let _ = writeln!(lines, ": {}", &title[..title.floor_char_boundary(120)]);
+        }
+    })?;
+    Ok(tasks)
+}
+
+fn write_task_results(out: &mut String, tasks: &[String; 2], more: &str, budget: usize) {
+    const HEADING: &str = "Task results:\n";
+    let complete = HEADING.len() + tasks.iter().map(String::len).sum::<usize>() <= budget;
+    let mut room = if complete { budget } else { budget - more.len() };
+    let mut heading = HEADING;
+    for line in tasks.iter().flat_map(|lines| lines.split_inclusive('\n')) {
+        if heading.len() + line.len() > room {
+            break;
+        }
+        room -= heading.len() + line.len();
+        out.push_str(heading);
+        heading = "";
+        out.push_str(line);
+    }
+    if !complete {
+        out.push_str(more);
     }
 }
 
