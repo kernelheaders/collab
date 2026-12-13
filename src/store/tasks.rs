@@ -151,7 +151,21 @@ impl Session {
     }
 
     pub fn add_task(&self, id: i64, title: &str, author: &str, parent: Option<i64>, accept: Option<&str>) -> Result<()> {
-        self.task_add.execute((id, title, author, parent, accept))?;
+        self.add_task_due(id, title, author, parent, accept, None)
+    }
+
+    /// A scheduled task starts off the board, held for its owner if given.
+    pub(crate) fn add_task_due(
+        &self,
+        id: i64,
+        title: &str,
+        author: &str,
+        parent: Option<i64>,
+        accept: Option<&str>,
+        due: Option<(i64, Option<&str>)>,
+    ) -> Result<()> {
+        let (status, at, owner) = due.map_or(("open", None, None), |(at, owner)| ("scheduled", Some(at), owner));
+        self.task_add.execute((id, title, author, parent, accept, status, at, owner))?;
         Ok(())
     }
 
@@ -298,13 +312,6 @@ impl Session {
             out.push((int(r, 0), text(r, 1).to_owned(), r.get(2).and_then(Value::as_str).map(str::to_owned)));
         }
         rows.error().map_or(Ok(()), Err)
-    }
-
-    /// Puts task `id` off the board until `due` (unix seconds), held for
-    /// `owner` if one is given.
-    pub fn schedule(&self, id: i64, due: i64, owner: Option<&str>) -> Result<()> {
-        self.schedule.execute((due, owner, id))?;
-        Ok(())
     }
 
     /// The scheduled tasks due by `now` (unix seconds), appended to `out`:

@@ -197,8 +197,8 @@ impl Session {
         rows.error().map_or(Ok(out), Err)
     }
 
-    pub(super) fn mcp_warnings_drop(&self, session: &str) -> Result<()> {
-        self.db.execute("DELETE FROM mcp_warnings WHERE session = $1", (session,))?;
+    pub(super) fn mcp_warnings_drop(db: &Database, session: &str) -> Result<()> {
+        db.execute("DELETE FROM mcp_warnings WHERE session = $1", (session,))?;
         Ok(())
     }
 
@@ -217,13 +217,22 @@ impl Session {
         rows.error().is_some()
     }
 
-    /// Member `name` begins a new conversation: its offer and its
-    /// forwarded calls' records go, so its next list asks the servers.
-    pub(super) fn mcp_offer_drop(&self, name: &str) -> Result<()> {
-        self.db.execute("DELETE FROM mcp_offers WHERE name = $1", (name,))?;
-        self.db.execute("DELETE FROM calls WHERE session = $1", (mcp_calls(name),))?;
-        self.mcp_warnings_drop(&mcp_calls(name))?;
-        Ok(())
+    /// Forget the old conversation and its MCP offer, calls and warnings together.
+    pub fn forget_session(&self, name: &str) -> Result<()> {
+        let db = self.db.clone();
+        let calls = mcp_calls(name);
+        db.execute("BEGIN", ())?;
+        let deleted = (|| {
+            db.execute("DELETE FROM sessions WHERE name = $1", (name,))?;
+            db.execute("DELETE FROM mcp_offers WHERE name = $1", (name,))?;
+            db.execute("DELETE FROM calls WHERE session = $1", (calls.as_str(),))?;
+            Self::mcp_warnings_drop(&db, &calls)?;
+            db.execute("COMMIT", ()).map(drop)
+        })();
+        if deleted.is_err() {
+            let _ = db.execute("ROLLBACK", ());
+        }
+        deleted
     }
 }
 
@@ -264,7 +273,7 @@ fn reviews_do_not_erase_a_later_warning_and_the_journal_changes_atomically() {
     s.mcp_reviewed(session, tool, &shown).unwrap();
     assert_eq!(s.mcp_warning(session, tool).unwrap().as_deref(), Some("later"));
     assert!(s.mcp_warning("mcp:bob", tool).unwrap().is_none());
-    s.mcp_offer_drop("ann").unwrap();
+    s.forget_session("ann").unwrap();
     assert!(s.mcp_warning(session, tool).unwrap().is_none());
 }
 

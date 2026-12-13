@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn a_failed_session_reset_keeps_the_session_and_its_mcp_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("file://{}?sync=full", dir.path().display());
+    let db = Database::open(&dsn).unwrap();
+    init_schema(&db).unwrap();
+    let store = Session::new(db.clone()).unwrap();
+    let tool = "mcp__collab__example__echo";
+    store.save_session("ann", "conversation", None).unwrap();
+    db.execute("INSERT INTO mcp_offers (name, tools, notes) VALUES ('ann', '[]', '')", ()).unwrap();
+    store.call_started("mcp:ann", "call", tool).unwrap();
+    store.mcp_unknown("mcp:ann", "call", tool, "unknown", false).unwrap();
+    db.execute("ALTER TABLE mcp_warnings RENAME TO test_hidden_warnings", ()).unwrap();
+    assert!(store.forget_session("ann").is_err());
+    drop(store);
+    db.close().unwrap();
+
+    let db = Database::open(&dsn).unwrap();
+    db.execute("ALTER TABLE test_hidden_warnings RENAME TO mcp_warnings", ()).unwrap();
+    let store = Session::new(db.clone()).unwrap();
+    assert_eq!(store.saved_session("ann").unwrap(), Some(("conversation".into(), None)));
+    assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM mcp_offers WHERE name = 'ann'", ()).unwrap(), 1);
+    assert!(store.call_of("mcp:ann", "call").unwrap().is_some());
+    assert_eq!(store.mcp_warning("mcp:ann", tool).unwrap().as_deref(), Some("call"));
+
+    store.forget_session("ann").unwrap();
+    assert_eq!(store.saved_session("ann").unwrap(), None);
+    assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM mcp_offers WHERE name = 'ann'", ()).unwrap(), 0);
+    assert!(store.call_of("mcp:ann", "call").unwrap().is_none());
+    assert!(store.mcp_warning("mcp:ann", tool).unwrap().is_none());
+}
+
+#[test]
 fn an_old_database_gains_an_empty_rename_log_without_rewriting_history() {
     let dir = tempfile::tempdir().unwrap();
     let dsn = format!("file://{}", dir.path().join("db").display());

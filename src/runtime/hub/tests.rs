@@ -194,6 +194,27 @@ fn the_persons_word_to_a_killed_member_is_to_all() {
 }
 
 #[test]
+fn a_failed_scheduled_insert_leaves_the_next_task_id_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("file://{}?sync=full", dir.path().display());
+    let db = stoolap::Database::open(&dsn).unwrap();
+    crate::store::init_schema(&db).unwrap();
+    db.execute("CREATE UNIQUE INDEX test_task_due ON tasks (due)", ()).unwrap();
+    let hub = Hub::new(Session::new(db.clone()).unwrap()).unwrap();
+    let mut body = String::new();
+    let first = hub.add_task_due("first", "ann", None, &[], i64::MAX, Some((1000, None)), None, &mut body).unwrap().unwrap();
+    let error = hub.add_task_due("duplicate time", "ann", None, &[], i64::MAX, Some((1000, None)), None, &mut body).unwrap_err();
+    assert!(matches!(error, stoolap::Error::UniqueConstraint { .. }), "{error}");
+    assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM tasks WHERE status = 'open'", ()).unwrap(), 0);
+    let retry = hub.add_task_due("retry", "ann", None, &[], i64::MAX, Some((2000, None)), None, &mut body).unwrap().unwrap();
+    assert_eq!(retry, first + 1);
+    drop(hub);
+    db.close().unwrap();
+    let reopened = stoolap::Database::open(&dsn).unwrap();
+    assert_eq!(reopened.query_one::<i64, _>("SELECT COUNT(*) FROM tasks WHERE status = 'scheduled'", ()).unwrap(), 2);
+}
+
+#[test]
 fn a_scheduled_task_waits_off_the_board_then_wakes_its_owner() {
     let db = stoolap::Database::open_in_memory().unwrap();
     crate::store::init_schema(&db).unwrap();

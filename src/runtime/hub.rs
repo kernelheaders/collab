@@ -434,10 +434,7 @@ impl Hub {
         st.board_ok = false;
         let id = st.next_task;
         let criteria = (!accept.is_empty()).then(|| accept.join("\n"));
-        st.session.add_task(id, title, author, parent, criteria.as_deref())?;
-        if let Some((at, owner)) = due {
-            st.session.schedule(id, at, owner)?;
-        }
+        st.session.add_task_due(id, title, author, parent, criteria.as_deref(), due)?;
         st.next_task += 1;
         body.clear();
         let _ = write!(body, "@{author} added task {id}");

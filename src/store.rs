@@ -272,7 +272,6 @@ pub struct Session {
     parts: Statement,
     settled_parts: Statement,
     finished: Statement,
-    schedule: Statement,
     due_tasks: Statement,
     open_due: Statement,
     undone: Statement,
@@ -289,7 +288,6 @@ pub struct Session {
     hand_off: Statement,
     session_get: Statement,
     session_set: Statement,
-    session_drop: Statement,
     call_get: Statement,
     call_start: Statement,
     call_group: Statement,
@@ -507,7 +505,9 @@ impl Session {
             agent_add: db.prepare("INSERT INTO agents (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")?,
             agent_seen: db.prepare("SELECT id, seen FROM agents WHERE name = $1")?,
             set_seen: db.prepare("UPDATE agents SET seen = $1 WHERE name = $2")?,
-            task_add: db.prepare("INSERT INTO tasks (id, title, author, parent, accept, review_accept) VALUES ($1, $2, $3, $4, $5, '')")?,
+            task_add: db.prepare(
+                "INSERT INTO tasks (id, title, author, parent, accept, review_accept, status, due, owner) VALUES ($1, $2, $3, $4, $5, '', $6, $7, $8)",
+            )?,
             task_accept: db.prepare("SELECT accept FROM tasks WHERE id = $1")?,
             set_accept: db.prepare(SET_TASK_ACCEPT)?,
             task_handoff: db.prepare("SELECT handoff FROM tasks WHERE id = $1")?,
@@ -537,7 +537,6 @@ impl Session {
             finished: db.prepare("SELECT id, title, owner FROM tasks WHERE status = 'done' AND parent IS NULL ORDER BY id DESC LIMIT $1")?,
             // a scheduled task waits off the board until `due`, then is
             // open, or claimed by the owner it was given
-            schedule: db.prepare("UPDATE tasks SET status = 'scheduled', due = $1, owner = $2 WHERE id = $3")?,
             due_tasks: db.prepare("SELECT id, title, owner, author FROM tasks WHERE status = 'scheduled' AND due <= $1 ORDER BY id")?,
             open_due: db.prepare("UPDATE tasks SET status = $1 WHERE id = $2 AND status = 'scheduled'")?,
             undone: db.prepare("UPDATE tasks SET status = 'claimed' WHERE id = $1 AND status = 'done'")?,
@@ -577,7 +576,6 @@ impl Session {
                 "INSERT INTO sessions (name, session, origin, cwd, cwd_session) VALUES ($1, $2, $3, $4, $5) \
                  ON CONFLICT (name) DO UPDATE SET session = $2, origin = $3, cwd = $4, cwd_session = $5",
             )?,
-            session_drop: db.prepare("DELETE FROM sessions WHERE name = $1")?,
             call_get: db.prepare("SELECT status, result, pgid, started, is_error FROM calls WHERE session = $1 AND call = $2")?,
             call_start: db.prepare("INSERT INTO calls (session, call, tool, status) VALUES ($1, $2, $3, 'started')")?,
             call_group: db.prepare("UPDATE calls SET pgid = $3, started = $4 WHERE session = $1 AND call = $2")?,
@@ -1053,13 +1051,6 @@ impl Session {
     pub fn known(&self, name: &str) -> Result<bool> {
         let mut rows = self.db.query("SELECT 1 FROM agents WHERE name = $1 UNION ALL SELECT 1 FROM sessions WHERE name = $1", (name,))?;
         Ok(rows.advance())
-    }
-
-    /// Member `name` begins a new conversation: the old one is not resumed,
-    /// and its MCP offer goes with it.
-    pub fn forget_session(&self, name: &str) -> Result<()> {
-        self.session_drop.execute((name,))?;
-        self.mcp_offer_drop(name)
     }
 
     /// Gives `each` the messages after `since` (id, author, kind, body), at

@@ -9696,12 +9696,12 @@ fn clear_starts_the_members_on_new_conversations() {
     app.hub
         .write(|s| {
             for id in 1..=5 {
-                s.add_task(id, &format!("t{id}"), "semih", None, None)?;
+                let due = (id == 4).then_some((i64::MAX, Some("bob")));
+                s.add_task_due(id, &format!("t{id}"), "semih", None, None, due)?;
             }
             s.claim(2, "alice", &mut String::new())?;
             s.claim(3, "alice", &mut String::new())?;
             s.done(3, "alice", Some("n"), Some("bob"), &mut String::new())?;
-            s.schedule(4, i64::MAX, Some("bob"))?;
             s.claim(5, "bob", &mut String::new())?;
             s.done(5, "bob", Some("n"), None, &mut String::new())
         })
