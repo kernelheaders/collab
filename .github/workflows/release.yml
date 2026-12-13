@@ -40,10 +40,10 @@ jobs:
       - shell: bash
         run: |
           for t in $(echo "${{ matrix.target }}" | tr , ' '); do
-            cargo build --release --locked --target "$t"
+            cargo build --profile dist --locked --target "$t"
             case $t in
-              *windows*) 7z a -tzip "collab-$t.zip" "./target/$t/release/collab.exe" ;;
-              *) tar -czf "collab-$t.tar.gz" -C "target/$t/release" collab ;;
+              *windows*) 7z a -tzip "collab-$t.zip" "./target/$t/dist/collab.exe" ;;
+              *) tar -czf "collab-$t.tar.gz" -C "target/$t/dist" collab ;;
             esac
           done
       - uses: actions/upload-artifact@v7
