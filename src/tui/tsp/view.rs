@@ -592,10 +592,14 @@ impl App {
         if !decor.is_empty() {
             ed = ed.decor(decor);
         }
+        let address = self.draft_address();
+        if let Some((name, member, _)) = address {
+            composer = composer.child(Self::address_chip(name, member));
+        }
         if self.sign_in.is_none() {
             composer = composer.child(ed);
         }
-        composer = composer.child(self.composer_bar());
+        composer = composer.child(self.composer_bar(address.is_none()));
         dock.push(composer.into());
         let mut bar = ui::status().key("bar").prop("transparent", true);
         if self.surface.wide {
@@ -711,7 +715,37 @@ impl App {
     /// The composer's bar, as omp's: where the group works at the left
     /// (tern puts the folder in it, collab the branch); at the right Stop
     /// while a member works, else the send key.
-    pub(super) fn composer_bar(&self) -> Node<Msg> {
+    fn address_chip(name: &str, member: Option<&Agent>) -> Node<Msg> {
+        let mut row = ui::row()
+            .key("address")
+            .role("omp.composer.to")
+            .prop("ref", name)
+            .prop("align", "center")
+            .prop("gap", "xs")
+            .child(ui::text(format!("@{name}")).key("name").role("omp.composer.to.name").prop("wrap", "none"));
+        if let Some(member) = member {
+            let (status, text) = match member.status {
+                Status::Idle => ("done", "Idle"),
+                Status::Working => ("running", "Working"),
+                Status::Asking => ("running", "Waiting for approval"),
+                Status::NotStarted | Status::Exited => ("stopped", "Off"),
+            };
+            row = row.prop("status", status).child(ui::text(text).key("state").role("omp.composer.to.doing").prop("wrap", "none").prop("truncate", "end"));
+        }
+        row.child(
+            ui::button("Clear address")
+                .key("clear")
+                .size(ui::ButtonSize::Sm)
+                .variant(ui::ButtonVariant::Quiet)
+                .keys(["escape"])
+                .prop("title", "Clear the address (Esc)")
+                .prop("actions", serde_json::json!({"click": "composer.to.clear"}))
+                .on_click(Msg::ClearAddress(name.to_owned())),
+        )
+        .into()
+    }
+
+    pub(super) fn composer_bar(&self, show_recipients: bool) -> Node<Msg> {
         let mut place = ui::status().key("extras").role("omp.composer.extras").prop("transparent", true).prop("grow", 1);
         // the person's inbox, first under the prompt, as the ratatui rule
         // has it: what is unread in the warning tone (it shows
@@ -743,7 +777,8 @@ impl App {
         // is no member's stands out before it is sent; not for
         // a reply, which goes to its post's writer, nor a vote's
         // why, which is a /vote and so goes to no one
-        if !self.input.is_empty()
+        if show_recipients
+            && !self.input.is_empty()
             && self.replying().is_none()
             && let Some(to) = self.recipients()
         {

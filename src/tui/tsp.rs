@@ -221,6 +221,8 @@ pub(super) enum Msg {
     StopAll,
     /// The composer's send key: what is written goes.
     Submit,
+    /// A click clears only the address that was drawn.
+    ClearAddress(String),
     /// A click asked for the keys.
     Focus,
     /// A button of the permission ask: the ask's entry, allow, and whether always.

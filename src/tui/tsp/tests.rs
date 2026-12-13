@@ -1829,7 +1829,7 @@ fn a_message_for_the_person_stands_out() {
     // under the prompt, not in the status bar
     let bar = dock.child_nodes().iter().find(|n| n.kind() == "status").unwrap().to_json();
     assert!(!bar["c"].as_array().unwrap().iter().any(|s| s["p"]["key"] == "unread"), "{bar}");
-    let bar = app.composer_bar().to_json();
+    let bar = app.composer_bar(true).to_json();
     let seg = &bar["c"][0]["c"][0];
     assert_eq!((&bar["c"][0]["p"]["key"], &seg["p"]["key"]), (&serde_json::json!("extras"), &serde_json::json!("unread")), "{bar}");
     assert_eq!(seg["p"]["spans"], serde_json::json!([{ "t": format!("{ENVELOPE}messages · 1 new"), "s": "warning" }]));
@@ -1913,7 +1913,7 @@ fn a_message_for_the_person_stands_out() {
     assert_eq!(app.sel, Some(0));
     let view = app.view();
     assert!(!view.regions()[0].unwrap().to_json().to_string().contains("for you"));
-    let bar = app.composer_bar().to_json();
+    let bar = app.composer_bar(true).to_json();
     let seg = &bar["c"][0]["c"][0];
     assert_eq!((&seg["p"]["text"], seg["p"].get("tone")), (&serde_json::json!(format!("{ENVELOPE}messages")), None));
     // the reply under a post read whole takes the keys; sent, it names
@@ -3845,7 +3845,7 @@ fn only_the_persons_explicit_approval_of_the_right_waiting_plan_is_a_verdict() {
 fn the_composer_says_whom_the_message_goes_to() {
     let mut app = app();
     let to = |app: &App| {
-        let bar = app.composer_bar().to_json();
+        let bar = app.composer_bar(true).to_json();
         let extras = &bar["c"][0]["c"];
         extras
             .as_array()
@@ -3869,6 +3869,155 @@ fn the_composer_says_whom_the_message_goes_to() {
 }
 
 #[test]
+fn tern_address_chip_tracks_the_member_and_keeps_other_recipients_visible() {
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = true;
+    let dock = |app: &App| app.view().regions()[1].unwrap().to_json().to_string();
+    app.input.set("@alice hello".into());
+    for (status, text) in [(Status::Idle, "Idle"), (Status::Working, "Working"), (Status::Asking, "Waiting for approval"), (Status::Exited, "Off")] {
+        app.agents[0].status = status;
+        let json = dock(&app);
+        assert!(json.contains("omp.composer.to.name") && json.contains(text), "{json}");
+        assert!(!json.contains("→ @alice"));
+    }
+    app.input.set("@all hello".into());
+    assert!(dock(&app).contains("omp.composer.to.name"));
+    for draft in ["@unknown hello", "@alice_ hello", "@alice hello @bob", "!@alice hurry", "Hello @alice"] {
+        app.input.set(draft.into());
+        assert!(!dock(&app).contains("omp.composer.to.name"), "{draft}");
+    }
+    app.input.set("@alice hello @bob".into());
+    assert!(dock(&app).contains("→ @alice @bob"));
+}
+
+#[test]
+fn tern_address_escape_keeps_the_rest_of_the_draft_and_terminal_escape_is_unchanged() {
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = true;
+    let esc = KeyEvent::from(KeyCode::Esc);
+    app.input.set("@alice \t👋 there\nsecond line".into());
+    app.input.edit(10, 10, "", 10); // after the emoji, in UTF-16
+    app.tern_key(esc);
+    assert_eq!(app.input.text(), "👋 there\nsecond line");
+    assert_eq!(app.input.cursor(), '👋'.len_utf8());
+    app.tern_key(esc);
+    assert!(app.input.is_empty());
+
+    app.input.set("@alice hi".into());
+    app.tape = true;
+    app.tern_key(esc);
+    assert!(!app.tape);
+    assert_eq!(app.input.text(), "@alice hi");
+    app.tern = false;
+    app.key(esc);
+    assert!(app.input.is_empty());
+}
+
+#[test]
+fn tern_address_click_only_clears_the_address_it_was_drawn_for() {
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = true;
+    app.input.set("@bob draft".into());
+    app.on_msg(Msg::ClearAddress("alice".into()));
+    assert_eq!(app.input.text(), "@bob draft");
+    let fx = app.on_msg(Msg::ClearAddress("bob".into()));
+    assert_eq!(fx.caret, Some(EDITOR));
+    assert_eq!(app.input.text(), "draft");
+}
+
+#[test]
+fn tern_address_chip_does_not_change_the_saved_message_or_the_member_wake() {
+    let draft = "@alice Hello 👋\nSecond line";
+    let send = |tern| {
+        let mut app = App::offline(&["alice", "bob"]);
+        app.tern = tern;
+        app.agents[0].status = Status::Working;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.hub.set_listener(tx);
+        app.input.set(draft.into());
+        if tern {
+            assert!(app.view().regions()[1].unwrap().to_json().to_string().contains("omp.composer.to.name"));
+            app.on_msg(Msg::Send(draft.into()));
+        } else {
+            app.key(KeyEvent::from(KeyCode::Enter));
+        }
+        let post = rx.try_recv().unwrap();
+        assert_eq!(post.body, draft);
+        app.posted(post);
+        let mine = app.entries.iter().find(|e| e.kind == Kind::Mine).unwrap();
+        assert!(app.agents[1].queue.is_empty());
+        assert!(app.agents[0].queue[0].1.contains(draft));
+        (mine.text.clone(), app.agents[0].queue[0].1.clone())
+    };
+    assert_eq!(send(true), send(false));
+}
+
+#[test]
+#[ignore = "measure on a quiet core"]
+fn tern_address_key_cost() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = true;
+    let draft = if std::env::var_os("ADDRESS_TO").is_some() { "@alice hello" } else { "Hello, group" };
+    app.input.set(draft.into());
+    let end = draft.encode_utf16().count();
+    let n = 5_000;
+    let mut pair = || {
+        app.on_msg(Msg::Edit(end, end, "!".into(), end + 1, end));
+        std::hint::black_box(app.view());
+        app.on_msg(Msg::Edit(end, end + 1, String::new(), end, end + 1));
+        std::hint::black_box(app.view());
+    };
+    pair();
+    let (a, b) = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
+    let start = Instant::now();
+    for _ in 0..n {
+        pair();
+    }
+    let keys = f64::from(n * 2);
+    eprintln!(
+        "{:.2} µs / {:.2} allocations / {:.2} bytes per key",
+        start.elapsed().as_secs_f64() * 1e6 / keys,
+        (crate::ALLOCS.load(Relaxed) - a) as f64 / keys,
+        (crate::ALLOC_BYTES.load(Relaxed) - b) as f64 / keys,
+    );
+}
+
+#[test]
+#[ignore = "capture in a Tern pane"]
+fn tern_address_fixture() {
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = std::env::var_os("ADDRESS_TERMINAL").is_none();
+    app.agents[0].status = if std::env::var_os("ADDRESS_WORKING").is_some() { Status::Working } else { Status::Idle };
+    app.entry("alice", Some(0), Kind::Text, "The draft stays here until you send it.".into(), String::new());
+    app.input.set("@alice Please review this draft.".into());
+    if app.tern {
+        let mut session = connect().expect("run in a Tern pane");
+        let sf = session.open(SurfaceOptions::inline().title("Address").role("omp.session")).unwrap();
+        session.stylesheet(sf, "collab", Some(SHEET)).unwrap();
+        session.render(sf, app.view()).unwrap();
+        while let Ok(Some(event)) = session.next(Some(Duration::from_secs(30))) {
+            match event {
+                Input::Key(k) if k.name == "escape" => {
+                    app.tern_key(KeyEvent::from(KeyCode::Esc));
+                }
+                Input::Msg(m, _) => {
+                    app.on_msg(m);
+                }
+                _ => continue,
+            }
+            session.render(sf, app.view()).unwrap();
+        }
+    } else {
+        crossterm::terminal::enable_raw_mode().unwrap();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout())).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+        crossterm::terminal::disable_raw_mode().unwrap();
+    }
+}
+
+#[test]
 fn collab_s_info_and_errors_are_colored_spans() {
     let mut app = app();
     let info = app.entry("collab", None, Kind::Info, "unknown command /hlep; /help lists them".into(), String::new());
@@ -3881,7 +4030,7 @@ fn collab_s_info_and_errors_are_colored_spans() {
 #[test]
 fn a_folded_tray_still_says_a_context_near_its_compaction() {
     let mut app = app();
-    let bar = |app: &App| app.composer_bar().to_json().to_string();
+    let bar = |app: &App| app.composer_bar(true).to_json().to_string();
     (app.agents[0].context, app.agents[0].window) = (130_000, 200_000);
     assert!(!bar(&app).contains("context."), "{}", bar(&app));
     app.agents[0].context = 150_000;
@@ -3898,9 +4047,9 @@ fn a_folded_tray_still_says_a_context_near_its_compaction() {
 #[test]
 fn the_composer_bar_shows_what_the_group_has_spent() {
     let mut app = app();
-    assert!(!app.composer_bar().to_json().to_string().contains(r#""key":"spend""#));
+    assert!(!app.composer_bar(true).to_json().to_string().contains(r#""key":"spend""#));
     app.agent_event(0, crate::runtime::agents::AgentEvent::TurnEnd { is_error: false, cost: 1.754, window: 200_000, error: String::new() });
-    let bar = app.composer_bar().to_json().to_string();
+    let bar = app.composer_bar(true).to_json().to_string();
     assert!(bar.contains(r#""key":"spend""#) && bar.contains("$1.75"), "{bar}");
 }
 
@@ -4018,7 +4167,7 @@ fn the_branch_seg_opens_the_commits_and_the_members_branches() {
     app.hub.write(|s| s.claim(1, "alice", &mut t)).unwrap();
     app.hub.write(|s| s.done(1, "alice", None, Some("bob"), &mut t)).unwrap();
     // the seg in the composer's bar opens it
-    let bar = app.composer_bar().to_json().to_string();
+    let bar = app.composer_bar(true).to_json().to_string();
     assert!(bar.contains(r#""text":"main""#) && bar.contains("git-branch"), "{bar}");
     // a pull request a member opened says whose it is
     app.hub.notice_to("pr", "@alice opened PR #12: https://github.com/o/r/pull/12", None, Default::default()).unwrap();

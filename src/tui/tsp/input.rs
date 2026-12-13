@@ -32,6 +32,45 @@ impl App {
         }
     }
 
+    /// The leading address, its member (none for @all), and the length to clear.
+    pub(super) fn draft_address(&self) -> Option<(&str, Option<&Agent>, usize)> {
+        let tail = self.input.text().strip_prefix('@')?;
+        if !self.tern || self.panel.is_some() || self.searching.is_some() || self.sign_in.is_some() || self.tape || self.close_screen.confirming {
+            return None;
+        }
+        let n = tail.bytes().take_while(|&b| crate::runtime::hub::is_name_byte(b)).count();
+        let (name, rest) = tail.split_at(n);
+        let member = if name == "all" {
+            None
+        } else {
+            let member = self.agents.iter().find(|a| !a.removed && a.name == name)?;
+            // Keep the existing summary if another recipient would be hidden.
+            if rest.contains('@') {
+                let mut other = false;
+                crate::runtime::hub::for_each_addressed(rest, |to| {
+                    other |= to == "all" || (to != name && self.agents.iter().any(|a| !a.removed && a.name == to));
+                });
+                if other {
+                    return None;
+                }
+            }
+            Some(member)
+        };
+        let rest = rest.trim_start_matches([' ', '\t']);
+        Some((name, member, 1 + tail.len() - rest.len()))
+    }
+
+    pub(in crate::tui) fn clear_address(&mut self, expected: Option<&str>) -> bool {
+        let Some((name, _, end)) = self.draft_address() else { return false };
+        if expected.is_some_and(|expected| name != expected) {
+            return false;
+        }
+        // The removed prefix is ASCII. Keep the caret's position in the rest.
+        let cursor = self.input.text()[end..self.input.cursor().max(end)].encode_utf16().count();
+        self.input.edit(0, end, "", cursor);
+        true
+    }
+
     /// A button's message, from a tern click or a terminal one: the app's
     /// state changes, and what the screen must do comes back.
     pub(in crate::tui) fn on_msg(&mut self, m: Msg) -> Effect {
@@ -201,6 +240,7 @@ impl App {
             }
             Msg::StopAll => self.stop_named(&["all".to_owned()]),
             Msg::Submit => self.key(KeyEvent::from(KeyCode::Enter)),
+            Msg::ClearAddress(name) => focus_editor = self.clear_address(Some(&name)),
             Msg::ShowAll => self.filter = Filter::All,
             // a click takes the item, as Tab takes the picked one
             Msg::Pick(n) => {

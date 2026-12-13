@@ -627,7 +627,7 @@ impl App {
                 // its end, as the stream's last row says, and keeps what is
                 // written
                 let picked = self.sel.take().is_some();
-                if self.lift.replace(0) == 0 && !picked {
+                if self.lift.replace(0) == 0 && !picked && !(self.tern && self.clear_address(None)) {
                     self.input.clear();
                     self.pasted.clear();
                 }
