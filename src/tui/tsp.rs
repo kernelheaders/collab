@@ -80,6 +80,8 @@ pub(super) struct State {
     tray_notice: Option<(usize, String, Instant)>,
     /// Turn and launch failures, or a process exit after /stop. No provider text.
     pub(super) member_failures: std::collections::HashMap<usize, MemberFailure>,
+    /// The transcript entry and local notification reason of each unseen failure.
+    pub(super) unseen_failures: std::collections::HashMap<usize, (usize, &'static str)>,
     /// The position in sent messages and the draft to restore after recall.
     recall: Option<(usize, String)>,
     /// The composer's draft while a post is open for a reply.

@@ -139,6 +139,38 @@ fn hidden_tern_session_skips_rendering_and_catches_up_when_shown() {
 }
 
 #[test]
+fn a_hidden_turn_error_is_sent_once_until_opened_in_my_messages() {
+    use crate::runtime::agents::{AgentEvent, TurnRetry};
+    let mut app = app();
+    app.filter = Filter::Group;
+    let output = run_with_member_event(
+        &mut app,
+        true,
+        vec![
+            serde_json::json!({"ev":"visible","sf":"s1","visible":false}),
+            serde_json::json!({"ev":"visible","sf":"another","visible":true}),
+            serde_json::json!({"ev":"visible","sf":"s1","visible":true}),
+            serde_json::json!("\u{10}"), // Ctrl+P: list, not read yet.
+            serde_json::json!("\r"),     // Open the error.
+            serde_json::json!({"ev":"visible","sf":"s1","visible":true}),
+        ],
+        Some((
+            2,
+            Ev::Agent(
+                0,
+                AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "Raw provider account: fixture-123".into(), retry: TurnRetry::Never },
+            ),
+        )),
+    );
+    assert_eq!(output.iter().map(|chunk| chunk.matches("7501;state=error:").count()).sum::<usize>(), 1);
+    assert!(output[3].contains("7501;state=error:") && !output[3].contains("\x1b_tsp;f;"));
+    assert!(output.iter().any(|chunk| chunk.contains("@alice · turn failed")));
+    let opened = output.iter().position(|chunk| chunk.contains("Raw provider account: fixture-123")).unwrap();
+    assert!(output[opened].contains("7501;state=idle:") && output[opened].contains("← Back"));
+    assert!(app.surface.unseen_failures.is_empty());
+}
+
+#[test]
 fn a_done_shot_received_while_hidden_is_loaded_when_tern_returns() {
     use std::io::Write as _;
     let mut shot = tempfile::NamedTempFile::new().unwrap();

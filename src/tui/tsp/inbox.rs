@@ -18,6 +18,13 @@
 use super::*;
 
 impl App {
+    pub(in crate::tui) fn unseen_failures(&self) -> impl Iterator<Item = (usize, usize, &'static str)> + '_ {
+        self.surface.unseen_failures.iter().filter_map(|(&member, &(entry, why))| {
+            let a = &self.agents[member];
+            (!a.removed && a.since.is_none()).then_some((member, entry, why))
+        })
+    }
+
     /// The toast: the newest message for the person, who wrote and its
     /// first line; else the latest notice that moved the work (merged,
     /// approved, sent back), who did what and the task's title. Its entry,
@@ -49,10 +56,13 @@ impl App {
         let roots = self.threads();
         let root = |j: usize| roots[j].unwrap_or(j);
         let mut seen = std::collections::HashSet::new();
-        (0..self.entries.len())
+        let mut rows: Vec<_> =
+            self.unseen_failures().map(|(member, i, why)| (i, format!("@{} · turn failed", self.agents[member].name), why.to_owned(), true)).collect();
+        rows.sort_unstable_by_key(|r| std::cmp::Reverse(r.0));
+        let more = (0..self.entries.len())
             .rev()
             .filter(|&i| (self.entries[i].kind == (Kind::Post { to_me: true }) || self.review_for_me(&self.entries[i])) && seen.insert(root(i)))
-            .take(MEMBER_SHOWN)
+            .take(MEMBER_SHOWN.saturating_sub(rows.len()))
             .map(|i| {
                 let e = &self.entries[i];
                 let thread: Vec<usize> = (0..roots.len()).filter(|&j| root(j) == root(i)).collect();
@@ -66,8 +76,9 @@ impl App {
                 }
                 // plain text: no markdown marks in a one-line glimpse
                 (i, who, first.replace(['*', '`'], ""), thread.iter().any(|j| self.unread.contains(j)))
-            })
-            .collect()
+            });
+        rows.extend(more);
+        rows
     }
 
     /// The conversation of entry `i` as My messages shows it, oldest first:
@@ -95,6 +106,11 @@ impl App {
     /// counts as read; none goes back to the list.
     pub(in crate::tui) fn read(&mut self, i: Option<usize>) {
         if let Some(i) = i {
+            if let Some(member) = self.entries.get(i).and_then(|e| e.agent)
+                && self.surface.unseen_failures.get(&member).is_some_and(|&(entry, _)| entry == i)
+            {
+                self.surface.unseen_failures.remove(&member);
+            }
             // the whole conversation shows, so all of it is read
             let thread = self.thread(i);
             self.unread.retain(|u| !thread.contains(u));

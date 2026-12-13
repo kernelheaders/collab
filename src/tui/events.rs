@@ -383,8 +383,13 @@ impl App {
         {
             a.request_state = Some((Instant::now(), agents::RequestState::Progress));
         }
-        if a.status == Status::Working && !self.surface.member_failures.is_empty() {
-            self.surface.member_failures.remove(&i);
+        if a.status == Status::Working {
+            if !self.surface.member_failures.is_empty() {
+                self.surface.member_failures.remove(&i);
+            }
+            if !self.surface.unseen_failures.is_empty() {
+                self.surface.unseen_failures.remove(&i);
+            }
         }
         match e {
             AgentEvent::McpNotice(text) => {
@@ -937,6 +942,16 @@ impl App {
                     } else if !report {
                         self.entries[ix].topic = "failed".into();
                     }
+                    if self.tern && !retrying {
+                        let why = if self.agents[i].limited {
+                            "the ChatGPT plan's usage is used up. Choose Retry when it resets."
+                        } else if self.entries[ix].detail.contains(crate::harness::openai::CYBER_REFUSAL_REASON) {
+                            crate::harness::openai::CYBER_REFUSAL_REASON
+                        } else {
+                            "See the error in the transcript."
+                        };
+                        self.surface.unseen_failures.insert(i, (ix, why));
+                    }
                 } else {
                     self.events.retries.remove(&name);
                 }
@@ -1218,10 +1233,15 @@ impl App {
             e @ (AgentEvent::Exited | AgentEvent::LaunchFailed(_)) => {
                 let safe = self.live_masks[i].finish();
                 self.append_delta(i, &name, safe);
+                let stopped = self.agents[i].stopped;
+                let active = self.agents[i].since.is_some() || self.agents[i].joining.is_some();
                 let report = self.report_turn_ended(&name, false);
                 self.remove_sign_in_waiter(i);
                 let launch_failed = if let AgentEvent::LaunchFailed(why) = e {
-                    self.error(format!("@{name} did not start: {why}"));
+                    let ix = self.entry("collab", self.tern.then_some(i), Kind::Error, format!("@{name} did not start: {why}"), String::new());
+                    if self.tern && !stopped && !self.agents[i].removed {
+                        self.surface.unseen_failures.insert(i, (ix, "The member did not start."));
+                    }
                     true
                 } else {
                     false
@@ -1279,7 +1299,18 @@ impl App {
                         self.tell(i, about, text);
                     }
                 } else if !self.agents[i].removed {
-                    self.info(format!("@{name}'s process ended; a message to @{name} starts it again"));
+                    let unexpected = self.tern && active && !launch_failed && !stopped;
+                    let ix = self.entry(
+                        "collab",
+                        unexpected.then_some(i),
+                        Kind::Info,
+                        format!("@{name}'s process ended; a message to @{name} starts it again"),
+                        String::new(),
+                    );
+                    if unexpected {
+                        self.entries[ix].topic = "member notice".into();
+                        self.surface.unseen_failures.insert(i, (ix, "The member process exited."));
+                    }
                 }
             }
         }

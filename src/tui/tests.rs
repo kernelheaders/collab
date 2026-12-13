@@ -7723,6 +7723,101 @@ fn tern_hears_what_collab_waits_on() {
 }
 
 #[test]
+fn tern_reports_a_failed_turn_even_while_another_member_works() {
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = true;
+    app.paused = true;
+    for a in &mut app.agents {
+        a.works();
+        a.begin_turn();
+    }
+    app.agent_event(
+        0,
+        AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "Raw provider account: fixture-123".into(), retry: agents::TurnRetry::Never },
+    );
+    let (mut out, mut msg) = (String::new(), StatusMsg::default());
+    app.program_status(&mut out, &mut msg);
+    assert!(out.starts_with("\x1b]7501;state=error:app=collab:msg="), "{out:?}");
+    assert_eq!(msg.text, "@alice's turn failed: See the error in the transcript.");
+    let first = out.clone();
+    app.program_status(&mut out, &mut msg);
+    assert_eq!(out, first);
+    let ask = app.entry("bob", Some(1), Kind::Info, "May I run the tests?".into(), String::new());
+    app.asks.push_back(ask);
+    app.program_status(&mut out, &mut msg);
+    assert!(out.starts_with("\x1b]7501;state=blocked:kind=permission:"));
+    app.asks.clear();
+    app.program_status(&mut out, &mut msg);
+    assert_eq!(out, first);
+    let i = app.entries.iter().rposition(|e| e.topic == "failed").unwrap();
+    app.retry(i);
+    app.program_status(&mut out, &mut msg);
+    assert_eq!(msg.text, "@bob working");
+}
+
+#[test]
+fn tern_reports_launch_and_active_exit_but_not_stop_or_idle_exit() {
+    let mut app = App::offline(&["alice"]);
+    app.tern = true;
+    let (mut out, mut msg) = (String::new(), StatusMsg::default());
+    app.agent_event(0, AgentEvent::Exited);
+    app.program_status(&mut out, &mut msg);
+    assert!(out.contains("state=idle:"));
+    app.agent_event(0, AgentEvent::LaunchFailed("Private path fixture".into()));
+    app.program_status(&mut out, &mut msg);
+    assert_eq!(msg.text, "@alice's turn failed: The member did not start.");
+    app.agents[0].works();
+    app.agents[0].begin_turn();
+    app.program_status(&mut out, &mut msg);
+    assert!(out.contains("state=working:"));
+    app.agent_event(0, AgentEvent::Exited);
+    app.program_status(&mut out, &mut msg);
+    assert_eq!(msg.text, "@alice's turn failed: The member process exited.");
+    app.agents[0].works();
+    app.agents[0].begin_turn();
+    app.agents[0].stopped = true;
+    app.agent_event(0, AgentEvent::Exited);
+    app.program_status(&mut out, &mut msg);
+    assert!(out.contains("state=idle:"));
+}
+
+#[test]
+fn tern_only_uses_local_reasons_for_openai_turn_errors() {
+    let mut app = App::offline(&["alice", "bob"]);
+    app.tern = true;
+    app.paused = true;
+    let (mut out, mut msg) = (String::new(), StatusMsg::default());
+    for (member, retry, why, expected) in [
+        (
+            0,
+            agents::TurnRetry::Never,
+            crate::harness::openai::CYBER_REFUSAL_REASON,
+            "@alice's turn failed: OpenAI blocked this request under its cybersecurity policy.",
+        ),
+        (1, agents::TurnRetry::PlanLimit, "usage limit", "@bob's turn failed: the ChatGPT plan's usage is used up. Choose Retry when it resets."),
+    ] {
+        app.agents[member].works();
+        app.agents[member].begin_turn();
+        let error = format!("{why} raw-account-id=test-123 sk-proj-{}", "a".repeat(64));
+        app.agent_event(member, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error, retry });
+        app.program_status(&mut out, &mut msg);
+        assert_eq!(msg.text, expected);
+    }
+    let &(i, ..) = app.inbox().first().unwrap();
+    app.read(Some(i));
+    app.program_status(&mut out, &mut msg);
+    assert_eq!(msg.text, "@alice's turn failed: OpenAI blocked this request under its cybersecurity policy.");
+    let previous = app.inbox()[0].0;
+    app.agents[0].works();
+    app.agents[0].begin_turn();
+    assert!(app.inbox().is_empty());
+    app.agent_event(0, AgentEvent::TurnEnd { is_error: true, cost: 0.0, window: 0, error: "A new failure".into(), retry: agents::TurnRetry::Never });
+    let rows = app.inbox();
+    assert_eq!(rows.len(), 1);
+    assert_ne!(rows[0].0, previous);
+}
+
+#[test]
 fn program_status_tells_the_newest_unread_message_plain() {
     let mut app = app();
     let (mut out, mut msg) = (String::new(), StatusMsg::default());

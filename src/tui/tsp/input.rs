@@ -22,8 +22,12 @@ impl App {
         self.reading.filter(|&i| matches!(self.panel, Some((Panel::Inbox, _))) && i < self.entries.len())
     }
 
+    pub(super) fn inbox_failure(&self, i: usize) -> bool {
+        self.entries.get(i).is_some_and(|e| matches!(e.kind, Kind::Error | Kind::Info) && e.agent.is_some())
+    }
+
     fn editor_focus(&self) -> &'static str {
-        if self.reply_index().is_some() {
+        if self.reply_index().is_some_and(|i| !self.inbox_failure(i)) {
             REPLY
         } else if self.voting().is_some() && self.why_open() {
             WHY

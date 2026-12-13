@@ -1007,6 +1007,9 @@ impl App {
         }
         let report = e.topic == "report failed";
         e.topic = "retried".into();
+        if self.surface.unseen_failures.get(&i).is_some_and(|&(entry, _)| entry == ix) {
+            self.surface.unseen_failures.remove(&i);
+        }
         // the person's Retry ends a usage limit's hold: what waited goes too
         self.agents[i].limited = false;
         if report {
@@ -1139,13 +1142,21 @@ impl App {
             a.read_due = false;
         }
         let waited = a.joining;
+        let starting = matches!(a.status, Status::NotStarted | Status::Exited);
         if let Err(e) = a.tell(about, text, &self.paths, &self.opts, i, &self.delivery.agent_tx) {
             if let Some(&blocked) = e.get_ref().and_then(|e| e.downcast_ref::<crate::trust::Blocked>()) {
                 self.project_settings(i, Some(blocked));
             } else {
                 let name = a.name.clone();
-                self.error(format!("could not reach @{name}: {e}"));
+                let launch_failed = self.tern && starting && matches!(a.status, Status::NotStarted | Status::Exited);
+                let ix = self.entry("collab", launch_failed.then_some(i), Kind::Error, format!("could not reach @{name}: {e}"), String::new());
+                if launch_failed {
+                    self.surface.unseen_failures.insert(i, (ix, "The member did not start."));
+                }
             }
+        }
+        if self.agents[i].since.is_some() {
+            self.surface.unseen_failures.remove(&i);
         }
         // just started for this wake: it goes once its collab server joins,
         // with its read, or after JOIN_WAIT without

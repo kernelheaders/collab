@@ -75,6 +75,7 @@ impl App {
         };
         self.tools.retain(|_, i| keep(i));
         self.unread.retain_mut(keep);
+        self.surface.unseen_failures.retain(|_, (i, _)| keep(i));
         self.opened.retain_mut(keep);
         self.asks.retain_mut(keep);
         for t in &mut self.turns {

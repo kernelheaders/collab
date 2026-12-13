@@ -311,6 +311,14 @@ impl App {
                 parts.push(stream.into());
                 layer.push(sheet("member", &format!("@{}", a.name), parts));
             }
+            // A failure is not a post to answer. Open its existing card even
+            // if it has scrolled out of the transcript's rendered window.
+            Some((Panel::Inbox, _)) if let Some(i) = self.reply_index().filter(|&i| self.inbox_failure(i)) => {
+                let nav = buttons_row("nav")
+                    .child(ui::button("← Back").key("back").size(ui::ButtonSize::Sm).keys(["esc"]).on_click(Msg::Read(None)))
+                    .child(close_x(false).key("x"));
+                layer.push(inbox(vec![self.node(i, false, false)], nav.into()));
+            }
             // a post read whole in the sheet: back to the list,
             // or to where it is in the stream
             Some((Panel::Inbox, _)) if let Some(i) = self.reply_index() => {
@@ -820,7 +828,7 @@ impl App {
         // as an icon in the text; with no icon slot the tone shows on the
         // text, as its span's color. Its key in its hover tip and in
         // /help, not on the bar.
-        let n = self.unread.len();
+        let n = self.unread.len() + self.unseen_failures().count();
         let inbox = if n == 0 {
             ui::seg(format!("{ENVELOPE}messages"))
         } else {

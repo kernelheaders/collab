@@ -2670,6 +2670,7 @@ fn a_turn_failed_on_a_passing_error_is_retried_on_its_own() {
         app.entries.iter().rposition(|e| e.topic == "failed").unwrap()
     };
     let ix = failed(&mut app, "API Error: 529 Overloaded");
+    assert_eq!(app.unseen_failures().count(), 0);
     let card = app.node(ix, false, false).to_json().to_string();
     assert!(card.contains(" · retries at ") && card.contains("\"Retry\""), "{card}");
     // its time comes: it is told to go on, as by Retry (queued: it works)
@@ -4443,9 +4444,17 @@ fn a_plan_waiting_for_the_person_is_tern_s_approval_card_and_status() {
     let (mut out, mut msg) = (String::new(), crate::tui::startup::StatusMsg::default());
     app.program_status(&mut out, &mut msg);
     assert!(out.starts_with("\x1b]7501;state=blocked:kind=permission:") && msg.text == "@bob's plan #7 waits for your approval", "{out:?} {}", msg.text);
-    // After the verdict, only the message is left.
+    // A plan takes precedence over a turn failure, which takes precedence
+    // over the unread message once the plan has a verdict.
+    let failure = app.entry("alice", Some(0), Kind::Info, "@alice's turn failed".into(), "This local fixture failed.".into());
+    app.surface.unseen_failures.insert(0, (failure, "See the error in the transcript."));
+    app.program_status(&mut out, &mut msg);
+    assert!(out.starts_with("\x1b]7501;state=blocked:kind=permission:"), "{out:?}");
     app.review.formal_plans.insert(7, false);
     assert!(!ask(&app).contains(r#""status":"ask""#));
+    app.program_status(&mut out, &mut msg);
+    assert!(out.starts_with("\x1b]7501;state=error:"), "{out:?}");
+    app.read(Some(failure));
     app.program_status(&mut out, &mut msg);
     assert!(out.starts_with("\x1b]7501;state=blocked:kind=question:") && msg.text == "@bob: 1. the lexer", "{out:?} {}", msg.text);
 }

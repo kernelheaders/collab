@@ -448,7 +448,7 @@ pub(super) fn keep_on(
         if let Some(last) = tried.api_failures.last().filter(|f| !f.retried) {
             if last.refusal() == responses::ApiRefusal::CyberPolicy {
                 if let Err(Error::Failed(said) | Error::Status(_, said)) = got {
-                    *said = "OpenAI blocked this request under its cybersecurity policy. Collab did not retry it. Retry asks the member to continue.".into();
+                    *said = format!("{} Collab did not retry it. Retry asks the member to continue.", super::super::CYBER_REFUSAL_REASON);
                 }
                 return id;
             }
