@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn the_brief_names_the_edit_and_plan_tools() {
-    let b = crate::runtime::mcp::tests::check_workflow(brief, "44562905605685dc40dfc38d3c108f4940a90390bb823c9d8285fc4af3610646");
+    let b = crate::runtime::mcp::tests::check_workflow(brief, "9f3822b3a29bf8d169c0cbad4b48641370c1afb680da4741cbb4721d1064cc62");
     assert!(b.contains("Change files with apply_patch,") && b.contains("call `plan_mode`"));
     assert!(b.contains("end your turn: collab sends you"));
 }

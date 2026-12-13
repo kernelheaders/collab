@@ -32,7 +32,7 @@ fn rule_call(cwd: &Path, tool: &str, args: Value) -> Value {
 
 #[test]
 fn an_antigravity_member_s_brief_names_only_what_it_can_call() {
-    let b = crate::runtime::mcp::tests::check_workflow(brief, "fbbdae512c8469c0fa979018bfd1b9dbf369d21dd0b807cffb36d0e07a9daf68");
+    let b = crate::runtime::mcp::tests::check_workflow(brief, "661cb8c1caef2548ef93522666799823df5be5f7ce9e9195311ac01370120e7d");
     for gone in ["EnterPlanMode", "ExitPlanMode", "Edit and Write", "Claude Code agents", "move_lines", "COLLAB_TOOLS", "call `wait`"] {
         assert!(!b.contains(gone), "{gone}");
     }

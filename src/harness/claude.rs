@@ -806,7 +806,7 @@ mod tests {
 
     #[test]
     fn the_brief_names_the_default_edit_and_plan_tools() {
-        let b = crate::runtime::mcp::tests::check_workflow(brief, "21f4cbb0595a83563738a62aab5acb616fb57f6895b0478e443bda9ac47b48dd");
+        let b = crate::runtime::mcp::tests::check_workflow(brief, "e47e2490b862f9fc426fcdb42f89634f2043c83a834c5346889f59bb3f959bd9");
         for tool in ["Edit", "Write", "EnterPlanMode", "ExitPlanMode"] {
             assert!(TOOLS.split(',').any(|t| t == tool) && b.contains(tool), "{tool}");
         }
