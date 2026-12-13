@@ -105,6 +105,9 @@ fn plan_delegation_fixture() {
     if std::env::var_os("PLANS_ALONE").is_some() {
         app.agents[1].removed = true;
     }
+    if std::env::var_os("PLANS_UNREAD").is_some() {
+        app.hub.write(|s| s.exec("ALTER TABLE tasks RENAME COLUMN plan_delegate_through TO hidden_through")).unwrap();
+    }
     app.panel = Some((Panel::Tasks, 0));
     let session = connect().expect("run in a Tern pane");
     let (_tx, rx) = std::sync::mpsc::channel();
@@ -7610,5 +7613,16 @@ fn the_tasks_sheet_delegates_plan_approval_for_each_root_task() {
     app.agents[1].removed = true;
     let shown = rows(&app);
     assert!(has(&shown[1], super::super::commands::ONE_MEMBER) && shown.iter().skip(2).all(|r| !has(r, "Delegate plan approval")), "{shown:?}");
+    app.agents[1].removed = false;
+    // a read that fails shows no button, as either may be wrong, and is not
+    // kept: with the store mended, the same board reads the grant
+    app.on_msg(Msg::PlanDelegation(docs, false));
+    app.hub.write(|s| s.exec("ALTER TABLE tasks RENAME COLUMN plan_delegate_through TO hidden_through")).unwrap();
+    let shown = rows(&app);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown[1].contains("Could not read plan approval") && shown.iter().all(|r| !has(r, "Revoke") && !has(r, "Delegate plan approval")), "{shown:?}");
+    app.hub.write(|s| s.exec("ALTER TABLE tasks RENAME COLUMN hidden_through TO plan_delegate_through")).unwrap();
+    let shown = rows(&app);
+    assert!(has(&shown[2], "Revoke") && has(&shown[1], "Delegate plan approval"), "{shown:?}");
     assert_eq!(button(&Msg::PlanDelegation(1, false)).as_deref(), Some("/plan-delegate"));
 }

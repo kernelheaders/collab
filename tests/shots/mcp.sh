@@ -10,13 +10,7 @@ shift
 . "${SHOTS:-$(dirname "$0")}/wait.sh"
 init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"shot","version":"1"}}}'
 mcp() {
-  python3 -I -c '
-import subprocess, sys
-try:
-    sys.exit(subprocess.run(sys.argv[2:], timeout=int(sys.argv[1])).returncode)
-except subprocess.TimeoutExpired:
-    sys.exit(1)
-' "$1" "$COLLAB" mcp --as "$name"
+  shot_timeout "$1" "$COLLAB" mcp --as "$name"
 }
 shot_deadline 60
 # with STAY, collab up first, so a try before it is does not wait STAY seconds

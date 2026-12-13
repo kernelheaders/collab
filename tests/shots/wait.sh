@@ -10,3 +10,14 @@ shot_tick() {
   fi
   sleep "$2"
 }
+
+# shot_timeout N CMD...: CMD stops after N seconds and fails.
+shot_timeout() {
+  python3 -I -c '
+import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=int(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(1)
+' "$@"
+}

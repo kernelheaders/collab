@@ -1,7 +1,7 @@
 #!/bin/sh
 # The Tasks sheet's plan approval in the real Tern renderer, desktop and
 # phone: a click on Delegate plan approval, then the row it leaves; the
-# sheet of a group of one. Tern's shot cannot press Ctrl+T, so a fixture
+# sheet of a group of one; the sheet when the store cannot say. Tern's shot cannot press Ctrl+T, so a fixture
 # opens the sheet. Requires tern, cargo-nextest and jq.
 set -eu
 cd "$(dirname "$0")/.."
@@ -34,6 +34,12 @@ run "PLANS_ALONE=1 $fixture"
 wait 1500
 shot alone
 EOF
-for scene in plan-delegation plan-delegation-alone; do
+cat > "$tmp/plan-delegation-unread.txt" <<EOF
+ready
+run "PLANS_UNREAD=1 $fixture"
+wait 1500
+shot unread
+EOF
+for scene in plan-delegation plan-delegation-alone plan-delegation-unread; do
     tern shot "$tmp/$scene.txt" --out "$out" --size 1200x700 --scale 1 --theme dark
 done

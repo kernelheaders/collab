@@ -135,17 +135,27 @@ impl App {
                 .filter_map(|id| Some((id.parse().ok()?, *titles.get(id)?)))
                 .collect()
         };
-        // one read per board, not per root nor per frame
+        let head: Node<Msg> = ui::md("**Plan approval**").key("head").into();
+        let plans = |rows: Vec<Node<Msg>>| -> Node<Msg> { ui::col().key("plans").role("collab.plans").children(rows).into() };
+        // one read per board, not per root nor per frame; a failed read is
+        // not kept, so the next frame reads again
         let delegated = {
             let mut cache = self.delegated.borrow_mut();
             if cache.0 != board {
-                cache.1 = self.hub.read(|s| s.plan_delegations()).unwrap_or_default();
-                cache.0 = board.to_owned();
+                match self.hub.read(|s| s.plan_delegations()) {
+                    Ok(roots) => *cache = (board.to_owned(), roots),
+                    Err(e) => {
+                        return Some(plans(vec![
+                            head,
+                            ui::text(ui::span(format!("Could not read plan approval: {e}")).style(ui::Token::Dim)).key("error").into(),
+                        ]));
+                    }
+                }
             }
             cache.1.clone()
         };
         let alone = self.alone();
-        let mut rows: Vec<Node<Msg>> = vec![ui::md("**Plan approval**").key("head").into()];
+        let mut rows: Vec<Node<Msg>> = vec![head];
         if alone {
             rows.push(ui::text(ui::span(super::super::commands::ONE_MEMBER).style(ui::Token::Dim)).key("alone").into());
         }
@@ -163,7 +173,7 @@ impl App {
             }
             rows.push(row.into());
         }
-        Some(ui::col().key("plans").role("collab.plans").children(rows).into())
+        Some(plans(rows))
     }
 
     /// A poll's seg clicked: its card is the one over the composer, the
