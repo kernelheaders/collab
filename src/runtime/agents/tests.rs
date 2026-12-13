@@ -196,7 +196,7 @@ fn a_new_session_is_told_its_scratch_and_one_that_continues_keeps_its_prompt() {
     let told = format!("in your scratch directory {d}/<task id>, or in {d} with no task.", d = own.display());
     // a new session in the one shared directory: told, its directory made
     let mut a = Agent::new("ann", tmp.path().to_owned(), None, None);
-    let place = a.place(&paths, "semih");
+    let place = a.place(&paths, "robin");
     assert!(place.contains("Every member works in this same directory") && place.ends_with(&told), "{place}");
     assert!(own.is_dir());
     // one that continues a session begun without it is not told: its
@@ -205,16 +205,16 @@ fn a_new_session_is_told_its_scratch_and_one_that_continues_keeps_its_prompt() {
     let file = paths.data.join("prompt/ann");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "the prompt it began with").unwrap();
-    assert!(!a.place(&paths, "semih").contains("scratch"));
+    assert!(!a.place(&paths, "robin").contains("scratch"));
     // one begun with it is told it again
     std::fs::write(&file, &place).unwrap();
-    assert_eq!(a.place(&paths, "semih"), place);
+    assert_eq!(a.place(&paths, "robin"), place);
     // one that continues an outside session in the main checkout: the same
     let mut b = Agent::new("ann", tmp.path().to_owned(), Some("o1".into()), None);
-    assert!(b.place(&paths, "semih").contains(&told));
+    assert!(b.place(&paths, "robin").contains(&told));
     std::fs::write(&file, "the prompt it began with").unwrap();
     b.session = Some("s2".into());
-    assert!(!b.place(&paths, "semih").contains("scratch"));
+    assert!(!b.place(&paths, "robin").contains("scratch"));
 }
 
 #[test]

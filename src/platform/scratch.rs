@@ -155,7 +155,9 @@ pub fn entries(root: &Path) -> io::Result<Vec<Entry>> {
 }
 
 fn task_of(dir: &Path) -> Option<i64> {
-    dir.file_name()?.to_str()?.parse().ok().filter(|id| *id > 0)
+    // only as task_dir writes it: "01" or "+1" is the member's own
+    let name = dir.file_name()?.to_str()?;
+    name.parse().ok().filter(|id: &i64| *id > 0 && id.to_string() == name)
 }
 
 fn dirs(dir: &Path) -> io::Result<Vec<PathBuf>> {

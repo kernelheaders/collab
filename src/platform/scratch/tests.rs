@@ -51,8 +51,13 @@ fn entries_are_task_directories_and_each_members_rest() {
     fs::create_dir_all(r.join("ann/notes")).unwrap();
     fs::write(r.join("ann/notes/n"), [0u8; 5]).unwrap();
     task_dir(r, "bob", 3).unwrap();
+    // only the name task_dir writes is a task's: "01" and "+1" are bob's own
+    task_dir(r, "bob", 1).unwrap();
+    fs::create_dir_all(r.join("bob/01")).unwrap();
+    fs::create_dir_all(r.join("bob/+1")).unwrap();
+    assert!(remove(r, &r.join("bob/01")).is_err() && remove(r, &r.join("bob/+1")).is_err());
     let got: Vec<_> = entries(r).unwrap().into_iter().map(|e| (e.member, e.task)).collect();
-    assert_eq!(got, [("ann".into(), None), ("ann".into(), Some(12)), ("bob".into(), None), ("bob".into(), Some(3))]);
+    assert_eq!(got, [("ann".into(), None), ("ann".into(), Some(12)), ("bob".into(), None), ("bob".into(), Some(1)), ("bob".into(), Some(3))]);
     assert_eq!(size(&task, false, later(), || false), Some(300));
     // the rest leaves out the task directories
     assert_eq!(size(&r.join("ann"), true, later(), || false), Some(25));
