@@ -869,13 +869,13 @@ fn the_context_picker_says_a_member_in_a_turn_answers_after_it() {
     let picker = app.context_picker().to_json().to_string();
     assert!(picker.contains("? of 1m tokens; its table") && !picker.contains("\"0 of"), "{picker}");
     app.agents[0].context = 40_000;
-    // its close is an X, as every picker's
-    assert!(picker.contains(r#""role":"collab.context""#) && SHEET.contains("\n.pk-esc::before { content: '×';"), "{picker}");
+    // Its close has an X on desktop only. Tern draws Done on phones.
+    assert!(picker.contains(r#""role":"collab.context""#) && SHEET.contains("\n:where(.sf-picker:not(.ph)) .pk-esc::before { content: '×';"), "{picker}");
     // and no bare count stands beside it, only Branch's "N rows"
     assert!(
         SHEET.contains("\n.pk-count { display: none;")
             && SHEET.contains("\n[data-role='collab.branch'] .pk-count { display: inline;")
-            && SHEET.contains("\n.pk-esc { margin-left: auto; }")
+            && SHEET.contains("\n[data-role='collab.branch']:where(:not(.ph)) .pk-esc { margin-left: 0; }")
     );
     // a saved table shows at once, its messages at the count now
     let row = |c: &str, n: u64, s: f64| (c.to_owned(), n, s);
