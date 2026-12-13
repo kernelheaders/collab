@@ -17,7 +17,7 @@
 //! place of the running file; the screen then offers the restart. No HTTP
 //! client of its own.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -84,7 +84,7 @@ fn check_active(stopped: &dyn Fn() -> bool) -> Result<(), String> {
 fn output(cmd: &mut Command, timeout: Duration, stopped: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
     check_active(stopped)?;
     let start = Instant::now();
-    let ran = crate::harness::run_command(cmd, &|| stopped() || start.elapsed() >= timeout);
+    let ran = crate::harness::run_command(cmd.stderr(Stdio::null()), &|| stopped() || start.elapsed() >= timeout);
     check_active(stopped)?;
     let name = cmd.get_program().to_string_lossy();
     let (bytes, status) = ran.map_err(|e| format!("running {name}: {e}"))?.ok_or_else(|| format!("{name} did not finish within {}s", timeout.as_secs()))?;
@@ -410,6 +410,39 @@ mod tests {
 
         let mut missing = Command::new("/no-update-test-command");
         assert_eq!(output(&mut missing, Duration::from_secs(5), &|| true), Err("update cancelled".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_update_helper_keeps_stdout_open() {
+        let Some(ready) = std::env::var_os("COLLAB_TEST_UPDATE_PIPE") else { return };
+        // SAFETY: setsid has no pointer arguments. This test runs in a subprocess.
+        assert!(unsafe { libc::setsid() } > 0);
+        let ready = std::path::Path::new(&ready);
+        std::fs::write(ready, "ready").unwrap();
+        let end = Instant::now() + Duration::from_secs(6);
+        while ready.exists() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_returns_on_timeout_or_stop_with_stdout_still_open() {
+        for stop in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("ready");
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "\"$1\" --exact cli::update::tests::a_detached_update_helper_keeps_stdout_open --nocapture & exec /bin/sleep 10", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .env("COLLAB_TEST_UPDATE_PIPE", &ready);
+            let start = Instant::now();
+            let status = output(&mut cmd, Duration::from_secs(2), &|| stop && ready.exists());
+            assert!(ready.exists(), "the helper did not start");
+            let error = status.unwrap_err();
+            assert!(if stop { error == "update cancelled" } else { error.contains("did not finish") }, "{error}");
+            assert!(start.elapsed() < Duration::from_secs(4), "waited for a detached helper's stdout");
+        }
     }
 
     #[test]

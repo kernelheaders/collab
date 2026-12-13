@@ -391,7 +391,7 @@ impl SideRun {
         }
         match self {
             Self::Command(mut cmd, parse) => {
-                let (out, status) = run_command(&mut cmd, &cancelled)?.ok_or_else(interrupted)?;
+                let (out, status) = run_command(cmd.stderr(Stdio::null()), &cancelled)?.ok_or_else(interrupted)?;
                 parse(&out).ok_or_else(|| io::Error::other(format!("{} ended with {status}", cmd.get_program().to_string_lossy())))
             }
             Self::Exchange(run) => run(&cancelled),
@@ -400,38 +400,49 @@ impl SideRun {
 }
 
 /// Runs `cmd` in its own process group, its stdout read whole: its output
-/// and how it ended; None once `cancelled`, the group killed.
+/// and how it ended; None once `cancelled`, the group killed. The caller
+/// decides where stderr goes.
 pub(crate) fn run_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> io::Result<Option<(Vec<u8>, std::process::ExitStatus)>> {
-    let mut child = crate::platform::proc::spawn_group(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()))?;
-    let mut stdout = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
-    let read = std::thread::Builder::new().name("btw-out".into()).spawn(move || {
-        let mut out = Vec::new();
-        io::Read::read_to_end(&mut stdout, &mut out).map(|_| out)
-    })?;
+    use crate::platform::{capture::Capture, proc};
+
+    if cancelled() {
+        return Ok(None);
+    }
+    let mut child = proc::spawn_group(cmd.stdin(Stdio::null()).stdout(Stdio::piped()))?;
+    let pid = child.id();
+    let capture = child.stdout.take().ok_or_else(|| io::Error::other("no stdout")).and_then(|stdout| Capture::start(stdout, usize::MAX));
     // The command and its stdout both end, or the stop comes: a
     // process it left behind can hold the pipe after it exits.
-    let mut status = None;
-    let status = loop {
-        if status.is_none() {
-            status = child.try_wait()?;
+    let status = if let Ok(capture) = &capture {
+        let mut status = None;
+        loop {
+            if cancelled() {
+                break Ok(None);
+            }
+            if status.is_none() {
+                match child.try_wait() {
+                    Ok(next) => status = next,
+                    Err(e) => break Err(e),
+                }
+            }
+            if status.is_some() && capture.is_finished() {
+                break Ok(status);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        if status.is_some() && read.is_finished() {
-            break status;
-        }
-        if cancelled() {
-            let _ = crate::platform::proc::kill_group(child.id());
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    } else {
+        Ok(None)
     };
     // What it left behind ends with it, before its job is closed.
-    if crate::platform::proc::group_left(child.id()) {
-        let _ = crate::platform::proc::kill_group(child.id());
+    if !matches!(status, Ok(Some(_))) || proc::group_left(pid) {
+        let _ = proc::kill_group(pid);
     }
-    crate::platform::proc::ended(child.id());
-    let out = read.join().map_err(|_| io::Error::other("reading the answer panicked"))??;
-    Ok(status.map(|s| (out, s)))
+    let _ = child.wait();
+    proc::ended(pid);
+    let out = capture?.finish();
+    let Some(status) = status? else { return Ok(None) };
+    // Success requires is_finished above, before finish can cut capture short.
+    Ok(Some((out?.kept, status)))
 }
 
 pub struct SideQuestion<'a> {

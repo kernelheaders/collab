@@ -14,6 +14,21 @@
 
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn run_command_uses_the_callers_stderr_and_checks_stop_before_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = dir.path().join("stderr");
+    let (stdout, status) =
+        run_command(Command::new("/bin/sh").args(["-c", "printf answer; printf reason >&2"]).stderr(std::fs::File::create(&err).unwrap()), &|| false)
+            .unwrap()
+            .unwrap();
+    assert!(status.success());
+    assert_eq!(stdout, b"answer");
+    assert_eq!(std::fs::read(err).unwrap(), b"reason");
+    assert!(run_command(&mut Command::new("/no-run-command-test-binary"), &|| true).unwrap().is_none());
+}
+
 /// Each `Features` field the screen, the runtime and the store read in
 /// place of a program's name decides for each program what the check of
 /// that name decided before.

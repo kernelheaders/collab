@@ -78,6 +78,10 @@ impl Capture {
         })
     }
 
+    pub(crate) fn is_finished(&self) -> bool {
+        self.reader.is_finished()
+    }
+
     /// The caller ends the command's group first. On Windows, closing
     /// the job must close the command's output before the reader joins.
     pub(crate) fn finish(self) -> io::Result<Output> {
