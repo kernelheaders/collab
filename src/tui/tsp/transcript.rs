@@ -483,7 +483,7 @@ impl App {
                         .child(ui::button(provider.button()).key("sign-in").on_click(Msg::SignIn(provider)))
                         .child(ui::button("Retry").key("retry").on_click(Msg::Retry(i))),
                     "failed" | "btw failed" | "report failed" => row.child(ui::button("Retry").key("retry").on_click(Msg::Retry(i))),
-                    _ => row.child(ui::text(ui::span("retried").style(ui::Token::Dim)).key("retried")),
+                    _ => row.child(ui::text(ui::span("retried").style(ui::Token::Dim)).key("retried").prop("wrap", "none").prop("shrink", 0)),
                 };
                 row.into()
             }
