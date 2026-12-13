@@ -661,7 +661,7 @@ impl App {
             .key("branch")
             // collab.css gives its preview, the code read there, half the sheet
             .role("collab.branch")
-            .size(ui::PickerSize::Lg)
+            .size(ui::PickerSize::Screen)
             .preview(ui::PickerPreview::Side)
             .title(name.to_owned())
             .subtitle(state.to_owned())

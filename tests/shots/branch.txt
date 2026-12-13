@@ -23,13 +23,13 @@ click 520 648
 settle 2
 shot branch
 # a commit picked: its change beside
-click 300 319
+click 300 291
 # its change is read in the background
 settle 1
 move 600 30
 wait 800
 shot branch-commit
 # its X closes it, as Esc does
-click 1130 95
-wait 1500
+click 1163 66
+wait 3000
 shot branch-closed

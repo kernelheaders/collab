@@ -5051,6 +5051,8 @@ fn the_branch_seg_opens_the_commits_and_the_members_branches() {
     assert!(SHEET.contains("[data-role='collab.branch'] .pk-pv { flex: 0 0 52%;"));
     for want in [
         r#""role":"collab.branch""#,
+        // the whole pane, as omp's Branch window
+        r#""size":"screen""#,
         r#""title":"main""#,
         r#""subtitle":"1 file not committed""#,
         // a member: its avatar, the task it holds, its branch and tasks in full the tooltip, its state as badges
