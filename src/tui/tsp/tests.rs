@@ -4235,6 +4235,7 @@ fn tern_address_chip_tracks_the_member_and_keeps_other_recipients_visible() {
         let json = dock(&app);
         assert!(json.contains("omp.composer.to.name") && json.contains(text), "{json}");
         assert!(!json.contains("→ @alice"));
+        assert!(!json.contains(r#""key":"lead""#));
     }
     app.input.set("@all hello".into());
     assert!(dock(&app).contains("omp.composer.to.name"));
@@ -5391,6 +5392,16 @@ fn the_composer_has_omps_bar_its_branch_and_send_or_stop() {
 }
 
 #[test]
+fn sign_in_omits_the_main_composer_input_row() {
+    let mut app = app();
+    app.open_sign_in(crate::harness::sign_in::Provider::Codex);
+    let view = app.view();
+    let composer = view.regions()[1].unwrap().child_nodes().iter().find(|n| n.props().get("role").is_some_and(|r| r == "omp.editor")).unwrap();
+    let [bar] = composer.child_nodes() else { panic!("sign-in keeps only the composer's bar") };
+    assert_eq!(bar.props()["role"], "omp.composer.bar");
+}
+
+#[test]
 fn up_and_down_walk_what_the_person_sent() {
     let mut app = app();
     let up = KeyEvent::from(KeyCode::Up);
@@ -5774,9 +5785,13 @@ fn the_stream_is_drawn_as_messages_and_tool_cards() {
     assert_eq!(main.child_nodes()[kinds.len() - 1].props()["side"], "end");
     // the person's own message has no face
     assert!(main.child_nodes()[kinds.len() - 1].child_nodes().iter().all(|n| n.kind() != "avatar"));
-    // the composer is a col in omp's editor role (its box), the editor in it
-    let line = dock.child_nodes().iter().find(|n| n.props()["role"] == "omp.editor").expect("composer");
-    let ed = line.child_nodes().iter().find(|n| n.kind() == "editor").expect("editor");
+    let composer = dock.child_nodes().iter().find(|n| n.props().get("role").is_some_and(|r| r == "omp.editor")).expect("composer");
+    let [lead, ed, bar] = composer.child_nodes() else { panic!("the composer has a hidden lead before its editor and bar") };
+    assert_eq!(lead.kind(), "col");
+    assert_eq!(lead.props()["hidden"], true);
+    assert!(lead.child_nodes().is_empty());
+    assert_eq!(bar.props()["role"], "omp.composer.bar");
+    assert_eq!(ed.kind(), "editor");
     assert_eq!(ed.props()["text"], "hé");
     assert_eq!(ed.props()["cursor"], 2);
     // the task panel and the picked item of the / list show over the stream

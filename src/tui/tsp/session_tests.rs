@@ -106,9 +106,9 @@ fn hidden_tern_session_skips_rendering_and_catches_up_when_shown() {
         true,
         vec![
             serde_json::json!({"ev":"resize","sf":"s1","cols":100,"visible":false}),
-            serde_json::json!({"ev":"edit","sf":"s1","id":"dock.line.ed","from":0,"to":0,"text":"draft while hidden","cursor":18,"len":0}),
+            serde_json::json!({"ev":"edit","sf":"s1","id":EDITOR,"from":0,"to":0,"text":"draft while hidden","cursor":18,"len":0}),
             serde_json::json!({"ev":"visible","sf":"another","visible":true}),
-            serde_json::json!({"ev":"focus","sf":"s1","id":"dock.line.ed"}),
+            serde_json::json!({"ev":"focus","sf":"s1","id":EDITOR}),
             serde_json::json!("\u{7}"), // Ctrl+G reveals the unread question.
             serde_json::json!({"ev":"visible","sf":"s1","visible":false}),
             serde_json::json!({"ev":"visible","sf":"s1","visible":true}),
@@ -128,12 +128,14 @@ fn hidden_tern_session_skips_rendering_and_catches_up_when_shown() {
         )),
     );
     assert!(output[1].contains("omp.tray.card"));
+    assert!(output[1].contains(&format!(r#""id":"{EDITOR}","k":"editor""#)));
     assert!(output[2..8].iter().all(|writes| !writes.contains("\x1b_tsp;f;")));
     assert!(output[7].contains("7501;state=blocked:kind=permission"));
     assert!(output[8].contains("draft while hidden") && output[8].contains("fixture command"));
-    assert_eq!(output[8].matches(r#"["focus","dock.line.ed"]"#).count(), 1);
+    let focus = format!(r#"["focus","{EDITOR}"]"#);
+    assert_eq!(output[8].matches(&focus).count(), 1);
     assert_eq!(output[8].matches(r#"["reveal","main."#).count(), 1);
-    assert!(!output[9].contains(r#"["focus","dock.line.ed"]"#) && !output[9].contains(r#"["reveal","main."#));
+    assert!(!output[9].contains(&focus) && !output[9].contains(r#"["reveal","main."#));
 }
 
 #[test]
@@ -194,7 +196,7 @@ fn tern_session_event_cost() {
     let count = 3000;
     let visible = std::env::var_os("COLLAB_MEASURE_HIDDEN").is_none();
     let events = std::iter::once(serde_json::json!({"ev":"visible","sf":"s1","visible":visible}))
-        .chain((0..count).map(|i| serde_json::json!({"ev":"edit","sf":"s1","id":"dock.line.ed","from":0,"to":usize::from(i > 0),"text":if i % 2 == 0 { "a" } else { "b" },"cursor":1,"len":usize::from(i > 0)})))
+        .chain((0..count).map(|i| serde_json::json!({"ev":"edit","sf":"s1","id":EDITOR,"from":0,"to":usize::from(i > 0),"text":if i % 2 == 0 { "a" } else { "b" },"cursor":1,"len":usize::from(i > 0)})))
         .collect();
     let before = (crate::ALLOCS.load(Relaxed), crate::ALLOC_BYTES.load(Relaxed));
     let time = Instant::now();

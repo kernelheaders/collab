@@ -606,6 +606,9 @@ impl App {
         let address = self.draft_address();
         if let Some((name, member, _)) = address {
             composer = composer.child(Self::address_chip(name, member));
+        } else if self.sign_in.is_none() {
+            // Tern 0.9.54 adds a blank lead when the editor is the first child of omp.editor.
+            composer = composer.child(ui::col().key("lead").hidden(true));
         }
         if self.sign_in.is_none() {
             composer = composer.child(ed);
