@@ -747,8 +747,13 @@ impl Hub {
         if st.report.post_stopped(author, kind) {
             return Err(stoolap::Error::internal("the advisor report was stopped"));
         }
-        if behind(&st, author, seen, re, &tasks) {
-            return Ok(None);
+        // a message to @all asks each member: others' answers to it hold
+        // back no one's (a task from it still is held back: the same work)
+        if st.last_said > seen {
+            let re = re.filter(|&r| !st.said.iter().rev().find(|m| m.id <= r).is_some_and(|m| m.id == r && m.names.iter().any(|n| n == "all")));
+            if behind(&st, author, seen, re, &tasks) {
+                return Ok(None);
+            }
         }
         self.insert_locked(st, author, kind, body, actor, wake, about).map(Some)
     }

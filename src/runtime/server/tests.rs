@@ -621,6 +621,33 @@ fn a_stopped_merge_waits_on_no_git_after_it() {
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
 }
 
+/// range-diff names a commit new after a rebase but shows none of it: the
+/// hint adds `git show` for it, and nothing when no commit is new.
+#[test]
+fn a_range_diff_hint_shows_the_commits_new_since() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| git(root, &[&["-c", "user.name=t", "-c", "user.email=t@t"][..], args].concat()).unwrap_or_else(|| panic!("git {args:?}"));
+    let commit = |file: &str| {
+        std::fs::write(root.join(file), file).unwrap();
+        git(&["add", file]);
+        git(&["commit", "-q", "-m", file]);
+        git(&["rev-parse", "HEAD"])
+    };
+    git(&["init", "-q", "-b", "main"]);
+    commit("base");
+    git(&["checkout", "-q", "-b", "old"]);
+    let old = commit("parser");
+    git(&["checkout", "-q", "main"]);
+    let base = commit("main");
+    git(&["checkout", "-q", "-b", "new"]);
+    git(&["cherry-pick", &old]);
+    let rebased = git(&["rev-parse", "HEAD"]);
+    assert_eq!(new_commits(root, &base, &old, &rebased), "");
+    let fix = commit("fix");
+    assert_eq!(new_commits(root, &base, &old, &fix), format!("; new commits: git show {}", &fix[..7]));
+}
+
 /// The main tree moves after a merge, and its post-checkout hook can hang
 /// too: the time left or a /stop ends it, and the merge is told once.
 #[cfg(unix)]

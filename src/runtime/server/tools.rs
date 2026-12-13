@@ -514,16 +514,18 @@ impl Conn {
                             return Ok(Some(false));
                         }
                         let base = main_at(&self.root);
-                        since = Some(format!(
-                            "approved at {}; only what changed since: git range-diff {base}..{} {base}..{}",
-                            &approved[..approved.len().min(7)],
-                            &approved[..approved.len().min(7)],
-                            &commit[..commit.len().min(7)]
-                        ));
                         // range-diff names a commit added on top, not its patch
-                        changed = Some(match git(&self.root, &["merge-base", "--is-ancestor", &approved, &commit]) {
-                            Some(_) => vec!["diff".into(), format!("{approved}..{commit}")],
-                            None => vec!["range-diff".into(), format!("{base}..{approved}"), format!("{base}..{commit}")],
+                        let ahead = git(&self.root, &["merge-base", "--is-ancestor", &approved, &commit]).is_some();
+                        since = Some(format!(
+                            "approved at {}; only what changed since: git range-diff {base}..{} {base}..{}{}",
+                            &approved[..approved.len().min(7)],
+                            &approved[..approved.len().min(7)],
+                            &commit[..commit.len().min(7)],
+                            new_commits(&self.root, &base, &approved, &commit)
+                        ));
+                        changed = Some(match ahead {
+                            true => vec!["diff".into(), format!("{approved}..{commit}")],
+                            false => vec!["range-diff".into(), format!("{base}..{approved}"), format!("{base}..{commit}")],
                         });
                         carry = check.is_some() && own_lines(&self.root, &approved).is_some_and(|l| Some(l) == own_lines(&self.root, &commit));
                     }
@@ -599,7 +601,8 @@ impl Conn {
                                 }
                                 None => {
                                     let base = main_at(&self.root);
-                                    since = Some(format!("sent back at {p}{by}; what changed since: git range-diff {base}..{p} {base}..{c}"));
+                                    let new = new_commits(&self.root, &base, prev, &commit);
+                                    since = Some(format!("sent back at {p}{by}; what changed since: git range-diff {base}..{p} {base}..{c}{new}"));
                                     vec!["range-diff".into(), format!("{base}..{prev}"), format!("{base}..{commit}")]
                                 }
                             })

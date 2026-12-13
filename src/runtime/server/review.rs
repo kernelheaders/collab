@@ -371,7 +371,10 @@ pub(super) fn parts_finished(hub: &Hub, root: &Path, part: i64) -> stoolap::Resu
     }
     let _ = write!(text, "task {task} ({title}) has all its parts finished:");
     for (id, status, title) in &parts {
-        let _ = write!(text, "\n- {id} {status}: {title}");
+        // approved, its merge still to come: what the person reads is not in main yet
+        let unmerged =
+            status == "done" && hub.done_at(*id).is_some_and(|c| git(root, &["cherry", "HEAD", &c]).is_some_and(|out| out.lines().any(|l| l.starts_with('+'))));
+        let _ = write!(text, "\n- {id} {status}{}: {title}", if unmerged { ", not merged yet" } else { "" });
     }
     // the push is the person's: collab knows when one waits
     if let Some((up, n)) =
@@ -479,6 +482,22 @@ const CHANGE_LINE_BYTES: usize = 400;
 /// command, and a detached HEAD names the reviewer's own.
 pub(super) fn main_at(root: &Path) -> String {
     git(root, &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "HEAD".into())
+}
+
+/// What `git range-diff base..before base..after` names but does not show,
+/// the commits new in `after`, as the hint's end that shows them; empty
+/// when there are none.
+pub(super) fn new_commits(root: &Path, base: &str, before: &str, after: &str) -> String {
+    let out = git(root, &["range-diff", "--no-color", &format!("{base}..{before}"), &format!("{base}..{after}")]).unwrap_or_default();
+    // "-:  ------- > 2:  29c439b subject": a commit only after has
+    let new: Vec<&str> = out
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().take(5).collect();
+            (w.len() == 5 && w[0] == "-:" && w[2] == ">").then_some(w[4])
+        })
+        .collect();
+    if new.is_empty() { String::new() } else { format!("; new commits: git show {}", new.join(" ")) }
 }
 
 /// What a reviewer reads of a change, `git args`' output: a file at a time,

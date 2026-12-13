@@ -1251,6 +1251,18 @@ fn a_post_waits_until_the_poster_has_read_the_others() {
     a.call("claim", json!({"id": 1}));
     a.call("done", json!({"id": 1, "note": "x"}));
     assert!(!b.call("post", json!({"kind": "answer", "body": "fine"})).1);
+    // a question to @all asks each: another's answer holds back no one's
+    let q = g.hub.post("semih", "say", "@all what slows you down?").unwrap();
+    a.call("read", json!({}));
+    b.call("read", json!({}));
+    assert!(!b.call("post", json!({"kind": "answer", "body": format!("re #{q} the shots")})).1);
+    let (t, err) = a.call("post", json!({"kind": "answer", "body": format!("re #{q} the builds")}));
+    assert!(!err && t.contains("the shots"), "{t}");
+    // a task from it still is held back: it may be the same work
+    b.call("read", json!({}));
+    a.call("task", json!({"title": "faster builds", "from": q}));
+    let (t, err) = b.call("task", json!({"title": "quicker builds", "from": q}));
+    assert!(err && t.starts_with("Not added:"), "{t}");
 }
 
 #[test]
@@ -1491,7 +1503,8 @@ fn ready_marks_a_branch_that_fast_forwards() {
     let now = git(&["rev-parse", "collab/alice"]);
     let (t, _) = b.call("read", json!({}));
     let main = git(&["rev-parse", "--short", "main"]);
-    let range = format!("git range-diff {main}..{} {main}..{}", &approved[..7], &now[..7]);
+    // range-diff names the commit added since, not its patch: the hint shows it
+    let range = format!("git range-diff {main}..{} {main}..{}; new commits: git show {}", &approved[..7], &now[..7], &now[..7]);
     assert!(t.contains(&range), "{t}");
     assert!(!b.call("review", json!({"id": 1, "approve": true, "note": "ok"})).1);
     // a task in review after the approved commit stays on the branch
@@ -2793,6 +2806,41 @@ fn a_task_whose_last_part_leaves_the_board_reports_to_the_person() {
     b.call("done", json!({"id": 4, "note": "x"}));
     a.call("review", json!({"id": 4, "approve": true, "note": "ok"}));
     assert_eq!(reports(&mut a).lines().count(), 2);
+}
+
+#[test]
+fn a_finished_task_s_report_names_the_parts_not_merged_yet() {
+    let g = group();
+    let root = g.paths.root.clone();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(&root).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    };
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    git(&["init", "-q", "-b", "main"]);
+    git(&[&id[..], &["commit", "-q", "--allow-empty", "-m", "base"]].concat());
+    std::fs::write(root.join("ci"), "ci").unwrap();
+    git(&["add", "ci"]);
+    git(&[&id[..], &["commit", "-q", "-m", "ci"]].concat());
+    // her branch at a commit main has
+    git(&["branch", "collab/alice"]);
+    let mut a = Client::join(&g, "alice");
+    a.call("task", json!({"title": "windows"}));
+    a.call("task", json!({"title": "ci", "parent": 1}));
+    a.call("task", json!({"title": "release", "parent": 1}));
+    a.call("claim", json!({"id": 2}));
+    a.call("claim", json!({"id": 3}));
+    a.call("done", json!({"id": 2, "note": "x"}));
+    // then one main has not
+    git(&["checkout", "-q", "collab/alice"]);
+    std::fs::write(root.join("release"), "release").unwrap();
+    git(&["add", "release"]);
+    git(&[&id[..], &["commit", "-q", "-m", "release"]].concat());
+    git(&["checkout", "-q", "main"]);
+    a.call("done", json!({"id": 3, "note": "x"}));
+    let (t, _) = a.call("query", json!({"sql": "SELECT body FROM messages WHERE body LIKE '%parts finished%'"}));
+    assert!(t.contains("finished:⏎- 2 done: ci⏎- 3 done, not merged yet: release⏎"), "{t}");
 }
 
 #[test]
