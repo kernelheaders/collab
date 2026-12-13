@@ -95,6 +95,13 @@ impl Ledger {
         self.totals.lock().unwrap_or_else(PoisonError::into_inner).group
     }
 
+    pub(crate) fn rename_member(&self, old: &str, new: &str) {
+        let mut totals = self.totals.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(amount) = totals.members.remove(old) {
+            totals.members.entry(new.to_owned()).or_default().add(amount);
+        }
+    }
+
     /// Called only when the effective credential changes. Attach the new
     /// epoch to the selected API login, never to an older login or reply.
     pub fn select_api(&self, api: bool) -> Option<u64> {

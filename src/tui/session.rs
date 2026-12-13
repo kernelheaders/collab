@@ -35,7 +35,6 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     let (hub, server) = crate::runtime::server::start(&paths)?;
     // a start that fails from here closes the database too
     let mut starting = Starting(Some(server));
-    hub.load_api_spend().map_err(io::Error::other)?;
     // the kept credential's route, so a restored card has its model's
     // window on that route before its first turn
     harness::provider::Provider::Codex.settle_route(&hub);
@@ -87,6 +86,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
     // a /rename collab stopped in, finished: the members read before it
     // under their new names
     let renamed = finish_rename(&paths, &hub)?;
+    hub.load_api_spend().map_err(io::Error::other)?;
     // the roles the person set, under the names after it
     load_roles(&paths, &hub);
     let names: Vec<String> = names.into_iter().map(|n| renamed.as_ref().filter(|(old, _)| *old == n).map_or(n, |(_, new)| new.clone())).collect();

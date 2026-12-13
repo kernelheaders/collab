@@ -955,6 +955,8 @@ impl Hub {
             return Err(stoolap::Error::internal(why));
         }
         st.session.rename_member(old, new, undo)?;
+        st.session.rename_folded(old, new);
+        self.api_spend.rename_member(old, new);
         // its MCP servers' processes are kept by its name
         crate::mcp::procs::end_member(old);
         st.board_ok = false;

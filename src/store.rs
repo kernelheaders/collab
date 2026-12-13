@@ -1020,6 +1020,7 @@ impl Session {
             "UPDATE tasks SET author = $2 WHERE author = $1",
             "UPDATE tasks SET reviewer = $2 WHERE reviewer = $1",
             "UPDATE turns SET name = $2 WHERE name = $1",
+            "UPDATE openai_requests SET name = $2 WHERE name = $1",
             "UPDATE metrics SET author = $2 WHERE author = $1",
             "UPDATE votes SET voter = $2 WHERE voter = $1",
             "UPDATE polls SET author = $2 WHERE author = $1",
@@ -1039,7 +1040,8 @@ impl Session {
                 .try_for_each(|session| db.execute("UPDATE calls SET session = $2 WHERE session = $1", (session(old), session(new))).map(drop))
         })
         // and a warning of an unknown result still shows on its next card
-        .and_then(|()| mcp_offers::mcp_warnings_rename(&db, old, new));
+        .and_then(|()| mcp_offers::mcp_warnings_rename(&db, old, new))
+        .and_then(|()| openai_retention::rename_spend(&db, old, new));
         match moved {
             Ok(()) => db.execute("COMMIT", ()).map(drop),
             Err(e) => {

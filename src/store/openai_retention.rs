@@ -28,10 +28,11 @@ const SPEND_FOLD: &str = "SELECT name, model, COALESCE(api, false), input > 2720
     GROUP BY name, model, COALESCE(api, false), input > 272000";
 const SPEND_READ: &str = "SELECT name, model, api, long_context, requests, input, cached, output FROM openai_spend_summary";
 const SPEND_NAMES: &str = "SELECT name, last_at FROM openai_spend_summary";
+const SPEND_MEMBER: &str = "SELECT name, model, api, long_context, requests, input, cached, output, last_at FROM openai_spend_summary WHERE name = $1";
 const SPEND_UPSERT: &str = "INSERT INTO openai_spend_summary (bucket, name, model, api, long_context, requests, input, cached, output, last_at) \
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (bucket) DO UPDATE SET requests = openai_spend_summary.requests + excluded.requests, \
     input = openai_spend_summary.input + excluded.input, cached = openai_spend_summary.cached + excluded.cached, output = openai_spend_summary.output + excluded.output, \
-    last_at = CASE WHEN excluded.last_at > openai_spend_summary.last_at THEN excluded.last_at ELSE openai_spend_summary.last_at END";
+    last_at = CASE WHEN excluded.last_at IS NULL OR excluded.last_at > openai_spend_summary.last_at THEN excluded.last_at ELSE openai_spend_summary.last_at END";
 
 const SESSION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS openai_session_summary (session TEXT NOT NULL, through INTEGER NOT NULL, requests INTEGER NOT NULL, \
     input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, last_at TIMESTAMP NOT NULL, main_id INTEGER, main_kind TEXT, \
@@ -335,19 +336,33 @@ fn fold_spend(tx: &mut ApiTransaction, after: i64, through: i64) -> Result<()> {
     let mut rows = tx.query(SPEND_FOLD, (after, through))?;
     while rows.advance() {
         let r = rows.current_row();
-        let name = text(r, 0);
-        let model = text(r, 1);
-        let api = flag(r, 2);
-        let long = flag(r, 3);
-        // JSON encodes string boundaries and escapes delimiters, so no two
-        // distinct tuples share a key, even if a model has punctuation.
-        let key = serde_json::to_string(&(name, model, api, long)).map_err(|e| stoolap::Error::internal(e.to_string()))?;
-        let last = r.get(8).cloned().unwrap_or(Value::null_unknown());
-        let params =
-            vec![key.into(), name.into(), model.into(), api.into(), long.into(), int(r, 4).into(), int(r, 5).into(), int(r, 6).into(), int(r, 7).into(), last];
-        tx.execute(SPEND_UPSERT, params)?;
+        tx.execute(SPEND_UPSERT, spend_params(text(r, 0), r)?)?;
     }
     rows.error().map_or(Ok(()), Err)
+}
+
+/// Re-key the folded rows in the member rename transaction so the next
+/// fold adds to the same bucket. Unknown history stays unknown in a merge.
+pub(super) fn rename_spend(tx: &Database, old: &str, new: &str) -> Result<()> {
+    let mut rows = tx.query(SPEND_MEMBER, (old,))?;
+    while rows.advance() {
+        tx.execute(SPEND_UPSERT, spend_params(new, rows.current_row())?)?;
+    }
+    rows.error().map_or(Ok(()), Err)?;
+    drop(rows);
+    tx.execute("DELETE FROM openai_spend_summary WHERE name = $1", (old,))?;
+    Ok(())
+}
+
+fn spend_params(name: &str, r: &Row) -> Result<Vec<Value>> {
+    let model = text(r, 1);
+    let api = flag(r, 2);
+    let long = flag(r, 3);
+    // JSON encodes string boundaries and escapes delimiters, so no two
+    // distinct tuples share a key, even if a model has punctuation.
+    let key = serde_json::to_string(&(name, model, api, long)).map_err(|e| stoolap::Error::internal(e.to_string()))?;
+    let last = r.get(8).cloned().unwrap_or(Value::null_unknown());
+    Ok(vec![key.into(), name.into(), model.into(), api.into(), long.into(), int(r, 4).into(), int(r, 5).into(), int(r, 6).into(), int(r, 7).into(), last])
 }
 
 fn flag(r: &Row, i: usize) -> bool {
@@ -369,6 +384,63 @@ pub(super) fn add_spend(db: &Database, totals: &mut BTreeMap<String, Total>) -> 
         }
     }
     rows.error().map_or(Ok(()), Err)
+}
+
+#[test]
+fn a_rename_keeps_live_and_reopened_spend_across_colliding_folds() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("file://{}?sync=full", dir.path().display());
+    let db = Database::open(&dsn).unwrap();
+    init_schema(&db).unwrap();
+    let store = Session::new(db.clone()).unwrap();
+    store.join("ann").unwrap();
+    let at = chrono::Utc::now();
+    for (name, input) in [("ann", 10_i64), ("bea", 20), ("ann", 30)] {
+        db.execute(
+            "INSERT INTO openai_requests (name, session, turn, seq, kind, model, api, input, cached, output, reasoning, tries, ms, at) \
+             VALUES ($1, 's1', 1, 1, 'turn', 'gpt-5.4', true, $2, 0, 8, 0, 1, 3, $3)",
+            (name, input, at),
+        )
+        .unwrap();
+    }
+    fold_batch(&db, 0, 2, at, 2, |_| Ok(())).unwrap();
+    db.execute("UPDATE openai_spend_summary SET last_at = NULL WHERE name = 'ann'", ()).unwrap();
+    let hub = crate::runtime::hub::Hub::new(store).unwrap();
+    hub.load_api_spend().unwrap();
+    let total = hub.api_spend.group();
+    assert_ne!(total, Default::default());
+
+    // Fail after the raw update; the member's old name and raw rows must stay.
+    db.execute("ALTER TABLE openai_spend_summary RENAME TO test_hidden_summary", ()).unwrap();
+    assert!(hub.rename_member("ann", "bea").is_err());
+    db.execute("ALTER TABLE test_hidden_summary RENAME TO openai_spend_summary", ()).unwrap();
+    assert!(hub.read(|s| s.known("ann")).unwrap());
+    assert_eq!(db.query_one::<String, _>("SELECT name FROM openai_requests WHERE id = 3", ()).unwrap(), "ann");
+
+    hub.rename_member("ann", "bea").unwrap();
+    assert_eq!(hub.api_spend.member("bea"), total);
+    assert_eq!(hub.api_spend.member("ann"), Default::default());
+    assert_eq!(hub.api_spend.group(), total);
+    let before = at - chrono::Duration::seconds(1);
+    assert!(!hub.read(|s| s.request_span_known("bea", before)));
+    assert!(hub.read(|s| s.request_span_known("ann", before)));
+    assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM openai_spend_summary WHERE name = 'bea' AND last_at IS NULL", ()).unwrap(), 1);
+    assert_eq!(db.query_one::<String, _>("SELECT name FROM openai_requests WHERE id = 3 AND session = 's1'", ()).unwrap(), "bea");
+
+    // The next fold must find the moved key; an undo returns the combined total.
+    fold_batch(&db, 2, 3, at, 1, |_| Ok(())).unwrap();
+    assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM openai_spend_summary", ()).unwrap(), 1);
+    hub.undo_rename_member("ann", "bea").unwrap();
+    assert_eq!(hub.api_spend.member("ann"), total);
+    assert_eq!(hub.api_spend.group(), total);
+    drop(hub);
+    db.close().unwrap();
+
+    let db = Database::open(&dsn).unwrap();
+    let store = Session::new(db).unwrap();
+    let spending = store.api_spend().unwrap();
+    assert_eq!(spending.len(), 1);
+    assert_eq!(spending["ann"], total);
 }
 
 #[test]

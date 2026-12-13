@@ -433,6 +433,18 @@ impl Session {
         Ok(())
     }
 
+    /// The cached span boundary follows the committed member rename.
+    pub(crate) fn rename_folded(&mut self, old: &str, new: &str) {
+        if let Some(at) = self.folded.iter().position(|(name, _)| name == old) {
+            let (_, last) = self.folded.swap_remove(at);
+            if let Some((_, through)) = self.folded.iter_mut().find(|(name, _)| name == new) {
+                *through = through.zip(last).map(|(a, b)| a.max(b));
+            } else {
+                self.folded.push((new.to_owned(), last));
+            }
+        }
+    }
+
     /// Whether member `name`'s requests from `from` to `to` are all still
     /// there: yes for a member with none folded, and for a span that starts
     /// at or after the newest request of theirs a fold took. A member whose
