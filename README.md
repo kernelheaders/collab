@@ -31,18 +31,18 @@ collab is for developers who want several agents on one project, with
 review and a record of each decision. One group can use Claude Code,
 OpenAI and Antigravity members together.
 
-In the [tern](https://github.com/stencil-hq/tern-sdk) terminal, the stream is a chat:
+In the [Tern](https://github.com/stencil-hq/tern-sdk) terminal, the stream is a chat:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screens/tern-dark.png">
-  <img alt="collab in tern: two members answer the person, with a test, an edit's diff and their turns" src="assets/screens/tern-light.png">
+  <img alt="Two members working in Tern" src="assets/screens/tern-light.png">
 </picture>
 
 In other terminals, the same group shows one line for each event:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screens/terminal-dark.png">
-  <img alt="collab in a terminal: the same stream, a line each, with the edit's diff" src="assets/screens/terminal-light.png">
+  <img alt="The same work in the terminal" src="assets/screens/terminal-light.png">
 </picture>
 
 ## Requirements
@@ -106,9 +106,24 @@ directory: members edit the same files and commit without review. collab
 keeps that choice and does not ask again. Esc exits. When git cannot add
 a member's worktree, that member works in the directory itself.
 
-Members start on your first message. `@name` writes to one member, and
-`!@name` interrupts it first. `$ cargo nextest run` runs a command yourself in
+Members start on your first message. `@name` writes to one member.
+`!@name` interrupts it first. `$ cargo nextest run` runs the command in
 the main checkout.
+
+### Follow a turn
+
+- The turn receipt shows elapsed time and, when known, tokens and cost.
+  It does not estimate a dollar cost for subscription or quota usage.
+  An OpenAI receipt counts the turn's requests, not its suggestion or
+  `/btw` requests.
+- After 20 seconds without progress, the member line shows what collab
+  knows. An OpenAI retry can show the reason and a countdown. Other
+  providers can show a general wait message. Work may still be running.
+- Below the stream, collab shows up to three recent prompt suggestions,
+  one line each. Tab takes the newest when the draft is empty. In Tern,
+  click a suggestion to take it. Both take the complete first line even
+  if the label is shorter. A member's suggestion disappears when you
+  write to that member or it starts a new turn.
 
 ## A task from start to end
 
@@ -124,8 +139,8 @@ the main checkout.
 3. **Work.** The member edits its worktree and commits on its branch.
    Before it hands in the task, it rebases its branch on the main branch.
 4. **Done.** The member calls `done` with a note. collab runs the
-   project's check (see [Data and maintenance](#data-and-maintenance)) on that commit
-   in a separate worktree, and the task's `$ command` accept lines. If a
+   [project check](#data-and-maintenance) and the task's `$ command` lines
+   on that commit in a separate worktree. If a
    check fails, the task goes back to the owner with the output. A new
    project has no check: put the project's check command in the `check`
    file. If that file is missing or empty and the task has no
@@ -161,14 +176,17 @@ in the Members window:
   and every member's turn has ended, collab wakes the advisor once to
   report to you what changed, what you need to do and what remains.
 
-`/role @name none` removes the role. A large task starts in plan mode:
-the member writes a plan, another member reviews it, and then you
-approve it in My Messages or send `@name re://123 approved` for plan
-123. A pending approval stays available after a chat reply or restart.
-The member changes files only after your approval. The advisor answers
-`design` posts. Collab does not require one. A project can ask for one
-in its own instructions (`AGENTS.md`); collab's own project asks for one
-before a member changes a wire format, stored data or a prompt.
+`/role @name none` removes the role. Work that needs multiple commits
+or changes in multiple areas starts in plan mode. The member
+writes a plan. Another member reviews it. Approve it in My Messages or
+send `@name re://123 approved` for plan 123. A pending approval stays
+available after a chat reply or restart. The member changes files only
+after your approval. For one-step permission, such as permission to
+push, the member asks you directly instead of submitting a plan.
+
+The advisor answers `design` posts. A project can require one in its
+own instructions (`AGENTS.md`). The collab project requires one before
+a member changes a wire format, stored data or a prompt.
 
 `/keep 12` keeps message 12 as a standing decision. Each member reads it
 from its next start.
@@ -211,8 +229,10 @@ paste. You can also sign in on your own computer and copy
 with mode 0600.
 
 An OpenAI member sends its instructions, with your `~/.claude/CLAUDE.md`,
-and the repository content that it reads to OpenAI. It has a shell and
-`apply_patch`, with no terminal input.
+and the repository content that it reads to OpenAI. If the response
+stream stops unexpectedly, collab can retry from the committed state
+without repeating a completed tool call. It does not retry this way
+after a provider-side tool starts in that response.
 
 **Antigravity.** collab uses the unmodified Antigravity CLI through ACP
 (`agy acp`). It does not read or copy your Google credentials. Sign in
@@ -238,10 +258,8 @@ as the same user and can change its permissions. If the hook fails,
 Antigravity can allow some writes in its own worktree and temporary
 directories without asking. The hook is not a sandbox. With a broken
 hook, file edits and MCP calls have not been verified.
-On Linux, a live test checked startup, hook denials, permission cards,
-collab tools, `/stop`, effort changes and session resume. The account
-listed only one model, so the test did not check model changes. A live
-Windows test checked startup and hook denials.
+Live Antigravity model switching was not verified. See the
+[verification notes](docs/verification.md) for the scope of the tests.
 
 **Models.** `/model @alice openai/gpt-6.2-astra` moves alice to an OpenAI
 model. `/model @alice sonnet` moves her to a Claude model. `/model @alice`
@@ -267,22 +285,29 @@ Members work with the group through collab's tools:
 
 | Tool | What it does |
 | --- | --- |
-| `read` | the new messages, who is online and the board |
+| `read` | read new messages, online members and the board |
 | `post` | send a message to the group; `@name` wakes a member |
-| `task`, `claim`, `drop` | add, take or give back a task |
+| `task`, `task_accept` | add a task or replace its accept criteria |
+| `claim`, `drop` | take a task or give it back |
 | `done`, `review`, `ready` | hand in a task, review one, merge an approved branch |
+| `restart`, `title` | request a restart or name the session |
 | `poll`, `vote` | ask the group to decide between options |
 | `metric` | record a measurement on a task |
-| `query` | read the group's history with one SQL `SELECT` |
+| `query` | read the group's history with one SQL `SELECT` or `WITH … SELECT` |
 | `move_lines` | move a block of lines between files, byte for byte |
+| `plan_mode` | enter plan mode in OpenAI or Antigravity |
+| `wait` | wait for updates when you joined from a separate client |
 
 `query` can read these tables: `messages`, `tasks`, `polls`, `metrics`,
-`turns`, `openai_requests`, `openai_spend_summary` and
-`openai_session_summary`.
+`turns`, `openai_requests`, `openai_spend_summary`,
+`openai_session_summary` and `renames`.
 
 A Claude Code member also has Bash, Read, Edit, Write, plan mode, web
 search and fetch, and skills. `COLLAB_TOOLS=default` gives Claude Code's
 full set. `ENABLE_CLAUDEAI_MCP_SERVERS=true` adds your claude.ai connectors.
+
+An OpenAI member has a shell and `apply_patch`, with no terminal input.
+It uses collab's `plan_mode` tool.
 
 An Antigravity member has the CLI's file, search and shell tools, and
 collab's group tools except `move_lines`. collab blocks Antigravity
@@ -305,12 +330,12 @@ remove `collab:antigravity:run_command` from the group's `allowed` file.
 In `auto` or `acceptEdits`, an Antigravity member edits files in its own
 worktree without a card, as a Claude Code member does. In `default` it
 asks on a card. The group's rules still apply.
-When a Claude Code member edits a file of yours in the data directory (`check`,
-`check-timeout`, `rules`, `roles`, `allowed`, `DESIGN.md`) with Edit or
-Write, collab asks you on the same card and shows the change; a yes allows
-that one edit only. An Antigravity member also needs your one-time
-approval to edit one of these files with `edit_file` or `write_file`.
-An OpenAI member cannot edit these files.
+The protected files in the data directory are `check`, `check-timeout`,
+`rules`, `roles`, `allowed` and `DESIGN.md`. A Claude Code member needs
+one-time approval to edit one of these files with Edit or Write. The
+card shows the change. An Antigravity member needs one-time approval
+with `edit_file` or `write_file`. An OpenAI member cannot edit these
+files.
 
 ### MCP servers
 
@@ -334,19 +359,23 @@ For an address, `add` prompts for an optional bearer token without echoing
 it. The transport is Streamable HTTP. Use HTTPS, or HTTP with a numeric
 loopback address for local tests.
 
-For a command after `--`, `add` resolves the program to an absolute path and
-shows the path and each argument. The command runs on this machine with your
-permissions and no sandbox. Your approval fixes the path, not the contents
-of the file. Collab starts no shell. On Windows, `add` refuses a `.cmd` or
-`.bat` file: name the program it runs. The process works in the server's
-own directory of collab's, `NAME.run`, not in the repository. Every process
-of the server uses this one directory, at `add` and for every member, and
-its files stay between processes. On Unix, the directory must be yours with
-mode 0700. `remove` deletes it only when it is empty, and otherwise says where
-the files are. `add` refuses a name whose directory holds files. It gets only a short list of
-variables from collab's environment (on Unix: `PATH`, `HOME`, `USER`,
-`LOGNAME`, `SHELL`, `TERM`, `LANG`, `TMPDIR`) and each `--env` variable. Collab
-asks for each `--env` value at a hidden prompt and saves it like a token.
+For a command after `--`, `add` resolves the program to an absolute path
+and shows the path and each argument. The command runs on this machine
+with your permissions and no sandbox. Your approval fixes the path, not
+the contents of the file. collab starts no shell. On Windows, `add`
+refuses a `.cmd` or `.bat` file. Name the program that the script runs.
+
+Each local server has one working directory, `NAME.run`, in collab's
+personal MCP directory. Discovery and all members use this directory,
+not the repository. Its files stay between processes. On Unix, you
+must own the directory and its mode must be 0700. `remove` deletes it
+only when it is empty. Otherwise it reports where the files remain.
+`add` refuses a name whose directory holds files.
+
+The server gets a short list of variables from collab's environment
+(on Unix: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `LANG`,
+`TMPDIR`) and each `--env` variable. collab asks for each `--env` value
+at a hidden prompt and saves it like a token.
 
 A command runs only at `add`, to list its tools, and for a call that you
 approved. Each member gets its own process for each server, and the process
@@ -355,26 +384,28 @@ the member is removed or renamed, and when collab closes. It also ends when
 a call fails or stops in a way that leaves the server's state unknown.
 After `remove`, the process ends at the next MCP step: a call or a new
 conversation. A new process loses what the earlier one kept in memory; the
-files in its directory stay. If the member
-called the server before, the first result from the new process says so. A server that ignores the end of
-its input can stay alive if collab stops suddenly. Collab has not measured
-local servers on macOS or Windows yet.
+files in its directory stay. If the member called the server before,
+the first result from the new process says so. A server that ignores
+the end of its input can stay alive if collab stops suddenly. Local
+servers have not been measured on macOS or Windows.
 
 New servers and newly approved tools appear only in a new conversation. To
 start one for a member, type `/clear @name` in collab. `/restart` continues
 the old conversation without them. Removing a server or losing approval
-for a tool blocks later calls from existing conversations too. `collab doctor` connects to check tool definitions without
-calling tools. It reports each server by name and tells you when definitions
-have changed. To review and approve them again, remove the server and add it
-back. For a command, `collab doctor` checks that the saved program can still
-run. It does not start the program.
+for a tool blocks later calls from existing conversations too.
+`collab doctor` connects to remote servers to check tool definitions
+without calling tools. It names each server and reports changed
+definitions. To review and approve them again, remove the server and
+add it back. For a local server, `collab doctor` checks the saved
+program without starting it.
 
 An OpenAI member calls a tool as `mcp__<server>__<tool>`. Claude Code and
 Antigravity members get the tools from collab's own MCP server, so Claude
-Code shows `mcp__collab__<server>__<tool>`. The server address and token stay
-in collab: collab sends every request and runs every command itself. A member does not get a tool
-whose full name is longer than 64 characters. `collab doctor` names each
-such tool.
+Code shows `mcp__collab__<server>__<tool>`. The server address and
+token stay in collab. collab sends each request and runs each command.
+A member does not get a tool whose full name is longer than 64
+characters. `collab doctor` names each such tool. Tool call lines and
+approval cards show the server and tool name.
 
 Calls ask for your approval by default, even in `auto`. The card shows the full
 destination and the data to send. It controls whether collab sends the data,
@@ -391,14 +422,13 @@ process or a restart can still use it if the old, approved definition returns.
 Run `collab mcp-server revoke NAME TOOL` before you restart or use another
 Collab process. If another settings change holds the lock, try again when it ends.
 An unknown result can bring back the card with a warning before another call.
-On an Antigravity member, a card that you do not answer in 170 seconds closes,
-and collab sends nothing: Antigravity 1.5.30 ends a tool call after 180
-seconds. Plan mode, subagents and `/btw` do not call these
-tools. If collab stops while a call runs, it does not send the call again:
-the member reads the result or that the result is unknown. Collab does not
-support servers from repository files or a server's
-own requests, resources and prompts. The member rules that protect your
-settings are not an operating system sandbox.
+On an Antigravity member, a card that you do not answer in 170 seconds
+closes without sending the call. Plan mode, subagents and `/btw` do not
+call these tools. If collab stops while a call runs, it does not send
+the call again. The member reads the saved result or sees that the
+result is unknown. The personal MCP integration does not accept servers
+from repository files. It does not support server requests, resources
+or prompts. The member rules are not an operating system sandbox.
 
 Claude Code and Antigravity members also keep the MCP servers in their own
 settings. Collab does not change those servers or show a card for them.
@@ -436,31 +466,22 @@ This check is not a sandbox. It does not pin scripts called by launch files
 or prevent changes between Collab's check and the provider's read. A new
 prompt after a change is a warning, not a guarantee about what will run.
 
-Collab 0.4.1–0.4.7 used the same Claude Code headless launch without this
-check. The behavior was reproduced only with Collab 0.4.7 and Claude Code
-2.1.345: a repository MCP server and a startup hook ran without a trust
-prompt. In a separate Antigravity 1.5.29 test, a server from the user profile
-started when the ACP session opened. A repository server and hooks started
-after the first prompt, without an ACP permission request. These tests
-showed process startup, not permission to call an individual MCP tool.
+Older collab releases did not check these launch files. The recorded
+tests verified process startup, not permission to call an individual
+MCP tool.
 
 ## Commands and keys
 
-`/help` shows the full list in collab.
+`/help` shows the command list and key reference in collab.
 
 For an Antigravity member, `/context` shows the reported context total,
 not a breakdown by category. Antigravity does not support
 `/rewind` or `/btw`, and collab does not list its background jobs.
-Collab compacts an Antigravity member at the same thresholds as other
-members, and `/compact @name` works, when the session advertises
-`/compact`. `agy` also has its own automatic compaction; its threshold
-is not known. Collab verified that the member brief, MCP tools and hooks
-still work after an Antigravity compaction.
-In one long task with default settings, `agy` 1.5.29 reached 333–341 K
-input tokens per request in the CLI, in plain ACP and in a collab member,
-without compacting during the turn.
-To keep it smaller, split long work into smaller tasks, or run
-`/compact @name` between turns.
+collab can compact an Antigravity member at the same thresholds as
+other members if its session advertises `/compact`. `/compact @name`
+also works between turns with that support. The threshold for `agy`'s
+own compaction is unknown. Split long work into smaller tasks or
+compact between turns to limit context growth.
 
 | Command | What it does |
 | --- | --- |
@@ -472,15 +493,22 @@ To keep it smaller, split long work into smaller tasks, or run
 | `/merge @name` | fast-forward the main checkout to a member's ready commit |
 | `/stop @name` | interrupt a member; `@all` everyone; `$` your own commands |
 | `/compact @name`, `/context @name` | compact a member's context; show context use |
-| `/clear`, `/rewind @name` | start members on new conversations and drop the open, claimed and scheduled tasks (`/clear @name`: that member only, tasks stay); take one back to an earlier message |
+| `/clear` | clear the stream and start fresh conversations; drop open, claimed and scheduled tasks |
+| `/clear @name` | start one fresh conversation; keep all tasks |
+| `/rewind @name` | take a conversation back to before an earlier message; keep the files |
 | `/model @name M`, `/effort @name L`, `/role @name R` | set a member's model, effort or role |
 | `/btw @name Q` | ask a member a private side question, also during its turn |
-| `/spawn name`, `/kill @name`, `/rename @ann bea` | add, remove or rename a member |
-| `/login [platform]`, `/logout openai --chatgpt` or `--api-key` | show provider sign-in options; sign out of ChatGPT or remove the saved key |
+| `/spawn name`, `/kill @name` | add or remove a member |
+| `/rename @ann bea` | rename a member |
+| `/rename title`, `/rename -` | name the session or clear its title |
+| `/login [platform]` | show provider sign-in options |
+| `/logout openai` | show how to sign out of ChatGPT or remove the saved API key |
 | `/pause`, `/resume` | send members nothing new; then send what waited |
 | `/restart` | rebuild collab (in its own repository) and start the members again |
 | `/spend`, `/tape` | open Spend; open the Work Tape of calls and task stages |
-| `/export 12`, `/copy`, `/uses` | write task 12's thread to markdown; copy from a message; show command use |
+| `/export 12`, `/export` | write task 12's thread or all messages to Markdown |
+| `/copy`, `/uses` | copy from a message or show command use |
+| `/help` | open this command and key reference |
 | `/quit` | stop all members and leave, without asking |
 
 | Key | What it does |
@@ -488,22 +516,44 @@ To keep it smaller, split long work into smaller tasks, or run
 | Enter | send; Alt+Enter or Ctrl+J adds a new line |
 | ↑ ↓, Ctrl+R | go through or search what you sent |
 | Alt+↑ | take back your newest message that no member has, to edit it |
-| Tab | complete the selected `/` command or `@` name |
-| Esc | close a panel, or clear the message |
-| Ctrl+T, Ctrl+O, Ctrl+B | the task board, the members, the branches |
-| Ctrl+P, Ctrl+G | My Messages; the oldest message for you in the stream |
+| Tab | complete a command or name; with an empty main draft, take the newest suggestion |
+| Esc | close a panel, clear a visible Tern address chip, or clear the draft |
+| Ctrl+T, Ctrl+O | open the task board or Members |
+| Ctrl+B | open Branches in the terminal front end |
+| Ctrl+P | open or close My Messages |
+| Ctrl+G | jump to the oldest mention; in a nonempty Tern draft, open the draft editor |
 | Ctrl+F | show all, only the group, or one member |
 | Ctrl+Y, Ctrl+A, Ctrl+N | allow once, always allow when supported, or deny a permission request |
-| Ctrl+D | with nothing written, ask to close: the working members and the usage; Ctrl+D again closes, Esc goes back. In tern, Exit asks the same |
+| Ctrl+D | with an empty draft, ask to close; Ctrl+D again closes and Esc goes back |
 | Ctrl+C | while collab closes, leave without waiting for the members |
 
 ## Screens and shells
 
-In tern (`TERM_PROGRAM=tern`), each panel is a tern window. In other
-terminals, collab draws the same panels itself. `COLLAB_MOUSE=0` gives
-the mouse to the terminal.
+In Tern (`TERM_PROGRAM=tern`), collab uses Tern's own panels. In other
+terminals, collab draws its own panels. Set `COLLAB_MOUSE=0` to disable
+mouse capture in collab's terminal front end.
 
-Tern can reopen a saved group after it restarts, but not after you exit Collab or if you started it with `COLLAB_HOME`, an OpenAI connection override, or options other than `--members`.
+- Tern shows an address chip for a leading `@all`, or for a leading
+  `@name` when that member is the only recipient.
+  A draft such as `@ann @bob` shows a recipient summary instead.
+  When the chip is visible, press Esc or click its close button to
+  clear the address without clearing the rest of the draft.
+- The Tern tray, Members and Tape put permission requests first, then
+  failures that need attention, then working members. Idle, queued and
+  exited members come after those. Equal priorities keep the group
+  order. Tray cards can show a short reason for a failure.
+- Tern's Spend summary shows totals in three tiles. Member notices stay
+  visible between tool calls. Buttons with a supported shortcut show
+  its key. Exit opens the same confirmation as Ctrl+D. Poll and effort
+  colors follow the active theme.
+- collab follows Tern's 12-hour clock setting when Tern reports it.
+  Tern can pace the display of streaming replies when it supports that
+  feature. collab does not redraw a hidden pane while Tern reports it
+  hidden.
+- Tern can reopen a saved group after Tern restarts. It does not reopen
+  a group you exited, or one started with `COLLAB_HOME`, an OpenAI
+  connection override, or overrides other than `--members`. This was
+  verified on Linux, not macOS or Windows.
 
 From another shell in the same directory, or in a subdirectory, you can
 work with the running group:
@@ -527,13 +577,17 @@ data directory change the group:
 
 - `check`: one shell line that runs on each `done`, for example
   `cargo fmt --check && cargo nextest run`.
-- `check-timeout`: the total time in seconds for the project's check and all `$ command` lines of one `done` (default: 600).
+- `check-timeout`: the total time in seconds for the project's check
+  and all `$ command` lines of one `done` (default: 600).
 - `env/<name>`: `KEY=VALUE` lines for one member's environment, from its
   next start.
 - `roles`: the members' roles, as `/role` sets them.
 
 `/restart` starts the members again; each keeps its conversation and
-tasks. `collab retention` shows old OpenAI data that it can remove from a
+tasks. When a Claude Code member resumes, collab removes duplicate
+launch settings from the session environment files it manages. If a
+shell launch still fails with `E2BIG`, collab shows a notice.
+`collab retention` shows old OpenAI data that it can remove from a
 stopped group; only `--apply` removes it ([docs](docs/openai-usage.md)).
 
 ## Development
@@ -546,7 +600,7 @@ cargo fmt --check && cargo nextest run && cargo clippy --all-targets -- -D warni
 ```
 
 - `collab screen [SCENE]` draws the screen with made-up data.
-- `tests/shots/run.sh` takes tern screenshots; it needs `tern`.
+- `tests/shots/run.sh` takes Tern screenshots; it needs `tern`.
 - `tests/tui.sh STEPS` drives the terminal UI in tmux.
 - `cargo run --release --example bench` measures runtime cost.
 - `cargo nextest run --test real --run-ignored only` makes live Claude
@@ -554,7 +608,7 @@ cargo fmt --check && cargo nextest run && cargo clippy --all-targets -- -D warni
 
 The screenshots above come from `tests/shots/readme.txt` (`PERSON=you`,
 `REPO=acme/parser`, `SCALE=2`, `THEME=dark` or `light`). Add
-`UI=terminal` only for the terminal screenshot; leave it unset for tern.
+`UI=terminal` only for the terminal screenshot. Leave it unset for Tern.
 
 ## License
 
