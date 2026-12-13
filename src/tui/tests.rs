@@ -4860,6 +4860,22 @@ impl crate::harness::Harness for Suggests {
 }
 
 #[test]
+fn stop_all_remains_clickable_beside_a_pending_question() {
+    let mut app = staged("question").unwrap();
+    let id = app.questions[0].id;
+    app.agents[0].run_on(Box::new(Suggests(Default::default())));
+    app.agents[0].status = Status::Working;
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| app.draw(f)).unwrap();
+    assert!(buffer_text(term.backend().buffer(), false).contains("■ Stop all"));
+    let stop = app.layout.hits.borrow().iter().find(|(_, msg)| matches!(msg, tsp::Msg::StopAll)).unwrap().0;
+    app.handle(Ev::Click(stop.x, stop.y));
+    assert!(app.agents[0].stopped);
+    app.refresh_questions();
+    assert_eq!(app.questions[0].id, id);
+}
+
+#[test]
 fn unfinished_tool_bands_close_at_the_end_of_work() {
     for end in ["turn", "exit", "stop"] {
         let mut app = App::offline(&["alice", "bob"]);

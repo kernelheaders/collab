@@ -23,6 +23,8 @@ pub(super) enum Action {
     Toggle(usize),
     EditOther,
     Other(String),
+    SaveOther,
+    BackOther,
     Send,
     Close,
 }
@@ -119,6 +121,12 @@ impl App {
                 }
                 answer.other = text;
             }
+            Action::SaveOther | Action::BackOther if state.edit.as_ref().is_some_and(|(who, at, _)| (*who, *at) == (id, page)) => {
+                if let Some((_, _, mut prompt)) = state.edit.take().filter(|_| matches!(action, Action::SaveOther)) {
+                    self.question_action(id, page, Action::Other(prompt.take()));
+                }
+                self.question_drafts.follow.set(true);
+            }
             Action::Send | Action::Close => {
                 let answers = matches!(action, Action::Send).then_some(draft.answers.as_slice());
                 match self.hub.answer_question(id, &self.opts.human, answers, true) {
@@ -153,12 +161,8 @@ impl App {
         let last = card.questions[page].options.len();
         if let Some((_, _, prompt)) = &mut self.question_drafts.edit {
             match key.code {
-                KeyCode::Esc => self.question_drafts.edit = None,
-                KeyCode::Enter if key.modifiers.is_empty() => {
-                    if let Some((id, n, mut prompt)) = self.question_drafts.edit.take() {
-                        self.question_action(id, n, Action::Other(prompt.take()));
-                    }
-                }
+                KeyCode::Esc => self.question_action(id, page, Action::BackOther),
+                KeyCode::Enter if key.modifiers.is_empty() => self.question_action(id, page, Action::SaveOther),
                 KeyCode::Enter => prompt.insert_str("\n"),
                 KeyCode::Left => prompt.left(),
                 KeyCode::Right => prompt.right(),
@@ -211,7 +215,6 @@ impl App {
         if area.width < 12 || area.height < 6 {
             return;
         }
-        self.layout.hits.borrow_mut().clear();
         let state = &self.question_drafts;
         let draft = state.drafts.get(&card.id);
         let page = draft.map_or(0, |d| d.page);
@@ -263,16 +266,33 @@ impl App {
                 rows.extend(wrap(&a.other, room - 2).into_iter().map(|row| (Line::raw(format!("  {row}")), Some(Action::EditOther))));
             }
         }
-        let mut footer = Vec::new();
-        if editing.is_none() {
-            if page > 0 {
-                footer.push(("← Prev", Action::Go(page - 1)));
-            }
-            if page + 1 < card.questions.len() {
-                footer.push(("Next →", Action::Go(page + 1)));
-            }
-            footer.extend([("Send (s)", Action::Send), ("Close (Esc)", Action::Close)]);
-        }
+        let compact = room < 14;
+        let footer = if editing.is_some() {
+            [Some(("Save", Action::SaveOther)), Some(("Back", Action::BackOther)), None, None]
+        } else {
+            let [prev, next, send, close] = if compact { ["Prev", "Next", "Send", "Close"] } else { ["← Prev", "Next →", "Send (s)", "Close (Esc)"] };
+            [
+                page.checked_sub(1).map(|at| (prev, Action::Go(at))),
+                (page + 1 < card.questions.len()).then_some((next, Action::Go(page + 1))),
+                Some((send, Action::Send)),
+                Some((close, Action::Close)),
+            ]
+        };
+        let (mut x, mut y) = (0, 0);
+        let gap = if compact { 1 } else { 2 };
+        let buttons = footer.map(|item| {
+            item.map(|(label, action)| {
+                let w = label.chars().count();
+                if x + w > room {
+                    x = 0;
+                    y += 1;
+                }
+                let button = (x as u16, y as u16, w as u16, label, action);
+                x += w + gap;
+                button
+            })
+        });
+        let button_rows = y + 1;
         let keys = if editing.is_some() {
             "Enter saves · Esc goes back"
         } else if self.questions.len() > 1 {
@@ -284,15 +304,17 @@ impl App {
         if let Some(error) = draft.and_then(|d| d.error.as_deref()) {
             footer_rows.extend(wrap(error, room));
         }
-        let extra = footer_rows.len() + usize::from(!footer.is_empty()) + 2;
-        let height = (rows.len() + extra).min(area.height as usize) as u16;
+        let help_rows = footer_rows.len().min(area.height as usize - button_rows - 3);
+        let extra = button_rows + help_rows;
+        let height = (rows.len() + extra + 2).min(area.height as usize) as u16;
         let rect = Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height);
+        self.layout.hits.borrow_mut().retain(|(hit, msg)| matches!(msg, tsp::Msg::StopAll) && !hit.intersects(rect));
         let title = format!(" @{} asks · {}/{} ", card.member, page + 1, card.questions.len());
         f.render_widget(Clear, rect);
         let block = Block::default().borders(Borders::ALL).title(hint(&title, width - 2));
         let inner = block.inner(rect);
         f.render_widget(block, rect);
-        let body = (inner.height as usize).saturating_sub(extra - 2).max(1);
+        let body = inner.height as usize - extra;
         let max = rows.len().saturating_sub(body);
         let mut top = state.top.get().min(max);
         if editing.is_some() {
@@ -312,19 +334,13 @@ impl App {
             f.set_cursor_position(Position::new(inner.x + caret.0 as u16, inner.y + (caret.1 - top) as u16));
         }
         let foot_y = inner.y + body as u16;
-        let mut x = inner.x;
-        for (label, action) in &footer {
-            let w = (label.chars().count() as u16).min(inner.right().saturating_sub(x));
-            if w == 0 || foot_y >= inner.bottom() {
-                break;
-            }
-            let r = Rect::new(x, foot_y, w, 1);
-            f.render_widget(Line::styled(*label, accent), r);
-            self.hit(r, tsp::Msg::Question(card.id, page, action.clone()));
-            x = (x + w + 2).min(inner.right());
+        for (x, y, w, label, action) in buttons.into_iter().flatten() {
+            let r = Rect::new(inner.x + x, foot_y + y, w, 1);
+            f.render_widget(Line::styled(label, accent), r);
+            self.hit(r, tsp::Msg::Question(card.id, page, action));
         }
-        let y = foot_y + u16::from(!footer.is_empty());
-        for (i, line) in footer_rows.into_iter().take(inner.bottom().saturating_sub(y) as usize).enumerate() {
+        let y = foot_y + button_rows as u16;
+        for (i, line) in footer_rows.into_iter().take(help_rows).enumerate() {
             f.render_widget(Line::styled(line, muted), Rect::new(inner.x, y + i as u16, inner.width, 1));
         }
     }
@@ -336,9 +352,13 @@ mod tests {
     use crate::runtime::hub::Ask;
 
     fn card(app: &mut App) -> (i64, std::sync::mpsc::Receiver<crate::runtime::hub::Posted>) {
+        let questions = serde_json::from_str::<Vec<_>>(include_str!("question-example.json")).unwrap();
+        open(app, questions)
+    }
+
+    fn open(app: &mut App, questions: Vec<crate::store::questions::Question>) -> (i64, std::sync::mpsc::Receiver<crate::runtime::hub::Posted>) {
         let (tx, rx) = std::sync::mpsc::channel();
         app.hub.set_listener(tx);
-        let questions = serde_json::from_str::<Vec<_>>(include_str!("question-example.json")).unwrap();
         let Ask::Sent(id) = app.hub.open_question("ann", &questions, || false).unwrap() else { panic!("question not sent") };
         app.posted(rx.try_recv().unwrap());
         (id, rx)
@@ -352,6 +372,58 @@ mod tests {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         term.draw(|f| app.draw(f)).unwrap();
         buffer_text(term.backend().buffer(), false)
+    }
+
+    #[test]
+    fn narrow_question_footer_and_other_editor_accept_mouse_input() {
+        let mut app = App::offline(&["ann"]);
+        let fixture = || serde_json::from_str::<Vec<crate::store::questions::Question>>(include_str!("question-example.json")).unwrap();
+        let mut questions = fixture();
+        let mut third = fixture().remove(0);
+        third.header = "Third".into();
+        questions.push(third);
+        let (id, rx) = open(&mut app, questions);
+        let click = |app: &mut App, matches: fn(&Action) -> bool| {
+            let position = app
+                .layout
+                .hits
+                .borrow()
+                .iter()
+                .find_map(|(r, msg)| match msg {
+                    tsp::Msg::Question(_, _, action) if matches(action) => Some((r.x, r.y)),
+                    _ => None,
+                })
+                .expect("missing question button");
+            app.handle(Ev::Click(position.0, position.1));
+        };
+        draw(&app, 26, 18);
+        click(&mut app, |a| matches!(a, Action::Go(1)));
+        for (w, h) in [(26, 18), (12, 6)] {
+            let text = draw(&app, w, h);
+            assert!(["Prev", "Next", "Send", "Close"].iter().all(|label| text.contains(label)), "{text}");
+        }
+        click(&mut app, |a| matches!(a, Action::Go(0)));
+        draw(&app, 26, 18);
+        click(&mut app, |a| matches!(a, Action::Go(1)));
+        app.scroll_question(100);
+        draw(&app, 26, 18);
+        click(&mut app, |a| matches!(a, Action::EditOther));
+        app.handle(Ev::Paste(" Keep this ".into()));
+        draw(&app, 26, 18);
+        click(&mut app, |a| matches!(a, Action::SaveOther));
+        assert_eq!(app.question_drafts.drafts[&id].answers[1].other, " Keep this ");
+        draw(&app, 26, 18);
+        click(&mut app, |a| matches!(a, Action::EditOther));
+        app.handle(Ev::Paste("discard".into()));
+        draw(&app, 26, 18);
+        click(&mut app, |a| matches!(a, Action::BackOther));
+        assert_eq!(app.question_drafts.drafts[&id].answers[1].other, " Keep this ");
+        draw(&app, 26, 18);
+        click(&mut app, |a| matches!(a, Action::Send));
+        assert!(rx.try_recv().is_err());
+        draw(&app, 26, 18);
+        click(&mut app, |a| matches!(a, Action::Close));
+        assert_eq!(rx.try_recv().unwrap().body, format!("The user closed question #{id} without an answer."));
     }
 
     #[test]
