@@ -33,7 +33,11 @@ pub enum Merged {
 /// it marked ready if it did, and posts the merge notice: the screen's
 /// /merge and a ready notice, under the screen or `collab serve`. A branch
 /// that is not ahead of it is refused, and its owner is told to rebase.
-pub fn merge(hub: &Hub, paths: &Paths, who: &str) -> Merged {
+/// `notice` is the commit a ready notice marked: it merges that commit
+/// while it is still marked, or, with no mark (a restart keeps none), while
+/// it is the branch's approved one. The person's /merge has none and
+/// merges the branch's tip when nothing is marked.
+pub fn merge(hub: &Hub, paths: &Paths, who: &str, notice: Option<&str>) -> Merged {
     let branch = format!("collab/{who}");
     let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&paths.root).args(args).output();
     let head =
@@ -44,7 +48,26 @@ pub fn merge(hub: &Hub, paths: &Paths, who: &str) -> Merged {
     let Some(base) = head(git(&["rev-parse", "--abbrev-ref", "HEAD"])).filter(|b| b != "HEAD") else {
         return Merged::Not("the main checkout is not on a branch".into());
     };
-    let marked = hub.ready_at(who);
+    let mark = hub.ready_at(who);
+    // a ready notice merges its own commit, never the branch's tip
+    let marked = match notice {
+        None => mark,
+        // the same notice again: its commit is in already
+        Some(sha) if head(git(&["merge-base", "--is-ancestor", sha, "HEAD"])).is_some() => return Merged::Not(String::new()),
+        // a later mark, whose own notice comes after this one
+        Some(sha) if mark.as_deref().is_some_and(|m| m != sha) => return Merged::Not(String::new()),
+        // no mark, as after a restart: the approval kept in the store
+        Some(sha) if mark.is_none() && hub.approved_at(who).as_deref() != Some(sha) => {
+            let _ = hub.notice_to(
+                "merge",
+                &format!("@{who} {branch} was not merged: {} is not its approved commit now. Call ready again.", &sha[..sha.len().min(7)]),
+                Some(who),
+                About { sha: Some(sha.to_owned()), ..About::of(who, None, Some("merge.fail")) },
+            );
+            return Merged::Not(String::new());
+        }
+        Some(sha) => Some(sha.to_owned()),
+    };
     let target = marked.clone().unwrap_or_else(|| branch.clone());
     // an amend or rebase after the mark leaves the marked commit off the branch
     if marked.is_some() && head(git(&["merge-base", "--is-ancestor", &target, &branch])).is_none() {
@@ -117,7 +140,8 @@ pub fn merge_on_ready(hub: Arc<Hub>, paths: Paths) -> io::Result<thread::JoinHan
                 && let Some(who) = p.about.actor.as_deref()
             {
                 let Some(_work) = hub.admit() else { break };
-                match merge(&hub, &paths, who) {
+                // a ready notice has its commit; one without merges nothing
+                match merge(&hub, &paths, who, Some(p.about.sha.as_deref().unwrap_or_default())) {
                     Merged::Not(why) | Merged::Failed(why) if !why.is_empty() => crate::log!("collab: merge @{who}: {why}"),
                     _ => {}
                 }

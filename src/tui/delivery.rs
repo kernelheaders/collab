@@ -210,12 +210,13 @@ impl App {
                 self.read_task_verdict(task, p.id);
             }
         }
-        // a branch marked ready (its work approved) is merged at once
+        // a branch marked ready (its work approved) is merged at once, at
+        // the commit its notice marked
         if p.author == SYSTEM
             && p.kind == "ready"
             && let Some(who) = actor(&p)
         {
-            self.merge(&format!("@{who}"));
+            self.merge(&format!("@{who}"), Some(p.about.sha.as_deref().unwrap_or_default()));
         }
         // an ask, not the notice of a failed build or a wait given up, also kind restart
         if p.author == SYSTEM

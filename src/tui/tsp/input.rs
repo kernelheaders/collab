@@ -419,7 +419,7 @@ impl App {
             }
             Msg::BranchMerge => {
                 if let Some(name) = self.branch_pick.strip_prefix("m:").map(str::to_owned) {
-                    self.merge(&format!("@{name}"));
+                    self.merge(&format!("@{name}"), None);
                     self.panel = None;
                 }
             }

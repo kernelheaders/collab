@@ -1298,6 +1298,131 @@ fn serve_merges_a_branch_marked_ready() {
     assert_eq!(g.hub.ready_at("alice"), None);
 }
 
+#[test]
+fn a_ready_notice_merges_only_the_commit_it_marked() {
+    let g = group();
+    let root = g.paths.root.clone();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(&root).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    };
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    git(&["init", "-q", "-b", "main"]);
+    git(&[&id[..], &["commit", "-q", "--allow-empty", "-m", "base"]].concat());
+    // alice commits in her own worktree, as the main checkout merges
+    let tree = tempfile::tempdir().unwrap();
+    let wt = tree.path().join("alice");
+    git(&["worktree", "add", "-q", "-b", "collab/alice", &wt.to_string_lossy()]);
+    let commit = |file: &str| {
+        std::fs::write(wt.join(file), file).unwrap();
+        let run = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&wt).args(args).status().unwrap().success());
+        run(&["add", file]);
+        run(&[&id[..], &["commit", "-q", "-m", file]].concat());
+        git(&["rev-parse", "collab/alice"])
+    };
+    let approved = commit("parser");
+    server::merge_on_ready(g.hub.clone(), Paths::new(root.clone(), g.paths.sock.clone())).unwrap();
+    let ready = |sha: &str| {
+        let about = collab::store::About { sha: Some(sha.to_owned()), ..collab::store::About::of("alice", None, None) };
+        g.hub.notice_to("ready", "@alice marked collab/alice ready to merge into main", None, about).unwrap();
+    };
+    g.hub.set_ready("alice", &approved);
+    ready(&approved);
+    let start = Instant::now();
+    while git(&["rev-parse", "main"]) != approved {
+        assert!(start.elapsed() < Duration::from_secs(10), "main did not move to the approved commit");
+        thread::sleep(Duration::from_millis(50));
+    }
+    // a second notice of the same mark, the mark gone with the merge (as
+    // after a restart, which keeps no mark): a commit made since is not
+    // approved and stays on the branch
+    let unreviewed = commit("unreviewed");
+    ready(&approved);
+    // a mark of another commit: this notice is not its own
+    g.hub.set_ready("alice", &unreviewed);
+    ready(&approved);
+    // the listener handles notices in order: one posted after them shows
+    // they are handled
+    let later = commit("later");
+    g.hub.set_ready("alice", &later);
+    ready(&later);
+    let start = Instant::now();
+    while git(&["rev-parse", "main"]) != later {
+        assert!(start.elapsed() < Duration::from_secs(10), "the last notice was not merged");
+        thread::sleep(Duration::from_millis(50));
+    }
+    // two merges, the first notice's and the last's: the stale notices
+    // merged nothing
+    let mut b = Client::join(&g, "bob");
+    let start = Instant::now();
+    let merges = loop {
+        let (t, _) = b.call("read", json!({"before": 1000}));
+        let merges: Vec<String> = t.lines().filter(|l| l.contains("merged collab/alice into main")).map(str::to_owned).collect();
+        if merges.len() >= 2 || start.elapsed() > Duration::from_secs(10) {
+            break merges;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let from = format!("({}..", &approved[..7]);
+    assert!(merges.len() == 2 && merges[1].contains(&from), "{merges:?}");
+}
+
+#[test]
+fn a_ready_notice_after_a_restart_merges_the_approved_commit_or_tells_its_owner() {
+    let g = group();
+    let root = g.paths.root.clone();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(&root).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    };
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    git(&["init", "-q", "-b", "main"]);
+    git(&[&id[..], &["commit", "-q", "--allow-empty", "-m", "base"]].concat());
+    let tree = tempfile::tempdir().unwrap();
+    let wt = tree.path().join("alice");
+    git(&["worktree", "add", "-q", "-b", "collab/alice", &wt.to_string_lossy()]);
+    let commit = |file: &str| {
+        std::fs::write(wt.join(file), file).unwrap();
+        let run = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&wt).args(args).status().unwrap().success());
+        run(&["add", file]);
+        run(&[&id[..], &["commit", "-q", "-m", file]].concat());
+        git(&["rev-parse", "collab/alice"])
+    };
+    let approved = commit("parser");
+    let unreviewed = commit("unreviewed");
+    // the approval kept in the store; the mark, kept in memory only, gone
+    // with the restart before its notice was delivered
+    g.hub.set_approved("alice", &approved).unwrap();
+    server::merge_on_ready(g.hub.clone(), Paths::new(root.clone(), g.paths.sock.clone())).unwrap();
+    let ready = |sha: &str| {
+        let about = collab::store::About { sha: Some(sha.to_owned()), ..collab::store::About::of("alice", None, None) };
+        g.hub.notice_to("ready", "@alice marked collab/alice ready to merge into main", None, about).unwrap();
+    };
+    ready(&approved);
+    // a notice of a commit that is not approved: its owner hears it
+    ready(&unreviewed);
+    // and the first again: its commit is in, so nothing is said
+    ready(&approved);
+    let mut b = Client::join(&g, "bob");
+    let start = Instant::now();
+    loop {
+        let (t, _) = b.call("read", json!({"before": 1000}));
+        let told = t
+            .lines()
+            .filter(|l| l.contains(&format!("@alice collab/alice was not merged: {} is not its approved commit now. Call ready again.", &unreviewed[..7])))
+            .count();
+        if t.contains("merged collab/alice into main") && told == 1 {
+            assert_eq!(t.matches("[merge]").count(), 2, "{t}");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{t}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(git(&["rev-parse", "main"]), approved);
+}
+
 // The branch instructions in Agent::place must work with the owner's read.
 // It omits APPROVED_END, so only the four exceptions have a signal.
 fn check_ready_rule(read: &str, needs_ready: bool) {

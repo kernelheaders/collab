@@ -7716,10 +7716,22 @@ fn a_branch_marked_ready_is_merged_at_once() {
     app.agents[0].on_turn_end(0.75, 0);
     app.hub.set_ready("alice", &marked);
     let body = "@alice marked collab/alice ready to merge into main: 1 commit(s), at x".to_owned();
-    app.posted(Posted { id: 1, author: SYSTEM.into(), kind: "ready".into(), body, mentions: Vec::new(), about: Default::default() });
+    let notice = |id| Posted {
+        id,
+        author: SYSTEM.into(),
+        kind: "ready".into(),
+        body: body.clone(),
+        mentions: Vec::new(),
+        about: About { sha: Some(marked.clone()), ..About::default() },
+    };
+    app.posted(notice(1));
     // the commit marked, not the one after it
     assert_eq!(git(&["rev-parse", "HEAD"]), marked);
     assert!(app.hub.ready().is_empty());
+    // the same notice again, its mark gone with the merge: the commit
+    // after it is not approved and stays on the branch
+    app.posted(notice(2));
+    assert_eq!(git(&["rev-parse", "HEAD"]), marked);
     // the merged task keeps the group's spend since the last merge
     let kept = app.hub.measured(<[_]>::to_vec).unwrap();
     assert!(kept.iter().any(|m| m.task == 2 && m.name == "group cost" && m.last == 0.75), "{}", kept.len());
@@ -7740,8 +7752,8 @@ fn a_branch_marked_ready_is_merged_at_once() {
     std::fs::write(dir.join("f"), "the person's").unwrap();
     app.hub.set_ready("alice", &marked);
     // its member from the notice's actor, not its text
-    let (body, about) = ("a branch marked ready".to_owned(), About::of("alice", None, None));
-    app.posted(Posted { id: 2, author: SYSTEM.into(), kind: "ready".into(), body, mentions: Vec::new(), about });
+    let (body, about) = ("a branch marked ready".to_owned(), About { sha: Some(marked.clone()), ..About::of("alice", None, None) });
+    app.posted(Posted { id: 3, author: SYSTEM.into(), kind: "ready".into(), body, mentions: Vec::new(), about });
     assert_ne!(git(&["rev-parse", "HEAD"]), marked);
     assert!(app.hub.ready().is_empty());
     let mut last = Vec::new();

@@ -363,7 +363,7 @@ impl App {
                 KeyCode::Char('m') if !ctrl => {
                     if let Some(name) = self.branch_pick.strip_prefix("m:").filter(|n| self.hub.ready().iter().any(|(r, _)| r == n)).map(str::to_owned) {
                         self.panel = None;
-                        self.merge(&format!("@{name}"));
+                        self.merge(&format!("@{name}"), None);
                     }
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.panel = None,

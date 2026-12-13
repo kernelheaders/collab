@@ -237,7 +237,7 @@ impl App {
             }
             "/export" => self.export(rest.trim()),
             "/assign" => self.assign(rest),
-            "/merge" => self.merge(rest),
+            "/merge" => self.merge(rest, None),
             "/spawn" => self.spawn(rest),
             "/kill" => self.remove(rest),
             "/rewind" => self.rewind(rest),
@@ -854,12 +854,13 @@ impl App {
 
     /// Fast-forwards the main checkout to a member's branch, as
     /// `server::merge` does; then what only the screen knows: the group's
-    /// cost and a big context compacted.
-    pub(super) fn merge(&mut self, rest: &str) {
+    /// cost and a big context compacted. `notice` is a ready notice's
+    /// commit, as `server::merge` takes it.
+    pub(super) fn merge(&mut self, rest: &str, notice: Option<&str>) {
         let Some(who) = rest.strip_prefix('@').filter(|w| !w.is_empty() && !w.contains(' ')) else {
             return self.info("/merge @name".into());
         };
-        match server::merge(&self.hub, &self.paths, who) {
+        match server::merge(&self.hub, &self.paths, who, notice) {
             server::Merged::Done { task, left } => {
                 // it stays with the merged task as its group cost
                 let group = self.spent_since_merge();
