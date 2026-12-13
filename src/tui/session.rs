@@ -160,6 +160,7 @@ pub fn run(paths: Paths, names: Vec<String>, mut opts: Options, setup: bool, res
         put_off: HashSet::new(),
         poll_at: (0, 0),
         questions: Vec::new(),
+        question_drafts: question::State::default(),
         delivery: delivery::State::new(agent_tx),
         checked: None,
         rules_said: Ok(Vec::new()),

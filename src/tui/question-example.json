@@ -1,0 +1,19 @@
+[
+    {
+        "header": "Storage",
+        "question": "Where should the build write its results?",
+        "options": [
+            {"label": "Text files", "description": "Easy to inspect and compare."},
+            {"label": "Database", "description": "Keep structured results for later analysis."}
+        ]
+    },
+    {
+        "header": "Checks",
+        "question": "Which checks should run before publishing?",
+        "multi": true,
+        "options": [
+            {"label": "Format", "description": "Check Rust formatting."},
+            {"label": "Tests", "description": "Run all three providers with fakes."}
+        ]
+    }
+]

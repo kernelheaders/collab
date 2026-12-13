@@ -109,6 +109,7 @@ impl App {
             put_off: HashSet::new(),
             poll_at: (0, 0),
             questions: Vec::new(),
+            question_drafts: question::State::default(),
             delivery: delivery::State::new(mpsc::channel().0),
             checked: None,
             rules_said: Ok(Vec::new()),
@@ -149,6 +150,13 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
         a.status = Status::Working;
     }
     match scene {
+        "question" => {
+            let (tx, rx) = mpsc::channel();
+            app.hub.set_listener(tx);
+            let questions = serde_json::from_str::<Vec<_>>(include_str!("question-example.json")).map_err(io::Error::other)?;
+            app.hub.open_question("alice", &questions, || false).map_err(io::Error::other)?;
+            app.posted(rx.try_recv().map_err(io::Error::other)?);
+        }
         "agy-model" => {
             let model = "google/gemini-4-hydrogen";
             app.picker.external_models = Some(vec![model.to_owned()]);

@@ -316,6 +316,7 @@ pub(super) enum Msg {
     /// A poll's seg in the footer bar: its card over the composer, before
     /// any other's, and its post in the stream.
     Ballot(i64),
+    Question(i64, usize, super::question::Action),
     /// Approve or Send back on a review card: the task, "ok" or "back".
     Review(i64, String),
     /// A root task's button in the Tasks sheet: plan approval delegated

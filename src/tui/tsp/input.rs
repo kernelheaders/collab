@@ -155,6 +155,7 @@ impl App {
                 self.put_off.insert(id);
             }
             Msg::Poll(id, n) => self.poll_pick(id, n),
+            Msg::Question(id, n, action) => self.question_action(id, n, action),
             Msg::Ballot(id) => {
                 let i = self.bring(id);
                 self.goto(i);

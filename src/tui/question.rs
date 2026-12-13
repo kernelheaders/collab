@@ -1,0 +1,418 @@
+// Copyright 2026 Stoolap Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cell::Cell;
+
+use super::*;
+use crate::store::questions::{Answer, PendingQuestion};
+
+#[derive(Clone, Debug)]
+pub(super) enum Action {
+    Go(usize),
+    Toggle(usize),
+    EditOther,
+    Other(String),
+    Send,
+    Close,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    active: i64,
+    drafts: HashMap<i64, Draft>,
+    cursor: usize,
+    top: Cell<usize>,
+    follow: Cell<bool>,
+    edit: Option<(i64, usize, Prompt)>,
+}
+
+#[derive(Default)]
+struct Draft {
+    page: usize,
+    answers: Vec<Answer>,
+    error: Option<String>,
+}
+
+impl State {
+    pub(super) fn retain(&mut self, cards: &[PendingQuestion]) {
+        let present = |id| cards.iter().any(|c| c.id == id);
+        self.drafts.retain(|&id, _| present(id));
+        if !present(self.active) {
+            self.active = cards.first().map_or(0, |card| card.id);
+            self.reset_cursor();
+        }
+        if self.edit.as_ref().is_some_and(|e| !present(e.0)) {
+            self.edit = None;
+        }
+    }
+
+    fn reset_cursor(&mut self) {
+        self.cursor = 0;
+        self.top.set(0);
+        self.follow.set(false);
+    }
+}
+
+impl App {
+    pub(super) fn terminal_question(&self) -> Option<&PendingQuestion> {
+        if self.questions.is_empty()
+            || self.tern
+            || self.panel.is_some()
+            || self.detail.is_some()
+            || self.sign_in.is_some()
+            || self.searching.is_some()
+            || self.tape
+            || !self.input.is_empty()
+            || !self.asks.is_empty()
+        {
+            return None;
+        }
+        self.questions.iter().find(|c| c.id == self.question_drafts.active).or_else(|| self.questions.first())
+    }
+
+    pub(super) fn question_action(&mut self, id: i64, page: usize, action: Action) {
+        let Some(card) = self.questions.iter().find(|c| c.id == id) else { return };
+        let Some(q) = card.questions.get(page) else { return };
+        let state = &mut self.question_drafts;
+        let draft = state.drafts.entry(id).or_default();
+        draft.answers.resize_with(card.questions.len(), Answer::default);
+        draft.error = None;
+        let answer = &mut draft.answers[page];
+        match action {
+            Action::Go(at) if at < card.questions.len() => {
+                state.edit = None;
+                draft.page = at;
+                state.reset_cursor();
+            }
+            Action::Toggle(n) if n < q.options.len() => {
+                if let Some(i) = answer.selected.iter().position(|&i| i == n) {
+                    answer.selected.remove(i);
+                } else {
+                    if !q.multi {
+                        answer.other.clear();
+                        answer.selected.clear();
+                    }
+                    answer.selected.push(n);
+                }
+                state.cursor = n;
+            }
+            Action::EditOther => {
+                state.cursor = q.options.len();
+                let mut prompt = Prompt::default();
+                prompt.set(answer.other.clone());
+                state.edit = Some((id, page, prompt));
+            }
+            Action::Other(text) => {
+                if !q.multi && !text.trim().is_empty() {
+                    answer.selected.clear();
+                }
+                answer.other = text;
+            }
+            Action::Send | Action::Close => {
+                let answers = matches!(action, Action::Send).then_some(draft.answers.as_slice());
+                match self.hub.answer_question(id, &self.opts.human, answers, true) {
+                    Ok(_) => self.refresh_questions(),
+                    Err(error) => draft.error = Some(error),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn question_editing(&self) -> bool {
+        self.terminal_question().is_some() && self.question_drafts.edit.is_some()
+    }
+
+    pub(super) fn paste_question(&mut self, text: &str) {
+        if let Some((_, _, prompt)) = &mut self.question_drafts.edit {
+            prompt.insert_str(text);
+        }
+    }
+
+    pub(super) fn scroll_question(&self, by: isize) {
+        let state = &self.question_drafts;
+        state.follow.set(false);
+        state.top.set(state.top.get().saturating_add_signed(by));
+    }
+
+    pub(super) fn question_key(&mut self, key: KeyEvent) -> bool {
+        let Some(card) = self.terminal_question() else { return false };
+        let id = card.id;
+        let page = self.question_drafts.drafts.get(&id).map_or(0, |d| d.page);
+        let last = card.questions[page].options.len();
+        if let Some((_, _, prompt)) = &mut self.question_drafts.edit {
+            match key.code {
+                KeyCode::Esc => self.question_drafts.edit = None,
+                KeyCode::Enter if key.modifiers.is_empty() => {
+                    if let Some((id, n, mut prompt)) = self.question_drafts.edit.take() {
+                        self.question_action(id, n, Action::Other(prompt.take()));
+                    }
+                }
+                KeyCode::Enter => prompt.insert_str("\n"),
+                KeyCode::Left => prompt.left(),
+                KeyCode::Right => prompt.right(),
+                KeyCode::Up => _ = prompt.up(),
+                KeyCode::Down => _ = prompt.down(),
+                KeyCode::Home => prompt.home(),
+                KeyCode::End => prompt.end(),
+                KeyCode::Backspace => prompt.backspace(),
+                KeyCode::Delete => prompt.delete(),
+                KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => prompt.insert_str(c.encode_utf8(&mut [0; 4])),
+                _ => return false,
+            }
+            return true;
+        }
+        if !key.modifiers.is_empty() {
+            return false;
+        }
+        let action = match key.code {
+            KeyCode::Up | KeyCode::Down => {
+                let state = &mut self.question_drafts;
+                state.cursor = if key.code == KeyCode::Up { (state.cursor + last) % (last + 1) } else { (state.cursor + 1) % (last + 1) };
+                state.follow.set(true);
+                return true;
+            }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                self.scroll_question(if key.code == KeyCode::PageUp { -5 } else { 5 });
+                return true;
+            }
+            KeyCode::Tab => {
+                let n = self.questions.iter().position(|q| q.id == id).unwrap_or(0);
+                self.question_drafts.active = self.questions[(n + 1) % self.questions.len()].id;
+                self.question_drafts.reset_cursor();
+                return true;
+            }
+            KeyCode::Left => Action::Go(page.saturating_sub(1)),
+            KeyCode::Right => Action::Go(page + 1),
+            KeyCode::Enter if self.question_drafts.cursor == last => Action::EditOther,
+            KeyCode::Enter => Action::Toggle(self.question_drafts.cursor),
+            KeyCode::Char('s') => Action::Send,
+            KeyCode::Esc => Action::Close,
+            _ => return false,
+        };
+        self.question_action(id, page, action);
+        true
+    }
+
+    pub(super) fn draw_question(&self, f: &mut Frame) {
+        let Some(card) = self.terminal_question() else { return };
+        let area = f.area();
+        if area.width < 12 || area.height < 6 {
+            return;
+        }
+        self.layout.hits.borrow_mut().clear();
+        let state = &self.question_drafts;
+        let draft = state.drafts.get(&card.id);
+        let page = draft.map_or(0, |d| d.page);
+        let q = &card.questions[page];
+        let answer = draft.and_then(|d| d.answers.get(page));
+        let width = area.width.min(78);
+        let room = width as usize - 2;
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let muted = Style::default().fg(Color::DarkGray);
+        let accent = Style::default().fg(Color::Cyan);
+        let labels = if q.multi { "Choose one or more" } else { "Choose one" };
+        let editing = state.edit.as_ref().map(|(_, _, p)| p);
+        let mut rows = Vec::new();
+        let mut caret = (0, 0);
+        let mut selected_row = 0;
+        if let Some(prompt) = editing {
+            rows.push((Line::styled("Other answer", bold), None));
+            let (text, cursor) = prompt.layout(room);
+            caret = (cursor.0, cursor.1 + 1);
+            rows.extend(text.into_iter().map(|row| (Line::raw(row), None)));
+        } else {
+            rows.extend(wrap(&q.header, room).into_iter().chain(wrap(&q.question, room)).map(|row| (Line::styled(row, bold), None)));
+            rows.push((Line::styled(labels, muted), None));
+            for (i, option) in q.options.iter().enumerate() {
+                let selected = answer.is_some_and(|a| a.selected.contains(&i));
+                let mark = match (q.multi, selected) {
+                    (true, true) => "☑",
+                    (true, false) => "☐",
+                    (false, true) => "◉",
+                    (false, false) => "○",
+                };
+                if i == state.cursor {
+                    selected_row = rows.len();
+                }
+                let style = if i == state.cursor { accent } else { Style::default() };
+                let pointer = if i == state.cursor { "❯" } else { " " };
+                for (line, row) in wrap(&option.label, room - 4).into_iter().enumerate() {
+                    let prefix = if line == 0 { format!("{pointer} {mark} ") } else { "    ".into() };
+                    rows.push((Line::styled(prefix + &row, style), Some(Action::Toggle(i))));
+                }
+                rows.extend(wrap(&option.description, room - 4).into_iter().map(|row| (Line::styled(format!("    {row}"), muted), Some(Action::Toggle(i)))));
+            }
+            let at_other = state.cursor == q.options.len();
+            if at_other {
+                selected_row = rows.len();
+            }
+            rows.push((Line::styled(if at_other { "❯ Other…" } else { "  Other…" }, if at_other { accent } else { muted }), Some(Action::EditOther)));
+            if let Some(a) = answer.filter(|a| !a.other.trim().is_empty()) {
+                rows.extend(wrap(&a.other, room - 2).into_iter().map(|row| (Line::raw(format!("  {row}")), Some(Action::EditOther))));
+            }
+        }
+        let mut footer = Vec::new();
+        if editing.is_none() {
+            if page > 0 {
+                footer.push(("← Prev", Action::Go(page - 1)));
+            }
+            if page + 1 < card.questions.len() {
+                footer.push(("Next →", Action::Go(page + 1)));
+            }
+            footer.extend([("Send (s)", Action::Send), ("Close (Esc)", Action::Close)]);
+        }
+        let keys = if editing.is_some() {
+            "Enter saves · Esc goes back"
+        } else if self.questions.len() > 1 {
+            "↑↓ move · Enter selects · PgDn scrolls · Tab changes card"
+        } else {
+            "↑↓ move · Enter selects · PgDn scrolls"
+        };
+        let mut footer_rows = wrap(keys, room);
+        if let Some(error) = draft.and_then(|d| d.error.as_deref()) {
+            footer_rows.extend(wrap(error, room));
+        }
+        let extra = footer_rows.len() + usize::from(!footer.is_empty()) + 2;
+        let height = (rows.len() + extra).min(area.height as usize) as u16;
+        let rect = Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height);
+        let title = format!(" @{} asks · {}/{} ", card.member, page + 1, card.questions.len());
+        f.render_widget(Clear, rect);
+        let block = Block::default().borders(Borders::ALL).title(hint(&title, width - 2));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        let body = (inner.height as usize).saturating_sub(extra - 2).max(1);
+        let max = rows.len().saturating_sub(body);
+        let mut top = state.top.get().min(max);
+        if editing.is_some() {
+            top = caret.1.saturating_sub(body - 1).min(max);
+        } else if state.follow.replace(false) {
+            top = top.min(selected_row).max(selected_row.saturating_sub(body - 1));
+        }
+        state.top.set(top);
+        for (y, (line, action)) in rows.into_iter().skip(top).take(body).enumerate() {
+            let row = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
+            f.render_widget(line, row);
+            if let Some(action) = action {
+                self.hit(row, tsp::Msg::Question(card.id, page, action));
+            }
+        }
+        if editing.is_some() {
+            f.set_cursor_position(Position::new(inner.x + caret.0 as u16, inner.y + (caret.1 - top) as u16));
+        }
+        let foot_y = inner.y + body as u16;
+        let mut x = inner.x;
+        for (label, action) in &footer {
+            let w = (label.chars().count() as u16).min(inner.right().saturating_sub(x));
+            if w == 0 || foot_y >= inner.bottom() {
+                break;
+            }
+            let r = Rect::new(x, foot_y, w, 1);
+            f.render_widget(Line::styled(*label, accent), r);
+            self.hit(r, tsp::Msg::Question(card.id, page, action.clone()));
+            x = (x + w + 2).min(inner.right());
+        }
+        let y = foot_y + u16::from(!footer.is_empty());
+        for (i, line) in footer_rows.into_iter().take(inner.bottom().saturating_sub(y) as usize).enumerate() {
+            f.render_widget(Line::styled(line, muted), Rect::new(inner.x, y + i as u16, inner.width, 1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::hub::Ask;
+
+    fn card(app: &mut App) -> (i64, std::sync::mpsc::Receiver<crate::runtime::hub::Posted>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.hub.set_listener(tx);
+        let questions = serde_json::from_str::<Vec<_>>(include_str!("question-example.json")).unwrap();
+        let Ask::Sent(id) = app.hub.open_question("ann", &questions, || false).unwrap() else { panic!("question not sent") };
+        app.posted(rx.try_recv().unwrap());
+        (id, rx)
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.handle(Ev::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+
+    fn draw(app: &App, width: u16, height: u16) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        term.draw(|f| app.draw(f)).unwrap();
+        buffer_text(term.backend().buffer(), false)
+    }
+
+    #[test]
+    fn question_keys_send_single_multi_and_other_answers() {
+        let mut app = App::offline(&["ann"]);
+        let (id, rx) = card(&mut app);
+        let page = draw(&app, 43, 18);
+        assert!(page.contains("Storage") && page.contains("analysis.") && page.contains("Other…"), "{page}");
+        assert!(!page.contains("Allow"), "{page}");
+        press(&mut app, KeyCode::Char('s'));
+        assert!(draw(&app, 65, 22).contains("Answer each question"));
+        assert!(rx.try_recv().is_err());
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Right);
+        let page = draw(&app, 43, 18);
+        assert!(page.contains("Checks") && page.contains("Choose one or more"), "{page}");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        app.handle(Ev::Paste(" Audit :D\nKeep the raw report ".into()));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Left);
+        assert!(draw(&app, 65, 22).contains("◉ Text files"));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Char('s'));
+        let answer = rx.try_recv().unwrap();
+        assert_eq!(answer.mentions, ["ann"]);
+        assert_eq!(
+            answer.body,
+            format!("The user answered question #{id}.\nStorage:\n- Text files\nChecks:\n- Format\n- Tests\n- Other:\n Audit :D\nKeep the raw report ")
+        );
+        assert!(app.questions.is_empty());
+        assert!(app.input.is_empty());
+        app.question_action(id, 0, Action::Send);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn long_question_scrolls_and_terminal_clicks_do_not_touch_the_composer() {
+        let mut app = App::offline(&["ann"]);
+        let (id, rx) = card(&mut app);
+        app.questions[0].questions[0].question = "a long question ".repeat(32) + "Last part.";
+        let first = draw(&app, 38, 16);
+        assert!(first.contains("Storage") && !first.contains("Last part."), "{first}");
+        for _ in 0..6 {
+            press(&mut app, KeyCode::PageDown);
+            draw(&app, 38, 16);
+        }
+        let last = draw(&app, 38, 16);
+        assert!(last.contains("Last part.") && last.contains("Database"), "{last}");
+        let links = app.layout.hits.borrow();
+        let (select, _) = links.iter().find(|(_, m)| matches!(m, tsp::Msg::Question(_, 0, Action::Toggle(1)))).unwrap();
+        let (x, y) = (select.x, select.y);
+        drop(links);
+        app.handle(Ev::Click(x, y));
+        assert_eq!(app.question_drafts.drafts[&id].answers[0].selected, [1]);
+        press(&mut app, KeyCode::Esc);
+        let post = rx.try_recv().unwrap();
+        assert_eq!(post.body, format!("The user closed question #{id} without an answer."));
+        assert!(app.input.is_empty() && app.questions.is_empty());
+    }
+}

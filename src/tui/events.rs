@@ -117,13 +117,14 @@ impl App {
             // as in tern: ↑↓ walk what was sent, Alt+↑ takes back a queued
             // post; Shift+↑↓ and PgUp/PgDn pick an entry
             Ev::Key(k) => {
-                if self.sign_in.is_some() || (!self.edit_queued(&k) && !self.recall(&k)) {
+                if self.sign_in.is_some() || self.terminal_question().is_some() || (!self.edit_queued(&k) && !self.recall(&k)) {
                     self.key(k)
                 }
             }
             Ev::Click(column, row) => self.click(Position { x: column, y: row }),
             // the Work Tape over the screen takes the wheel, a lane a step
             Ev::Scroll(by) if self.tape => self.scroll_tape(by),
+            Ev::Scroll(by) if self.terminal_question().is_some() => self.scroll_question(by * 3),
             // where a panel has a row picked the wheel moves it as ↑↓ do,
             // to that panel's own end, not another's (the Diff panel's
             // change did not scroll): 3 lines a step
@@ -169,6 +170,7 @@ impl App {
                     group.window.paste(s);
                 }
             }
+            Ev::Paste(s) if self.question_editing() => self.paste_question(&s),
             Ev::Paste(s) if harness::sign_in::Provider::is_return_address(&s) => self.error(harness::sign_in::CLOSED_ADDRESS.into()),
             Ev::Paste(s) => {
                 // terminals paste line ends as \r, as insert_str mends them

@@ -63,6 +63,7 @@ mod panels;
 mod preview;
 mod program_resume;
 pub mod prompt;
+mod question;
 mod recap;
 mod refs;
 mod render;
@@ -752,6 +753,7 @@ struct App {
     poll_at: (i64, usize),
     /// Pending user questions. Refresh on a question event, never on a frame.
     questions: Vec<store::questions::PendingQuestion>,
+    question_drafts: question::State,
     delivery: delivery::State,
     checked: Option<std::time::Instant>,
     /// What the last group check said of the rules file: why it cannot be
@@ -1201,6 +1203,11 @@ pub fn screen(scene: &str, width: u16, height: u16, color: bool) -> io::Result<S
 pub fn try_screen(scene: &str) -> io::Result<()> {
     let mut app = staged(scene)?;
     let (tx, rx) = mpsc::channel::<Ev>();
+    if scene == "question" {
+        let (posts, posted) = mpsc::channel();
+        app.hub.set_listener(posts);
+        startup::forward(posted, tx.clone(), Ev::Post);
+    }
     // in tern, its surface: the same scene as tern shows a group
     if let Some(session) = tsp::connect() {
         let _keep = tx;

@@ -44,6 +44,7 @@ impl App {
     pub(super) fn draw(&self, f: &mut Frame) {
         self.layout.hits.borrow_mut().clear();
         self.draw_main(f);
+        self.draw_question(f);
         if let Some(group) = &self.sign_in {
             self.layout.hits.borrow_mut().retain(|(_, msg)| matches!(msg, tsp::Msg::StopAll));
             group.window.terminal(&self.sign_in_waiting(), f, |area, act| self.hit(area, tsp::Msg::SignInAction(act)));

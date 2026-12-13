@@ -1040,7 +1040,10 @@ impl App {
 
     pub(super) fn refresh_questions(&mut self) {
         match self.hub.read(|s| s.pending_questions()) {
-            Ok(questions) => self.questions = questions,
+            Ok(questions) => {
+                self.question_drafts.retain(&questions);
+                self.questions = questions;
+            }
             Err(e) => self.error(format!("could not read saved questions: {e}")),
         }
     }

@@ -198,7 +198,7 @@ and wheel working, still with no member running; Ctrl+D leaves. In tern,
 --live draws it on tern's own screen (COLLAB_TSP=0: the terminal's).
 
 scenes: group (default), commands, tasks, members, messages, message, spend,
-tape, markdown, mcp-ask, mcp-ask-local, welcome, help
+tape, markdown, mcp-ask, mcp-ask-local, question, welcome, help
 
 example:
   collab screen tasks --width 100

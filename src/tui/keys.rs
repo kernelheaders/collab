@@ -28,7 +28,7 @@ impl App {
             }
             return;
         }
-        if self.close_key(k) {
+        if self.close_key(k) || self.question_key(k) {
             return;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
