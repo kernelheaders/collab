@@ -414,8 +414,12 @@ pub(super) fn parts_review(hub: &Hub, root: &Path, task: i64, out: &mut String) 
     if parts.is_empty() {
         return Ok(());
     }
-    out.push_str("\nParts (what their reviews say; the verdict on this task is yours):");
     let start = out.len();
+    out.push_str("\nParts (what their reviews say; the verdict on this task is yours):");
+    // room for the line that names the parts left out: at most all of them,
+    // from the last id, the longest
+    let more_line = |n: usize, id: i64| format!("\n- {n} more parts: query SELECT id, status, note FROM tasks WHERE parent = {task} AND id >= {id}");
+    let room = more_line(parts.len(), parts[parts.len() - 1].id).len();
     let mut block = String::new();
     for (i, p) in parts.iter().enumerate() {
         let (done, approval) = hub.read(|s| -> stoolap::Result<_> {
@@ -423,15 +427,29 @@ pub(super) fn parts_review(hub: &Hub, root: &Path, task: i64, out: &mut String) 
             Ok((s.done_notice(p.id)?, approval))
         })?;
         block.clear();
-        let _ = write!(block, "\n- task {} {}: {}", p.id, part_status(hub, root, p), p.title);
-        let note = match p.status.as_str() {
-            "dropped" => Some(p.note.as_str()),
-            _ => done.as_ref().and_then(|(body, whom)| done_note(body, whom.as_deref())),
+        let (note, whole) = match p.status.as_str() {
+            "dropped" => (Some(p.note.as_str()), format!("SELECT note FROM tasks WHERE id = {}", p.id)),
+            _ => (
+                done.as_ref().and_then(|(body, whom)| done_note(body, whom.as_deref())),
+                format!("SELECT body FROM messages WHERE task = {} AND kind = 'done' ORDER BY id DESC LIMIT 1", p.id),
+            ),
         };
         let mut lines = Vec::new();
         if let Some(n) = note.filter(|n| !n.is_empty()) {
-            let cut = n.floor_char_boundary(NOTE_BYTES);
-            lines.push(format!("  note: {}{}", &n[..cut], if cut < n.len() { "…" } else { "" }));
+            // its lines are data: indented under it, the indent counted
+            let (mut cut, mut size) = (0, 0);
+            for (at, c) in n.char_indices() {
+                size += if c == '\n' { INDENT.len() } else { c.len_utf8() };
+                if size > NOTE_BYTES {
+                    break;
+                }
+                cut = at + c.len_utf8();
+            }
+            let mut line = format!("  note: {}", n[..cut].replace('\n', INDENT));
+            if cut < n.len() {
+                let _ = write!(line, "…\n  … the whole note: query {whole}");
+            }
+            lines.push(line);
         }
         let checked: Vec<&str> = approval.lines().filter_map(|l| l.strip_prefix("- checked: ")).collect();
         // the rest, as `query` reads it
@@ -446,17 +464,31 @@ pub(super) fn parts_review(hub: &Hub, root: &Path, task: i64, out: &mut String) 
             }
             format!("SELECT body FROM messages WHERE task = {} AND step = 'review.approve' ORDER BY id DESC LIMIT 1", p.id)
         };
-        // cut at a line: a line cut half way can say what it did not
+        let rest = format!("\n  … the rest: query {more}");
+        // a title past its share is cut, leaving room for one line and the rest
+        let head = format!("\n- task {} {}: ", p.id, part_status(hub, root, p));
+        let title = &p.title[..p.title.floor_char_boundary(HEAD_BYTES.saturating_sub(head.len()))];
+        block.push_str(&head);
+        block.push_str(title);
+        if title.len() < p.title.len() {
+            block.push('…');
+        }
+        // all lines when they fit; else cut at a line, with room for the rest:
+        // a line cut half way can say what it did not
+        let all = block.len() + lines.iter().map(|l| 1 + l.len()).sum::<usize>();
+        let share = if all <= PART_BYTES { PART_BYTES } else { PART_BYTES - rest.len() };
         for l in &lines {
-            if block.len() + 1 + l.len() > PART_BYTES {
-                let _ = write!(block, "\n  … the rest: query {more}");
+            if block.len() + 1 + l.len() > share {
+                block.push_str(&rest);
                 break;
             }
             block.push('\n');
             block.push_str(l);
         }
-        if out.len() - start + block.len() > PARTS_BYTES {
-            let _ = write!(out, "\n- {} more parts: query SELECT id, status, note FROM tasks WHERE parent = {task} AND id >= {}", parts.len() - i, p.id);
+        // the last part needs no room for the line after it
+        let after = if i + 1 < parts.len() { room } else { 0 };
+        if out.len() - start + block.len() + after > PARTS_BYTES {
+            out.push_str(&more_line(parts.len() - i, p.id));
             break;
         }
         out.push_str(&block);
@@ -465,22 +497,44 @@ pub(super) fn parts_review(hub: &Hub, root: &Path, task: i64, out: &mut String) 
 }
 
 /// The note of a done notice, "@ann finished task 12 at 1a2b3c4 (note);
-/// @bob reviews it…", when it has one; `whom` is the reviewer it woke.
+/// @bob reviews it…", when it has one, all its lines; `whom` is the
+/// reviewer it woke.
 pub(super) fn done_note<'a>(body: &'a str, whom: Option<&str>) -> Option<&'a str> {
-    let line = body.lines().next()?;
     // what comes before the note has no " (": no title, a commit, a PR number
-    let (_, rest) = line.split_once(" (")?;
-    let end = match whom {
+    let (head, rest) = body.split_once(" (")?;
+    if head.contains('\n') {
+        return None;
+    }
+    match whom {
         // the last: the note may say it too
-        Some(r) => rest.rfind(&format!("); @{r} reviews it"))?,
-        // after it, only collab's words with no ")"
-        None => rest.rfind(')')?,
-    };
-    Some(&rest[..end])
+        Some(r) => Some(&rest[..rest.rfind(&format!("); @{r} reviews it"))?]),
+        // after it, only collab's words: its lines, then the end of its line
+        None => {
+            let mut rest = rest;
+            while let Some((before, last)) = rest.rsplit_once('\n')
+                && (last.starts_with("shot: ") || last.starts_with("Evidence: "))
+            {
+                rest = before;
+            }
+            let rest = [CARRY_END, CHECK_END].iter().find_map(|e| rest.strip_suffix(e)).unwrap_or(rest);
+            rest.strip_suffix(')')
+        }
+    }
 }
 
-/// The most of a part's done or drop note the review of its task shows.
+/// What a done notice with no reviewer says after its note: its approval
+/// carries over a rebase, or comes once its check passes.
+pub(super) const CARRY_END: &str =
+    "; its rebase changed none of its own lines since its approval: collab runs its check, and the approval carries over once that passes";
+pub(super) const CHECK_END: &str = "; collab runs its check, and approves it once that passes";
+
+/// The most of a part's done or drop note the review of its task shows,
+/// its indents counted.
 const NOTE_BYTES: usize = 300;
+const INDENT: &str = "\n    ";
+/// The most of a part's first line, its title cut to fit: with its note
+/// and the line that names the rest, it stays within `PART_BYTES`.
+const HEAD_BYTES: usize = 384;
 /// The most of one part, and of all the parts, the review of a task shows.
 const PART_BYTES: usize = 1024;
 const PARTS_BYTES: usize = 6 * 1024;

@@ -627,7 +627,13 @@ fn a_done_notice_s_note_is_read_back() {
     let reviewed = "@ann finished task 12 at 1a2b3c4 (fix (b); @bob reviews it); @bob reviews it once its check passes (it was sent back at x)";
     assert_eq!(done_note(reviewed, Some("bob")), Some("fix (b); @bob reviews it"));
     assert_eq!(done_note("@ann finished task 12 as PR #4 (a fix); collab runs its check, and approves it once that passes", None), Some("a fix"));
-    assert_eq!(done_note("@ann finished task 12 (a fix)\n- accept: x (y)", None), Some("a fix"));
+    // a note over lines, all of it; collab's lines after it are not
+    let lines = "@ann finished task 12 at 1a2b3c4 (one (1)\n- two\n\nthree); @bob reviews it: look\n- accept: x (y)";
+    assert_eq!(done_note(lines, Some("bob")), Some("one (1)\n- two\n\nthree"));
+    let alone = format!("@ann finished task 12 (one\ntwo (2)){CHECK_END}\nshot: /d/shots/task-12-1.png\nEvidence: metric from task 13.");
+    assert_eq!(done_note(&alone, None), Some("one\ntwo (2)"));
+    assert_eq!(done_note(&format!("@ann finished task 12 (a\nb){CARRY_END}"), None), Some("a\nb"));
+    assert_eq!(done_note("@ann finished task 12 (a fix)", None), Some("a fix"));
     // none given
     assert_eq!(done_note("@ann finished task 12; @bob reviews it (it was sent back at x)", Some("bob")), None);
 }

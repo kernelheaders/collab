@@ -734,9 +734,9 @@ impl Conn {
                                 parts_review(&self.hub, &self.root, a.id, &mut b.scratch).map_err(db)?;
                             }
                             if carry {
-                                b.scratch.push_str("; its rebase changed none of its own lines since its approval: collab runs its check, and the approval carries over once that passes");
+                                b.scratch.push_str(CARRY_END);
                             } else if checked && reviewer.is_none() {
-                                b.scratch.push_str("; collab runs its check, and approves it once that passes");
+                                b.scratch.push_str(CHECK_END);
                             }
                             if let Some(to) = &shot {
                                 let _ = write!(b.scratch, "\nshot: {}", to.display());

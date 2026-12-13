@@ -2871,11 +2871,11 @@ fn a_task_s_review_shows_what_its_parts_reviews_said() {
     for id in 2..=4 {
         a.call("claim", json!({"id": id}));
     }
-    a.call("done", json!({"id": 3, "note": "ci.yml (only x64)"}));
+    a.call("done", json!({"id": 3, "note": "ci.yml (only x64)\n- arm64 later"}));
     // a task with no parts: its done notice is as before
     let (t, _) = b.call("query", json!({"sql": "SELECT body FROM messages WHERE kind = 'done' AND task = 3"}));
     assert!(
-        t.ends_with("@alice finished task 3 (ci.yml (only x64)); @bob reviews it: look at the change, then call review with task 3 to approve it or send it back⏎- accept: builds on windows"),
+        t.ends_with("@alice finished task 3 (ci.yml (only x64)⏎- arm64 later); @bob reviews it: look at the change, then call review with task 3 to approve it or send it back⏎- accept: builds on windows"),
         "{t}"
     );
     b.call("read", json!({}));
@@ -2893,7 +2893,7 @@ fn a_task_s_review_shows_what_its_parts_reviews_said() {
     assert!(
         t.contains(
             "Parts (what their reviews say; the verdict on this task is yours):\n\
-             - task 3 done: ci\n  note: ci.yml (only x64)\n  checked: ran the windows job: passes\n  checked: read ci.yml\n\
+             - task 3 done: ci\n  note: ci.yml (only x64)\n    - arm64 later\n  checked: ran the windows job: passes\n  checked: read ci.yml\n\
              - task 4 done, no commit: measure\n  note: 1.2 ms\n  checked: the metric is on the task\n\
              - task 5 dropped: installer\n  note: not needed: the zip is enough\n  not reviewed: an msi\n  not reviewed: $ cargo test -q msi\n"
         ),
@@ -2913,22 +2913,43 @@ fn a_task_s_review_cuts_its_parts_at_a_line() {
     let mut b = Client::join(&g, "bob");
     a.call("task", json!({"title": "big"}));
     let long: Vec<String> = (0..30).map(|i| format!("criterion {i} {}", "x".repeat(40))).collect();
-    for i in 0..12 {
+    // a title and notes past their shares, the notes over lines
+    let note = format!("later{}", "\nline".repeat(80));
+    a.call("task", json!({"title": format!("part 0 {}", "t".repeat(600)), "parent": 1, "accept": long}));
+    a.call("claim", json!({"id": 2}));
+    a.call("done", json!({"id": 2, "note": note}));
+    b.call("read", json!({}));
+    assert!(!b.call("review", json!({"id": 2, "approve": true, "note": "ok"})).1);
+    for i in 1..12 {
         a.call("task", json!({"title": format!("part {i}"), "parent": 1, "accept": long}));
-        a.call("drop", json!({"id": i + 2, "note": "later"}));
+        a.call("drop", json!({"id": i + 2, "note": note}));
     }
     a.call("read", json!({}));
     a.call("claim", json!({"id": 1}));
     assert!(a.call("done", json!({"id": 1, "note": "x"})).0.contains("@bob reviews it"));
     let (t, _) = b.call("read", json!({}));
-    let block = &t[t.find("Parts (").unwrap()..];
-    // no criterion cut half way
+    let block = t[t.find("\nParts (").unwrap()..].trim_end_matches('\n');
+    // the shares hold, the lines that name the rest counted
+    assert!(block.len() <= 6 * 1024, "{}", block.len());
+    let parts = &block[..block.rfind("\n- 7 more parts: ").unwrap_or_else(|| panic!("{block}"))];
+    for part in parts.split("\n- task ").skip(1) {
+        assert!(part.len() + "\n- task ".len() <= 1024, "{}: {part}", part.len());
+    }
+    assert!(block.contains(&format!("\n- task 2 done: part 0 {}…\n", "t".repeat(384 - "\n- task 2 done: part 0 ".len()))), "{block}");
+    // no criterion cut half way; a note is, with its lines indented
     assert!(block.lines().filter(|l| l.starts_with("  not reviewed: ")).all(|l| l.ends_with(&"x".repeat(40))), "{block}");
-    let rest = "  … the rest: query SELECT accept FROM tasks WHERE id = 2\n";
-    assert!(block.contains(rest), "{block}");
+    assert!(block.contains("\n  note: later\n    line\n    line\n"), "{block}");
+    let done = "  … the whole note: query SELECT body FROM messages WHERE task = 2 AND kind = 'done' ORDER BY id DESC LIMIT 1\n";
+    let dropped = "  … the whole note: query SELECT note FROM tasks WHERE id = 3\n";
+    let rest = "  … the rest: query SELECT accept FROM tasks WHERE id = 3\n";
+    for l in [done, dropped, rest] {
+        assert!(block.contains(&format!("…\n{l}")) || block.contains(l), "{l}: {block}");
+    }
     let more = block.lines().find(|l| l.contains(" more parts: query ")).unwrap_or_else(|| panic!("{block}"));
-    assert!(block.len() < 7 * 1024, "{}", block.len());
-    for (sql, want) in [(rest.split_once("query ").unwrap().1.trim(), "criterion 29"), (more.split_once("query ").unwrap().1, "13 | dropped | later")] {
+    // the last of the note: past the share
+    let last = &"⏎line".repeat(80)[3..];
+    for (sql, want) in [(done, last), (dropped, last), (rest, "criterion 29"), (more, "13 | dropped | later")] {
+        let sql = sql.split_once("query ").unwrap().1.trim();
         let (t, err) = b.call("query", json!({"sql": sql}));
         assert!(!err && t.contains(want), "{sql}: {t}");
     }
