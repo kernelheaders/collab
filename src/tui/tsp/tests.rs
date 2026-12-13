@@ -9,6 +9,20 @@ fn tray_card(a: &Agent, role: Option<crate::runtime::hub::Role>, board: &str) ->
 }
 
 #[test]
+fn next_suggestion_is_not_repeated_in_the_editor_placeholder() {
+    let mut app = App::offline(&["ann"]);
+    app.agent_event(0, AgentEvent::Suggestion("Run the checks".into()));
+    let dock = |app: &App| app.view().regions()[1].unwrap().to_json().to_string();
+    let normal = dock(&app);
+    assert!(normal.contains(r#""placeholder":"Message the group (@name for one member; / for commands)""#));
+    assert!(normal.contains(r#""text":"⇥ Tab  @ann Run the checks""#));
+    app.searching = Some(String::new());
+    let search = dock(&app);
+    assert!(search.contains(r#""placeholder":"Search what you sent (Esc: your draft back)""#));
+    assert!(!search.contains("⇥ Tab"));
+}
+
+#[test]
 fn suggestions_show_the_newest_three_with_full_activation_text() {
     let mut app = App::offline(&["ann", "bob", "carol", "dave", "erin", "fern", "gail"]);
     app.surface.cols = 52;
@@ -21,14 +35,23 @@ fn suggestions_show_the_newest_three_with_full_activation_text() {
     let chips = dock["c"].as_array().unwrap().iter().find(|c| c["k"] == "suggestions").unwrap();
     let items = chips["p"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
-    for (item, name) in items.iter().zip(["erin", "dave", "carol"]) {
+    for (i, (item, name)) in items.iter().zip(["erin", "dave", "carol"]).enumerate() {
         assert_eq!(item["id"], format!("@{name} {text}"));
         let label = item["text"].as_str().unwrap();
-        assert!(label.starts_with(&format!("@{name} ")) && label.ends_with('…'));
+        let hint = if i == 0 { "⇥ Tab  " } else { "" };
+        assert!(label.starts_with(&format!("{hint}@{name} ")) && label.ends_with('…'));
         assert!(unicode_width::UnicodeWidthStr::width(label) <= 40);
     }
     app.on_msg(Msg::Suggest(items[1]["id"].as_str().unwrap().into()));
     assert_eq!(app.input.text(), format!("@dave {text}"));
+    app.agents[3].status = Status::Working;
+    let send = |app: &mut App, expected: String| {
+        app.on_msg(Msg::Send(app.input.text().to_owned()));
+        let mut recent = Vec::new();
+        app.hub.write(|s| s.recent(1, &mut recent)).unwrap();
+        assert_eq!(recent[0].body, expected);
+    };
+    send(&mut app, format!("@dave {text}"));
     app.input.clear();
     let rows = app.queue_lines(48);
     let line = &rows[0].0;
@@ -37,6 +60,9 @@ fn suggestions_show_the_newest_three_with_full_activation_text() {
     assert!(line.starts_with(" ⇥ @erin") && line.contains("@carol") && line.contains("@bob") && !line.contains("@ann"));
     app.key(KeyEvent::from(KeyCode::Tab));
     assert_eq!(app.input.text(), format!("@erin {text}"));
+    app.agents[4].status = Status::Working;
+    app.input.insert('!');
+    send(&mut app, format!("@erin {text}!"));
 }
 
 /// Deterministic transcript for Tern's hover and clipboard scenario.
@@ -1241,7 +1267,7 @@ fn what_members_think_comes_next_are_chips_over_the_composer() {
     app.agent_event(1, AgentEvent::Suggestion("run the tests again".into()));
     // the newest first, one a member
     let first = format!("@{} look at the lexer", app.agents[0].name);
-    assert_eq!(chips(&app).unwrap(), ["@bob run the tests again".to_owned(), first]);
+    assert_eq!(chips(&app).unwrap(), ["⇥ Tab  @bob run the tests again".to_owned(), first]);
     // not while something is written
     app.input.set("hi".into());
     assert_eq!(chips(&app), None);

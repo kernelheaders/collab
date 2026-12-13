@@ -554,12 +554,22 @@ impl App {
         // what each member thinks the person writes next, newest first: a
         // click puts it in the empty composer, to edit before it goes
         if self.input.is_empty() && self.replying().is_none() && !why_shown && !self.ghosts.is_empty() {
+            const TAB_HINT: &str = "⇥ Tab  ";
             let items: Vec<_> = self
                 .ghosts
                 .iter()
                 .rev()
                 .take(VISIBLE_SUGGESTIONS)
-                .map(|g| ui::Suggestion::new(suggestion_label(g, suggestion_width)).id(g.clone()).icon("sparkles"))
+                .enumerate()
+                .map(|(i, g)| {
+                    let label = if i == 0 && self.searching.is_none() {
+                        let width = suggestion_width.saturating_sub(unicode_width::UnicodeWidthStr::width(TAB_HINT));
+                        format!("{TAB_HINT}{}", suggestion_label(g, width))
+                    } else {
+                        suggestion_label(g, suggestion_width)
+                    };
+                    ui::Suggestion::new(label).id(g.clone()).icon("sparkles")
+                })
                 .collect();
             dock.push(ui::suggestions().key("next").role("collab.next").items(items).on_activate(|g| Msg::Suggest(g.to_owned())).into());
         }
@@ -574,12 +584,10 @@ impl App {
             .key("ed")
             .text(text.to_owned())
             .cursor(cursor)
-            // what a member thinks the person writes next, for Tab
-            // (not while a reply or a vote's why is written elsewhere)
-            .placeholder(match self.ghosts.last() {
-                _ if self.searching.is_some() => "Search what you sent (Esc: your draft back)".to_owned(),
-                Some(g) if self.replying().is_none() && !why_shown => format!("{}  ⇥ Tab", suggestion_label(g, suggestion_width)),
-                _ => "Message the group (@name for one member; / for commands)".to_owned(),
+            .placeholder(if self.searching.is_some() {
+                "Search what you sent (Esc: your draft back)"
+            } else {
+                "Message the group (@name for one member; / for commands)"
             })
             .sendable(true)
             .on_send(|t| Msg::Send(t.to_owned()))
