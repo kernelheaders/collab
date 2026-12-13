@@ -421,7 +421,7 @@ fn a_400_for_an_mcp_tool_ends_the_turn_and_the_session_goes_on_without_them() {
     let (_disk, dir, _, _) = approved();
     let store = db();
     for why in [format!("Invalid schema for function '{FULL}'."), "Invalid 'tools[0].tools[3].parameters'.".to_owned()] {
-        let body = serde_json::json!({"error": {"message": why}}).to_string();
+        let body = serde_json::json!({"error": {"message": format!("{why} fixture private provider text")}}).to_string();
         let refused =
             format!("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         let (url, _) = server(vec![Some(refused)]);
@@ -430,6 +430,7 @@ fn a_400_for_an_mcp_tool_ends_the_turn_and_the_session_goes_on_without_them() {
         let (failed, said) = end(&events);
         assert!(failed && said.starts_with(&format!("The model's service refused MCP tool {FULL}: HTTP 400")), "{said}");
         assert!(said.ends_with("This session goes on without MCP tools."), "{said}");
+        assert!(!said.contains("fixture private provider text"), "{said}");
         assert!(mcp_specs(&tools).is_empty());
         let (_, kept) = store.prompt_of("s1").unwrap().unwrap();
         assert_eq!(kept.as_deref(), Some(tools.get()));

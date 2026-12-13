@@ -478,13 +478,13 @@ fn an_openai_member_runs_with_the_hub_a_fake_service_and_a_restart() {
             "used up (subscription_sharing_usage_limit_exceeded). Manage ChatGPT usage: https://chatgpt.com/settings/usage",
         ),
         (400, "subscription_sharing_unsupported_capability", "tools", "does not support tools"),
-        (401, "subscription_sharing_invalid_user", "", "refused the login (request id req-1)"),
+        (401, "subscription_sharing_invalid_user", "", "refused the login"),
         (403, "subscription_sharing_user_not_eligible", "", "cannot use its plan"),
     ] {
         fake.then(Reply::Refuse(status, error(code, param)));
         let n = fake.requests();
         let (_, failed) = tell(&mut a, "Say OK.", &paths, &opts, &tx, &rx);
-        assert!(failed.as_deref().is_some_and(|f| f.contains(said)), "{code}: {failed:?}");
+        assert!(failed.as_deref().is_some_and(|f| f.contains(said) && !f.contains("req-1")), "{code}: {failed:?}");
         assert_eq!(fake.requests(), n + 1, "{code} was sent again");
     }
     // /stop in the wait before a request is sent again: the turn ends at

@@ -373,13 +373,13 @@ fn a_refusal_says_what_the_errors_page_says_of_its_code() {
         (403, error("subscription_sharing_route_not_supported", ""), "route"),
         (403, error("subscription_sharing_user_not_eligible", ""), "cannot use its plan"),
         (403, error("chatpass_v2_scope_not_authorized", ""), "grant"),
-        (401, error("subscription_sharing_invalid_user", ""), "refused the login (request id req-1)"),
-        (403, r#"{"detail":"not in this region"}"#.into(), "not in this region"),
-        (400, error("other", ""), "m"),
+        (401, error("subscription_sharing_invalid_user", ""), "refused the login"),
+        (403, r#"{"detail":"not in this region"}"#.into(), "denied access to the ChatGPT plan"),
+        (400, error("unmapped", ""), "rejected the ChatGPT plan request (unmapped)"),
     ] {
         let url = serve(move |mut s, _| write!(s, "HTTP/1.1 {status} No\r\nx-request-id: req-1\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap());
         match collect(&url, &AtomicBool::new(false), Duration::from_secs(10)).0 {
-            Err(Error::Status(s, why)) => assert!(s == status && why.contains(said), "{status}: {why}"),
+            Err(Error::Status(s, why)) => assert!(s == status && why.contains(said) && !why.contains("req-1"), "{status}: {why}"),
             other => panic!("{other:?}"),
         }
     }
@@ -404,10 +404,10 @@ fn a_400_for_an_image_names_it_the_input_or_no_part() {
 }
 
 #[test]
-fn an_error_status_comes_back_with_its_body() {
+fn an_error_status_comes_back_without_its_body() {
     let url = serve(|mut s, _| s.write_all(b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 14\r\n\r\n{\"error\":\"rl\"}").unwrap());
     match collect(&url, &AtomicBool::new(false), Duration::from_secs(10)).0 {
-        Err(Error::Status(429, body)) => assert_eq!(body, r#"{"error":"rl"}"#),
+        Err(Error::Status(429, why)) => assert_eq!(why, "OpenAI blocked the ChatGPT plan request"),
         other => panic!("{other:?}"),
     }
     // a request longer than the window, refused at once or in the stream
@@ -506,7 +506,7 @@ fn a_long_error_body_of_one_line_keeps_its_status() {
         write!(s, "HTTP/1.1 500 Internal Server Error\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
     });
     match collect(&url, &AtomicBool::new(false), Duration::from_secs(10)).0 {
-        Err(Error::Status(500, body)) => assert_eq!(body.len(), 16 << 10),
+        Err(Error::Status(500, why)) => assert_eq!(why, "OpenAI rejected the ChatGPT plan request"),
         other => panic!("{other:?}"),
     }
 }
@@ -517,7 +517,7 @@ fn a_long_error_body_of_one_line_keeps_its_status() {
 #[ignore]
 fn tls_reaches_the_real_service() {
     match collect("https://api.openai.com/v1/responses", &AtomicBool::new(false), Duration::from_secs(30)).0 {
-        Err(Error::Status(401, body)) => assert!(body.contains("error"), "{body}"),
+        Err(Error::Status(401, why)) => assert!(!why.is_empty()),
         other => panic!("{other:?}"),
     }
 }

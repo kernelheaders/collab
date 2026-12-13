@@ -465,29 +465,73 @@ pub(super) fn plan_refusal(code: &str) -> Option<&'static str> {
 struct Refusal {
     #[serde(default)]
     error: Option<Failure>,
-    #[serde(default)]
-    detail: Option<String>,
 }
 
-/// Why the service refused a request with `status` and `body`; a refused
-/// login gives the request's id too. `on` is told its error's code.
-fn refusal(status: u16, body: &str, request: Option<&str>, on: &mut impl FnMut(Event<'_>)) -> String {
-    let r: Refusal = serde_json::from_str(body).unwrap_or_default();
-    let mut why = match r.error {
-        Some(e) => {
-            if !e.code.is_empty() {
-                on(Event::Code(&e.code));
-            }
-            meaning(&e.code, e.param.as_deref()).unwrap_or(if e.message.is_empty() { e.code } else { e.message })
-        }
-        None => r.detail.unwrap_or_else(|| body.to_owned()),
-    };
-    if status == 401
-        && let Some(id) = request
-    {
-        why.push_str(&format!(" (request id {id})"));
+/// Only a known input path or tool index can name an unsupported part.
+fn refusal_part(param: &str) -> Option<&str> {
+    fn after_index<'a>(param: &'a str, prefix: &str) -> Option<&'a str> {
+        let (index, rest) = param.strip_prefix(prefix)?.split_once(']')?;
+        (!index.is_empty() && index.len() <= 4 && index.bytes().all(|b| b.is_ascii_digit())).then_some(rest)
     }
-    why
+    let known = param == "tools"
+        || after_index(param, "tools[") == Some("")
+        || after_index(param, "input[").is_some_and(|rest| {
+            matches!(rest, ".encrypted_content" | ".image_url")
+                || after_index(rest, ".output[") == Some(".image_url")
+                || after_index(rest, ".content[") == Some(".image_url")
+        });
+    known.then_some(param)
+}
+
+/// A local description of a plan refusal. Reuse the API diagnostic
+/// filter for its code or type; never forward the service's prose.
+fn refusal(status: u16, error: Option<Failure>, headers: &[(&str, &str)], request: &[u8], on: &mut impl FnMut(Event<'_>)) -> String {
+    const BAD_IMAGE: &str = "The image data you provided does not represent a valid image.";
+    const BAD_WEB: &str = "Tool 'web_search' is not supported with this model.";
+    let error = error.unwrap_or_default();
+    let known = plan_refusal(&error.code);
+    let meaning = meaning(&error.code, error.param.as_deref().map(|p| refusal_part(p).unwrap_or("the requested capability")));
+    // Some 400s use a generic code for a known image or web refusal.
+    let legacy = match error.message.as_str() {
+        BAD_IMAGE => Some(BAD_IMAGE),
+        BAD_WEB => Some(BAD_WEB),
+        _ => None,
+    };
+    #[derive(Deserialize)]
+    struct Offered<'a> {
+        #[serde(borrow)]
+        tools: &'a RawValue,
+    }
+    let mcp = if status == 400 && (error.message.contains("mcp__") || error.message.contains("tools[0].tools[")) {
+        serde_json::from_slice::<Offered<'_>>(request).ok().and_then(|r| super::turn::mcp_refused(&error.message, r.tools))
+    } else {
+        None
+    };
+    let mut diagnostic = ApiFailure::new("http", Some(error), None, 0);
+    for field in [&mut diagnostic.code, &mut diagnostic.kind] {
+        if field.as_deref().is_some_and(|s| s.bytes().any(|b| b.is_ascii_uppercase())) {
+            *field = None;
+        }
+    }
+    if diagnostic.code.is_some() || diagnostic.kind.is_some() {
+        let key = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("Authorization")).and_then(|(_, v)| v.strip_prefix("Bearer ")).unwrap_or_default();
+        diagnostic.drop_echoes(key, request);
+    }
+    if let Some(code) = known.or(diagnostic.code.as_deref()) {
+        on(Event::Code(code));
+    }
+    meaning.or_else(|| legacy.map(str::to_owned)).or_else(|| mcp.map(|name| format!("OpenAI rejected the schema for {name}"))).unwrap_or_else(|| {
+        let why = match status {
+            401 => "OpenAI rejected the ChatGPT sign-in",
+            403 => "OpenAI denied access to the ChatGPT plan",
+            429 => "OpenAI blocked the ChatGPT plan request",
+            _ => "OpenAI rejected the ChatGPT plan request",
+        };
+        match diagnostic.code.or(diagnostic.kind) {
+            Some(code) => format!("{why} ({code})"),
+            None => why.to_owned(),
+        }
+    })
 }
 
 /// The tokens a response took.
@@ -649,14 +693,15 @@ fn stream_upto(
             on(Event::ApiFailure(Box::new(failure)));
             return Err(error);
         }
-        if res.status == 400 && serde_json::from_str::<Refusal>(&text).ok().and_then(|r| r.error).is_some_and(|e| e.code == ENCRYPTED) {
+        let r: Refusal = serde_json::from_str(&text).unwrap_or_default();
+        if res.status == 400 && r.error.as_ref().is_some_and(|e| e.code == ENCRYPTED) {
             return Err(Error::EncryptedReasoning);
         }
         if res.status == 400 && text.contains(FULL) {
             on(Event::Code(FULL));
             return Err(Error::Full);
         }
-        return Err(Error::Status(res.status, refusal(res.status, &text, res.header(REQUEST_ID), &mut on)));
+        return Err(Error::Status(res.status, refusal(res.status, r.error, headers, body, &mut on)));
     }
     let (mut line, mut data) = (Vec::with_capacity(4 << 10), Vec::with_capacity(4 << 10));
     let ended = loop {

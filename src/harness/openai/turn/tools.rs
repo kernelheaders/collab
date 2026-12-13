@@ -90,7 +90,7 @@ pub fn mcp_specs(specs: &RawValue) -> Vec<Value> {
 
 /// The MCP tool among `specs` that a 400 saying `why` names: by its name,
 /// or by its place in the namespace (`tools[0].tools[N]`).
-pub(super) fn mcp_refused(why: &str, specs: &RawValue) -> Option<String> {
+pub(in crate::harness::openai) fn mcp_refused(why: &str, specs: &RawValue) -> Option<String> {
     let mcp = mcp_specs(specs);
     let names = mcp.iter().filter_map(|t| t["name"].as_str());
     if let Some(name) = names.clone().find(|n| why.contains(n)) {

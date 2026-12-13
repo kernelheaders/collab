@@ -50,8 +50,8 @@ use compact::unseen;
 use request::{ApiRetry, keep_on, send_on};
 pub use request::{Tried, keep};
 pub use tools::{UNKEPT, mcp_spec, mcp_specs, specs, unknown, web_offer};
-pub(super) use tools::{WEB, WEB_AT, has_web};
-use tools::{attachment_hint, error, mcp_refused, web_call};
+pub(super) use tools::{WEB, WEB_AT, has_web, mcp_refused};
+use tools::{attachment_hint, error, web_call};
 
 /// The id an Ask carries for a plan from plan mode: no call waits on it,
 /// so its answer goes to the model as the user's next words.

@@ -2031,6 +2031,34 @@ fn a_plan_stream_quota_error_does_not_mention_api_credit() {
 }
 
 #[test]
+fn a_plan_http_refusal_keeps_provider_text_out_of_the_turn_error_and_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = "fixture private provider text";
+    let token = "test-only-plan-token";
+    for (body, visible, stored) in [
+        (private.to_owned(), "request", "status"),
+        (serde_json::json!({"detail": private}).to_string(), "request", "status"),
+        (serde_json::json!({"error": {"code": "unknown_code", "message": private}}).to_string(), "(unknown_code)", "unknown_code"),
+        (serde_json::json!({"error": {"code": token, "type": "unknown_type"}}).to_string(), "(unknown_type)", "status"),
+        (
+            serde_json::json!({"error": {"code": "subscription_sharing_unsupported_capability", "param": private}}).to_string(),
+            "the requested capability",
+            "subscription_sharing_unsupported_capability",
+        ),
+    ] {
+        let store = db();
+        let response = format!("HTTP/1.1 400 Bad Request\r\nx-request-id: {token}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let (url, seen) = server(vec![Some(response)]);
+        let run = turn(&url, dir.path(), &store, "auto", &AtomicBool::new(false), |_| {});
+        let (failed, why) = end(&run.events);
+        assert!(failed && why.contains("400"), "{why}");
+        assert!(why.contains(visible) && !why.contains(private) && !why.contains(token), "{why}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(requests(&store), [format!("ann | s1 | 0 | turn | gpt-test | low | 0 | 0 | 0 | 0 | 400 | {stored} | 1")]);
+    }
+}
+
+#[test]
 fn each_request_is_kept_with_its_tokens_status_and_error() {
     let dir = tempfile::tempdir().unwrap();
     let store = db();
