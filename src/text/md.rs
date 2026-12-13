@@ -83,8 +83,7 @@ pub fn render(text: &str, width: usize, base: Style) -> Vec<MdLine> {
             continue;
         }
         // headings
-        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+        if let Some(hashes) = heading_level(trimmed) {
             let mut style = base.add_modifier(Modifier::BOLD);
             if hashes == 1 {
                 style = style.add_modifier(Modifier::UNDERLINED);
@@ -124,13 +123,17 @@ pub fn render(text: &str, width: usize, base: Style) -> Vec<MdLine> {
 /// needs a line of its own.
 pub fn starts_with_block(text: &str) -> bool {
     let t = text.trim_start();
+    t.starts_with('#') || starts_with_other_block(t)
+}
+
+fn heading_level(t: &str) -> Option<usize> {
+    let hashes = t.bytes().take_while(|&b| b == b'#').count();
+    ((1..=6).contains(&hashes) && t[hashes..].starts_with(' ')).then_some(hashes)
+}
+
+fn starts_with_other_block(t: &str) -> bool {
     let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-    t.starts_with('#')
-        || t.starts_with("- ")
-        || t.starts_with("* ")
-        || t.starts_with('>')
-        || t.starts_with("```")
-        || (digits > 0 && t[digits..].starts_with(". "))
+    t.starts_with("- ") || t.starts_with("* ") || t.starts_with('>') || t.starts_with("```") || (digits > 0 && t[digits..].starts_with(". "))
 }
 
 /// The text of a rendered line, for tests and widths.
@@ -141,7 +144,8 @@ pub fn plain(line: &MdLine) -> String {
 /// Whether one line of prose fits, without counting its Markdown delimiters
 /// or the destinations of its links. Block Markdown needs its own space.
 pub(crate) fn inline_fits(text: &str, width: usize) -> bool {
-    if text.contains(['\n', '\r']) || starts_with_block(text) || text.contains("![") {
+    let t = text.trim_start();
+    if text.contains(['\n', '\r']) || heading_level(t).is_some() || starts_with_other_block(t) || text.contains("![") {
         return false;
     }
     if text.width() <= width {

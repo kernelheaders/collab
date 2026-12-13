@@ -3151,6 +3151,26 @@ fn closing_notes_only_fold_when_long_in_both_front_ends() {
 }
 
 #[test]
+fn closing_note_task_reference_is_not_a_markdown_heading() {
+    let mut app = App::offline(&["ann"]);
+    let text = "#1497 tamamlandı.";
+    let i = app.entry("ann", Some(0), Kind::Text, text.into(), String::new());
+    app.entries[i].fold = true;
+    let node = app.node(i, true, false);
+    assert_eq!(node.child_nodes()[0].props()["role"], "collab.closing-note");
+    let (rows, hits) = app.entry_lines(i, false, 7, 64);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].to_string().ends_with(text));
+    assert!(hits.is_empty());
+
+    app.entries[i].text = "# Heading".into();
+    assert_eq!(app.node(i, true, false).child_nodes()[0].kind(), "card");
+    let (rows, hits) = app.entry_lines(i, false, 7, 64);
+    assert!(rows[0].to_string().contains("Closing note ▸"));
+    assert!(matches!(hits.as_slice(), [(_, _, _, Msg::Unfold(note, true))] if *note == i));
+}
+
+#[test]
 fn the_closing_note_cutoff_counts_visible_columns_not_pane_width() {
     let mut app = App::offline(&["ann"]);
     let i = app.entry("ann", Some(0), Kind::Text, "漢".repeat(32), String::new());
