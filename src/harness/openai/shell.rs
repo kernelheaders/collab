@@ -14,19 +14,23 @@
 
 //! An OpenAI member's command: run in a group of its own (`proc`), its
 //! input closed, its output and errors together; the group ends with it,
-//! so nothing it left in the background outlives the call, and /stop or
-//! its time ends the group at once.
+//! so background work in the group ends with it, and /stop or its time
+//! ends the group at once.
 
-use std::io::{self, Read};
+use std::io::{self, PipeReader};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::platform::proc;
+use crate::platform::{
+    capture::{Capture, Output},
+    proc,
+};
 
 /// The output a call keeps; the rest is counted.
 const KEEP: usize = 64 << 10;
+const CUT: &str = "[Output stopped before EOF. A process may still hold the pipe open. Send its output to a file to read it later.]";
 
 /// How a command ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,9 +46,6 @@ pub struct Ran {
     pub end: End,
 }
 
-/// What the reader thread gives: the output kept and the bytes past it.
-type Kept = io::Result<(Vec<u8>, usize)>;
-
 /// Runs `cmd` in the shell in `dir` until it exits, `timeout` passes or
 /// `stop` is set; then whatever is left of its group is killed. `started`
 /// is told its group's pid as it starts, to keep it; if it cannot, the
@@ -54,66 +55,57 @@ pub fn run(cmd: &str, dir: &Path, timeout: Duration, stop: &AtomicBool, started:
     if stop.load(Ordering::Relaxed) {
         return Ok(Ran { output: String::new(), end: End::Stopped });
     }
-    let mut c = crate::platform::command_shell::merged(cmd);
-    c.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = proc::spawn_tied(&mut c)?;
+    let (out, write) = io::pipe()?;
+    let mut cmd = crate::platform::command_shell::merged(cmd);
+    cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::from(write)).stderr(Stdio::null());
+    run_piped(cmd, out, timeout, stop, started)
+}
+
+fn run_piped(mut cmd: Command, out: PipeReader, timeout: Duration, stop: &AtomicBool, started: impl FnOnce(u32) -> io::Result<()>) -> io::Result<Ran> {
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Ran { output: String::new(), end: End::Stopped });
+    }
+    let mut child = proc::spawn_tied(&mut cmd)?;
+    drop(cmd);
     let pid = child.id();
-    let watched = watch(&mut child, pid, timeout, stop, started);
-    // every way out once it runs: its leader or what it left, the group
-    // ends here, and the reader then sees its output close
+    let watched = started(pid).and_then(|()| {
+        let capture = Capture::start(out, KEEP)?;
+        Ok((watch(&mut child, timeout, stop), capture))
+    });
+    // End the group even when setup or the wait fails.
     let _ = proc::kill_groups(&[pid], false);
     let _ = child.wait();
     proc::ended(pid);
-    let (end, reader) = watched?;
-    let (kept, more) = reader.join().map_err(|_| io::Error::other("the command's output reader panicked"))??;
+    let (end, capture) = watched?;
+    let Output { kept, more, cut } = capture.finish()?;
     // valid UTF-8, the usual case, is taken as it is, not copied
     let mut output = String::from_utf8(kept).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     if more > 0 {
         output.push_str(&format!("\n[{more} bytes more not shown]"));
     }
-    Ok(Ran { output, end })
+    if cut {
+        output.push('\n');
+        output.push_str(CUT);
+    }
+    Ok(Ran { output, end: end? })
 }
 
-/// `child` told to `started`, its output read on a thread of its own, and
-/// waited on until it exits, `timeout` passes or `stop` is set; `run` ends
-/// its group whatever comes of this.
-fn watch(
-    child: &mut std::process::Child,
-    pid: u32,
-    timeout: Duration,
-    stop: &AtomicBool,
-    started: impl FnOnce(u32) -> io::Result<()>,
-) -> io::Result<(End, std::thread::JoinHandle<Kept>)> {
-    started(pid)?;
-    let mut out = child.stdout.take().ok_or_else(|| io::Error::other("the command's output was not piped"))?;
-    let reader = std::thread::Builder::new().spawn(move || -> Kept {
-        let (mut kept, mut more, mut buf) = (Vec::new(), 0usize, [0u8; 8192]);
-        loop {
-            let n = match out.read(&mut buf) {
-                Ok(0) => return Ok((kept, more)),
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            };
-            let room = KEEP.saturating_sub(kept.len()).min(n);
-            kept.extend_from_slice(&buf[..room]);
-            more += n - room;
-        }
-    })?;
+/// Wait for the child, the deadline or cancellation. `run_piped` ends
+/// the group on every return.
+fn watch(child: &mut std::process::Child, timeout: Duration, stop: &AtomicBool) -> io::Result<End> {
     let start = Instant::now();
-    let end = loop {
+    loop {
         if let Some(status) = child.try_wait()? {
-            break End::Exited(status.code());
+            return Ok(End::Exited(status.code()));
         }
         if stop.load(Ordering::Relaxed) {
-            break End::Stopped;
+            return Ok(End::Stopped);
         }
         if start.elapsed() >= timeout {
-            break End::TimedOut;
+            return Ok(End::TimedOut);
         }
         std::thread::sleep(Duration::from_millis(20));
-    };
-    Ok((end, reader))
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -214,6 +206,41 @@ mod tests {
         let ran = run("sleep 300", dir.path(), Duration::from_millis(200), &AtomicBool::new(false), |_| Ok(())).unwrap();
         assert_eq!(ran.end, End::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_write_end_left_open_does_not_hold_a_completed_cancelled_or_timed_out_command() {
+        use std::io::Write;
+        use std::sync::{Arc, mpsc};
+        for (cmd, limit, expected) in [
+            ("exit 0", Duration::from_secs(30), End::Exited(Some(0))),
+            ("sleep 30", Duration::from_secs(30), End::Stopped),
+            ("sleep 30", Duration::from_millis(100), End::TimedOut),
+        ] {
+            let (read, mut write) = io::pipe().unwrap();
+            write.write_all(b"kept output\n").unwrap();
+            let mut command = crate::platform::command_shell::merged(cmd);
+            command.stdin(Stdio::null()).stdout(Stdio::from(write.try_clone().unwrap())).stderr(Stdio::null());
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = stop.clone();
+            let (begun, started) = mpsc::channel();
+            let (done, result) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let ran = run_piped(command, read, limit, &worker_stop, |_| begun.send(()).map_err(io::Error::other));
+                let _ = done.send(ran);
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            if expected == End::Stopped {
+                stop.store(true, Ordering::Relaxed);
+            }
+            let got = result.recv_timeout(Duration::from_secs(3));
+            drop(write); // Release the reader even when the assertion fails.
+            worker.join().unwrap();
+            let got = got.expect("the open pipe kept the command from returning").unwrap();
+            assert_eq!(got.end, expected);
+            assert!(got.output.starts_with("kept output\n"), "{}", got.output);
+            assert!(got.output.ends_with(CUT), "{}", got.output);
+        }
     }
 
     #[test]
