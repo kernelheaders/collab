@@ -600,15 +600,29 @@ cargo fmt --check && cargo nextest run && cargo clippy --all-targets -- -D warni
 ```
 
 - `collab screen [SCENE]` draws the screen with made-up data.
-- `tests/shots/run.sh` takes Tern screenshots; it needs `tern`.
 - `tests/tui.sh STEPS` drives the terminal UI in tmux.
 - `cargo run --release --example bench` measures runtime cost.
 - `cargo nextest run --test real --run-ignored only` makes live Claude
   Code calls. Run it only with approval from the account owner.
 
-The screenshots above come from `tests/shots/readme.txt` (`PERSON=you`,
-`REPO=acme/parser`, `SCALE=2`, `THEME=dark` or `light`). Add
-`UI=terminal` only for the terminal screenshot. Leave it unset for Tern.
+`tests/shots/run.sh` uses `tern` to take screenshots with a debug build.
+Pass a scenario name such as `readme` or a path such as
+`tests/shots/readme.txt`. Use `--help` for settings, including `COLLAB`
+to select a prebuilt binary and `OUT` to change the output directory.
+
+To reproduce the screenshots above:
+
+```sh
+PERSON=you REPO=acme/parser SCALE=2 THEME=dark tests/shots/run.sh readme
+```
+
+Use `THEME=light` for the light theme. Set `UI=terminal` for the terminal UI.
+To combine labeled PNGs for one review attachment, use FFmpeg with the
+`drawtext` filter and `ffprobe`:
+
+```sh
+tests/shots/compare.sh /tmp/review.png /tmp/before.png /tmp/after.png
+```
 
 ## License
 
