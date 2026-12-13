@@ -36,14 +36,22 @@ pub(crate) struct Record<'a> {
 }
 
 /// A call's result: whether its effect is unknown, the notice of an
-/// approval it withdrew, and whether it was kept as started.
+/// approval it withdrew, and whether it was kept as started. `warned`:
+/// not sent, as an earlier call's result became unknown before its body
+/// went under its saved approval; the person reviews it on a card.
 pub(crate) struct Ran {
     pub text: String,
     pub is_error: bool,
     pub uncertain: bool,
     pub notice: Option<String>,
     pub kept: bool,
+    pub warned: bool,
 }
+
+/// Why a call under a saved approval was not sent: an earlier call's
+/// result became unknown. The model reads it.
+pub(crate) const WARNED: &str =
+    "the result of an earlier call of this tool is unknown. Call the tool again. The person then sees the warning on a card and decides";
 
 impl Record<'_> {
     /// Whether `pinned` runs under its saved approval, and the unknown
@@ -72,7 +80,7 @@ impl Record<'_> {
         ready: impl FnOnce() -> Result<(), String>,
         started: impl FnOnce(),
     ) -> Ran {
-        let mut kept = false;
+        let (mut kept, mut warned) = (false, false);
         let earlier = || self.store.mcp_called(self.session, pinned.prefix(self.full), self.id);
         let (text, is_error, uncertain, notice) = run_until(
             dir,
@@ -83,6 +91,11 @@ impl Record<'_> {
             saved_approval,
             || {
                 ready()?;
+                // an earlier call may have become unknown since `approval`
+                if saved_approval && self.store.mcp_warning(self.session, self.scope).map_err(|e| format!("Collab cannot read its calls: {e}"))?.is_some() {
+                    warned = true;
+                    return Err(WARNED.into());
+                }
                 self.store.call_started(self.session, self.id, self.full).map_err(|e| e.to_string())?;
                 kept = true;
                 started();
@@ -90,7 +103,7 @@ impl Record<'_> {
             },
             &earlier,
         );
-        Ran { text, is_error, uncertain, notice, kept }
+        Ran { text, is_error, uncertain, notice, kept, warned }
     }
 
     /// Keeps `ran`'s result if it was kept as started: one whose effect is

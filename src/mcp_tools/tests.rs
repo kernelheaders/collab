@@ -153,7 +153,7 @@ fn a_record_keeps_a_call_and_warns_of_an_unknown_one() {
     assert_eq!(sent(), 1);
 
     s.call_started("s", "3", full).unwrap();
-    let unknown = record::Ran { text: "unknown".into(), is_error: true, uncertain: true, notice: None, kept: true };
+    let unknown = record::Ran { text: "unknown".into(), is_error: true, uncertain: true, notice: None, kept: true, warned: false };
     record("3").finish(&unknown, false).unwrap();
     let (saved, warning) = record("4").approval(&pinned).unwrap();
     assert_eq!((saved, warning.as_deref()), (false, Some("3")), "a warning asks the person");

@@ -119,6 +119,29 @@ fn a_claude_saved_approval_still_needs_the_bound_permission_and_can_be_revoked()
     assert_eq!(requests(&log, "tools/call"), 2);
 }
 
+/// Claude Code was told its call may go under the saved approval; an
+/// earlier call's result became unknown before the call came. Nothing is
+/// sent, and the model reads why and what to do.
+#[test]
+fn a_claude_call_under_a_saved_approval_is_not_sent_after_an_earlier_call_became_unknown() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("mcp");
+    let (member, args) = ("claude-saved-race", json!({"text":"one"}));
+    let log = saved_fixture(&dir, member, &args, Arc::new(AtomicBool::new(true)));
+    let s = store();
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
+    asked(member, Some(&dir), "r1", "c1", FULL, &args).unwrap();
+    assert!(use_saved(member, "r1", &args));
+    answered(member, "r1", Some(&args)).unwrap();
+    let session = mcp_calls(member);
+    s.call_started(&session, "lost", FULL).unwrap();
+    s.mcp_unknown(&session, "lost", FULL, "unknown", true).unwrap();
+    let (text, is_error) = send(&s, &dir, member, "c1", &args);
+    assert_eq!(text, format!("{FULL} not run: {}.", mcp_tools::WARNED));
+    assert!(is_error);
+    assert_eq!(requests(&log, "tools/call"), 0);
+}
+
 /// The server's `tools/list` names a person's tool `<server>__<tool>`:
 /// none of collab's own tools has `__`, so the hook tells them apart.
 #[test]
@@ -490,7 +513,11 @@ fn acp_deadline_returns_uncertainty_but_does_not_send_twice() {
     assert_eq!(requests(&log, "tools/call"), 1);
     let now = Instant::now();
     let saved = AcpCall::begin(member, FULL, &args, Arc::default()).unwrap();
-    let result = saved.run(&hub, &s, Some(dir), FULL, args, now, now + Duration::from_secs(2), || false);
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| saved.run(&hub, &s, Some(dir), FULL, args, now, now + Duration::from_secs(2), || false));
+        answer_saved(rx.recv_timeout(Duration::from_secs(2)).unwrap().1);
+        running.join().unwrap()
+    });
     assert!(!result.1, "{result:?}");
     assert!(matches!(rx.try_recv().unwrap().1, Card::Notice(note) if note.contains("fixture · fixture_echo") && note.contains("Always Allow")));
     assert!(rx.try_recv().is_err());
@@ -508,6 +535,16 @@ fn acp_effect_cut_between_send_and_reply_is_not_retried() {
         let dir = at.join("mcp");
         list(&s, Some(&dir), MEMBER, &AtomicBool::new(false));
         let hub = Hub::new(store()).unwrap();
+        // the screen lets the saved call go
+        let (tx, rx) = mpsc::channel();
+        hub.set_forwarded(tx, false);
+        std::thread::spawn(move || {
+            for (_, card) in rx {
+                if matches!(card, Card::Saved { .. }) {
+                    answer_saved(card);
+                }
+            }
+        });
         let acp = AcpCall::begin(MEMBER, FULL, &input, Arc::default()).unwrap();
         let t = Instant::now();
         panic!("the call is held: {:?}", acp.run(&hub, &s, Some(&dir), FULL, input, t + Duration::from_secs(15), t + Duration::from_secs(30), || false));
@@ -554,6 +591,108 @@ fn acp_effect_cut_between_send_and_reply_is_not_retried() {
         answer.send(Approval::Deny).unwrap();
         assert!(waiting.join().unwrap().0.contains("denied"));
     });
+    assert_eq!(requests(&log, "tools/call"), 1);
+}
+
+/// The screen lets a call under a saved approval go.
+fn answer_saved(card: Card) {
+    let Card::Saved { answer, .. } = card else { panic!("expected the question of a saved call") };
+    answer.send(Approval::Once).unwrap();
+}
+
+/// The fake server, its `tools/list` held until `open`, with the echo
+/// tool approved and always allowed for `member`'s calls with `args`.
+fn saved_fixture(dir: &Path, member: &str, args: &Value, open: Arc<AtomicBool>) -> Log {
+    let (url, log) = serve(move |req| {
+        while req.json()["method"] == "tools/list" && !open.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        recorded("call_json")(req)
+    });
+    let tool = echo();
+    mcp_config::save(dir, "fixture", &url, Some(TOKEN), std::slice::from_ref(&tool)).unwrap();
+    mcp_tools::pin(dir, member, COLLAB, FULL, &tool.description, &tool.input_schema, args).unwrap().save_approval(dir).unwrap();
+    log
+}
+
+/// A call under a saved approval waits at the server's list while an
+/// earlier call of the same tool and arguments ends unknown: it is not
+/// sent, and the person's card shows the warning.
+#[test]
+fn a_saved_acp_call_is_not_sent_after_an_earlier_call_became_unknown() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (member, args) = ("acp-saved-race", json!({"text":"hello"}));
+    let open = Arc::new(AtomicBool::new(true));
+    let log = saved_fixture(&dir, member, &args, open.clone());
+    let s = store();
+    let hub = Hub::new(store()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    hub.set_forwarded(tx, false);
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
+    // the call's own list waits
+    open.store(false, Ordering::SeqCst);
+    let lists = requests(&log, "tools/list");
+    let call = AcpCall::begin(member, FULL, &args, Arc::default()).unwrap();
+    let now = Instant::now();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| call.run(&hub, &s, Some(&dir), FULL, args.clone(), now + Duration::from_secs(3), now + Duration::from_secs(5), || false));
+        let card = || loop {
+            match rx.recv_timeout(Duration::from_secs(2)).expect("the call's card").1 {
+                Card::Ask { answer, warning, .. } => break (answer, warning),
+                Card::Notice(_) | Card::Closed { .. } => {}
+                Card::Saved { .. } => panic!("a call that warns asks the person"),
+            }
+        };
+        answer_saved(rx.recv_timeout(Duration::from_secs(2)).unwrap().1);
+        while requests(&log, "tools/list") == lists {
+            assert!(Instant::now() < now + Duration::from_secs(2), "the call never listed the tools");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // the earlier call's result became unknown meanwhile
+        let scope_key = AcpKey::new(FULL, &args).unwrap();
+        s.call_started(&mcp_calls(member), "agy:earlier", FULL).unwrap();
+        s.mcp_unknown(&mcp_calls(member), "agy:earlier", scope_key.prefix(), "unknown", true).unwrap();
+        open.store(true, Ordering::SeqCst);
+        let (answer, warning) = card();
+        assert!(warning, "the card shows the unknown result");
+        answer.send(Approval::Deny).unwrap();
+        assert!(running.join().unwrap().0.contains("denied"));
+    });
+    assert_eq!(requests(&log, "tools/call"), 0);
+}
+
+/// The person stopped the member: its ACP agent's call under a saved
+/// approval goes only if the screen, which knows of the stop, lets it.
+#[test]
+fn a_saved_acp_call_of_a_stopped_member_sends_nothing() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (member, args) = ("acp-saved-stop", json!({"text":"hello"}));
+    let log = saved_fixture(&dir, member, &args, Arc::new(AtomicBool::new(true)));
+    let s = store();
+    let hub = Hub::new(store()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    hub.set_forwarded(tx, false);
+    list(&s, Some(&dir), member, &AtomicBool::new(false));
+    let call = AcpCall::begin(member, FULL, &args, Arc::default()).unwrap();
+    let now = Instant::now();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| call.run(&hub, &s, Some(&dir), FULL, args.clone(), now + Duration::from_secs(3), now + Duration::from_secs(5), || false));
+        // the screen drops what comes: the member was stopped
+        drop(rx.recv_timeout(Duration::from_secs(2)).expect("the screen hears of the call"));
+        assert!(running.join().unwrap().0.contains("stopped"));
+    });
+    assert_eq!(requests(&log, "tools/call"), 0);
+    // its next turn's call goes once the screen lets it
+    drop(call);
+    let call = AcpCall::begin(member, FULL, &args, Arc::default()).unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| call.run(&hub, &s, Some(&dir), FULL, args.clone(), now + Duration::from_secs(3), now + Duration::from_secs(5), || false));
+        answer_saved(rx.recv_timeout(Duration::from_secs(2)).unwrap().1);
+        assert!(!running.join().unwrap().1);
+    });
+    assert!(matches!(rx.try_recv().unwrap().1, Card::Notice(note) if note.contains("Always Allow")));
     assert_eq!(requests(&log, "tools/call"), 1);
 }
 

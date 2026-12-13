@@ -429,8 +429,22 @@ const ACP_APPROVAL: Duration = Duration::from_secs(170);
 const ACP_TOTAL: Duration = Duration::from_secs(178);
 
 pub(crate) enum Card {
-    Ask { event: AgentEvent, answer: Sender<Approval>, warning: bool, stop: Arc<AtomicBool> },
-    Closed { request_id: String, expired: bool },
+    Ask {
+        event: AgentEvent,
+        answer: Sender<Approval>,
+        warning: bool,
+        stop: Arc<AtomicBool>,
+    },
+    /// A call under a saved approval: the screen answers as it would show
+    /// a card, so a call of a stopped turn does not go.
+    Saved {
+        answer: Sender<Approval>,
+        stop: Arc<AtomicBool>,
+    },
+    Closed {
+        request_id: String,
+        expired: bool,
+    },
     Notice(String),
 }
 
@@ -513,7 +527,12 @@ impl AcpCall {
             Ok(approval) => approval,
             Err(why) => return (format!("{full} not run: {why}"), true, false),
         };
-        if !saved_approval {
+        if saved_approval {
+            let (answer, reply) = mpsc::channel();
+            if !hub.forwarded(&self.name, Card::Saved { answer, stop: self.stop.clone() }) || self.wait(hub, &reply, end_by).is_err() {
+                return refuse("Collab stopped the call.");
+            }
+        } else {
             let (server, target, name) = pinned.target();
             let (answer, reply) = mpsc::channel();
             if Instant::now() >= answer_by {
@@ -538,21 +557,7 @@ impl AcpCall {
             ) {
                 return refuse("Collab cannot show the approval card.");
             }
-            let decision = loop {
-                if self.stop.load(Ordering::SeqCst) || hub.stop_flag().load(Ordering::SeqCst) {
-                    break Err("Collab stopped the call.");
-                }
-                let left = answer_by.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    break Err(EXPIRED);
-                }
-                match reply.recv_timeout(left.min(Duration::from_millis(20))) {
-                    Ok(_) if Instant::now() >= answer_by => break Err(EXPIRED),
-                    Ok(approval) => break Ok(approval),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => break Err("Collab closed the approval card."),
-                }
-            };
+            let decision = self.wait(hub, &reply, answer_by);
             drop(reply);
             let approval = match decision {
                 Ok(approval) => approval,
@@ -587,6 +592,12 @@ impl AcpCall {
         if let Some(note) = ran.notice.take() {
             hub.forwarded(&self.name, Card::Notice(note));
         }
+        if ran.warned {
+            // asked again, it reads the warning and shows the card; one
+            // type of `plan` for each try ends the recursion of types
+            let plan: &dyn Fn() -> bool = &plan;
+            return self.run(hub, store, Some(dir), full, args, answer_by, end_by, plan);
+        }
         if ran.uncertain {
             ran.text = if ran.text.starts_with(mcp_tools::RESTARTED) { format!("{}{UNCERTAIN}", mcp_tools::RESTARTED) } else { UNCERTAIN.into() };
         }
@@ -594,6 +605,25 @@ impl AcpCall {
             return (format!("{}\n[Collab cannot keep the result: {e}]", ran.text), true, false);
         }
         (ran.text, ran.is_error, ran.uncertain)
+    }
+
+    /// The screen's answer on `reply` by `by`; else why none came.
+    fn wait(&self, hub: &Hub, reply: &mpsc::Receiver<Approval>, by: Instant) -> Result<Approval, &'static str> {
+        loop {
+            if self.stop.load(Ordering::SeqCst) || hub.stop_flag().load(Ordering::SeqCst) {
+                return Err("Collab stopped the call.");
+            }
+            let left = by.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(EXPIRED);
+            }
+            match reply.recv_timeout(left.min(Duration::from_millis(20))) {
+                Ok(_) if Instant::now() >= by => return Err(EXPIRED),
+                Ok(approval) => return Ok(approval),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err("Collab closed the approval card."),
+            }
+        }
     }
 
     fn delivered(&self, store: &Session) {

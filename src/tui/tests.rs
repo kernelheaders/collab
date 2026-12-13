@@ -3773,6 +3773,31 @@ fn an_expired_antigravity_card_withdraws_only_its_own_approval() {
     assert!(app.asks.is_empty());
 }
 
+/// A call under a saved approval asks the screen as a card would show:
+/// it goes while its member works, not after /stop, a stop of the call,
+/// or its turn's end.
+#[test]
+fn a_saved_mcp_call_goes_only_while_its_member_works() {
+    use crate::mcp_tools::Approval;
+    use crate::runtime::forward::Card;
+    let mut app = app();
+    app.agents[0].harness = harness::Kind::Antigravity;
+    let ask = |app: &mut App, stopped: bool| {
+        let (answer, got) = mpsc::channel();
+        app.handle(Ev::Forwarded("alice".into(), Card::Saved { answer, stop: Arc::new(AtomicBool::new(stopped)) }));
+        got.try_recv().ok()
+    };
+    app.agents[0].status = Status::Working;
+    assert_eq!(ask(&mut app, false), Some(Approval::Once));
+    assert_eq!(ask(&mut app, true), None);
+    app.agents[0].stopped = true;
+    assert_eq!(ask(&mut app, false), None);
+    app.agents[0].stopped = false;
+    app.agents[0].status = Status::Idle;
+    assert_eq!(ask(&mut app, false), None);
+    assert!(app.asks.is_empty() && !app.entries.iter().any(|e| e.ask.is_some()));
+}
+
 #[test]
 #[cfg(unix)]
 fn a_rule_s_ask_shows_the_change_and_allows_only_that_call() {

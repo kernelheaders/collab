@@ -403,6 +403,10 @@ impl Member<'_> {
         if let Some(note) = ran.notice.take() {
             emit(AgentEvent::McpNotice(note));
         }
+        if ran.warned {
+            // asked again, it reads the warning and shows the card
+            return self.mcp(p, args, mode, Ok(pinned), emit);
+        }
         if let Err(e) = record.finish(&ran, true) {
             return error(format!("{}\n[collab cannot keep the result: {e}]", ran.text));
         }

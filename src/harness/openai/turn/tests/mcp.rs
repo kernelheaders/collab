@@ -245,6 +245,44 @@ fn entering_plan_mode_during_mcp_discovery_stops_a_saved_call() {
     assert_eq!(mcp_calls(&log).len(), 0);
 }
 
+/// An earlier call's result becomes unknown while a call under the saved
+/// approval lists the server's tools: it is not sent, and its card shows
+/// the warning.
+#[test]
+fn a_saved_call_is_not_sent_after_an_earlier_call_became_unknown() {
+    let disk = tempfile::tempdir().unwrap();
+    let dir = disk.path().join("mcp");
+    let (listing, seen) = channel();
+    let (release, held) = channel();
+    let held = std::sync::Mutex::new(held);
+    let (address, log) = serve(move |req| {
+        if req.json()["method"] == "tools/list" && listing.send(()).is_ok() {
+            held.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        recorded("call_json")(req)
+    });
+    let tool = echo();
+    mcp_config::save(&dir, "fixture", &address, None, std::slice::from_ref(&tool)).unwrap();
+    let pinned = mcp_tools::pin(&dir, "ann", mcp_tools::OPENAI, FULL, &tool.description, &tool.input_schema, &serde_json::json!({})).unwrap();
+    pinned.save_approval(&dir).unwrap();
+    let store = db();
+    let (url, got) = server(vec![Some(calls("c1", FULL, serde_json::json!({}))), Some(answer("ok"))]);
+    std::thread::scope(|s| {
+        let store = &store;
+        s.spawn(move || {
+            seen.recv_timeout(Duration::from_secs(3)).unwrap();
+            drop(seen);
+            store.call_started("s1", "lost", FULL).unwrap();
+            store.mcp_unknown("s1", "lost", FULL, "unknown outcome", true).unwrap();
+            release.send(()).unwrap();
+        });
+        let events = mcp_turn(&url, store, "auto", &dir, &mut offered(), &AtomicBool::new(false), |_| Some(Some("not now".into())));
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::McpAsk { warning: true, .. })));
+    });
+    assert!(output(&got.lock().unwrap()[1], "c1").contains("not now"));
+    assert_eq!(mcp_calls(&log).len(), 0);
+}
+
 #[test]
 fn a_failed_approval_save_allows_one_call_and_reports_it() {
     let (_disk, dir, _, log) = approved();

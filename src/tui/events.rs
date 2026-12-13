@@ -1260,13 +1260,22 @@ impl App {
     fn forwarded_card(&mut self, name: &str, card: crate::runtime::forward::Card) {
         use crate::runtime::forward::Card;
         let Some(i) = agents::find(&self.agents, name) else { return };
+        // a dropped answer refuses the call: the turn that made it is not
+        // the member's working one
+        let closed = |stop: &std::sync::atomic::AtomicBool| {
+            stop.load(std::sync::atomic::Ordering::SeqCst)
+                || self.agents[i].stopped
+                || self.agents[i].mode(&self.opts) == "plan"
+                || !matches!(self.agents[i].status, Status::Working | Status::Asking)
+        };
         match card {
+            Card::Saved { answer, stop } => {
+                if !closed(&stop) {
+                    let _ = answer.send(crate::mcp_tools::Approval::Once);
+                }
+            }
             Card::Ask { mut event, answer, warning, stop } => {
-                if stop.load(std::sync::atomic::Ordering::SeqCst)
-                    || self.agents[i].stopped
-                    || self.agents[i].mode(&self.opts) == "plan"
-                    || !matches!(self.agents[i].status, Status::Working | Status::Asking)
-                {
+                if closed(&stop) {
                     return;
                 }
                 if let AgentEvent::McpAsk { warning: shown, .. } = &mut event {

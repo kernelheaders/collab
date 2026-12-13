@@ -28,6 +28,8 @@ use crate::mcp_config;
 mod record;
 mod revocations;
 pub(crate) use record::Record;
+#[cfg(test)]
+pub(crate) use record::WARNED;
 use revocations::Key as Revocation;
 
 /// The first line of each MCP result the model reads.
