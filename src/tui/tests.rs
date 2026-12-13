@@ -3424,15 +3424,34 @@ fn a_cut_mcp_call_is_told_once_written() {
     app.agents[0].status = Status::Idle;
     app.flush_member(0);
     assert!(matches!(state(&app), Some(crate::store::Call::Started(_))), "not told yet");
+    // a process that reads nothing: the word waits behind more than a pipe
+    // holds, then its process is killed and the write fails
+    let mut child = Command::new("sleep").arg("30").stdin(Stdio::piped()).spawn().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "alice").unwrap()));
+    app.agents[0].status = Status::Idle;
+    app.agents[0].queue.push((0, "x".repeat(1 << 20)));
+    app.flush_member(0);
+    thread::sleep(Duration::from_millis(100));
+    assert!(matches!(state(&app), Some(crate::store::Call::Started(_))), "queued is not told");
+    app.agents[0].kill();
+    thread::sleep(Duration::from_millis(100));
+    assert!(matches!(state(&app), Some(crate::store::Call::Started(_))), "a failed write is not told");
+    // the next process's start finds it open again, and is told
     let out = tempfile::tempdir().unwrap();
     let file = out.path().join("stdin");
     let mut child = Command::new("sh").args(["-c", "cat > \"$1\"", "sh"]).arg(&file).stdin(Stdio::piped()).spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
     app.agents[0].run_on(Box::new(crate::harness::claude::Claude::new(child, stdin, "alice").unwrap()));
+    app.forwarded_news(0);
     app.agents[0].status = Status::Idle;
     app.flush_member(0);
     let told = crate::runtime::forward::unknown(FULL);
-    assert_eq!(state(&app), Some(crate::store::Call::Done { text: told.clone(), is_error: true }));
+    let start = Instant::now();
+    while state(&app) != Some(crate::store::Call::Done { text: told.clone(), is_error: true }) {
+        assert!(start.elapsed() < Duration::from_secs(5), "a written word was not kept as told: {:?}", state(&app));
+        thread::sleep(Duration::from_millis(5));
+    }
     app.agents[0].status = Status::Idle;
     app.flush_member(0);
     // a last message after the second flush: once the reader wrote it,

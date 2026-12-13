@@ -647,6 +647,11 @@ pub trait Harness: Send {
     fn ask_context(&mut self) -> io::Result<()> {
         Err(io::Error::other("this member's program cannot say what fills its context"))
     }
+    /// Runs `then` once what was sent before it is written (true) or its
+    /// write failed (false); a program that writes as it sends runs it now.
+    fn written(&mut self, then: Box<dyn FnOnce(bool) + Send>) {
+        then(true)
+    }
     /// Ends the process and what it started.
     fn kill(&mut self);
     /// Reaps the process or joins the member's worker. Returns true on success.

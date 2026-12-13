@@ -894,6 +894,15 @@ impl Agent {
         }
     }
 
+    /// Runs `then` once what was sent to its program is written (true) or
+    /// failed (false); none running: false now.
+    pub fn written(&mut self, then: Box<dyn FnOnce(bool) + Send>) {
+        match self.proc.as_mut() {
+            Some(p) => p.written(then),
+            None => then(false),
+        }
+    }
+
     /// Sends `text` as its next turn; `suggest`, the person whose post it
     /// carries, makes that turn end with a guess at their next message.
     fn send_user(&mut self, text: &str, suggest: Option<String>) -> io::Result<()> {

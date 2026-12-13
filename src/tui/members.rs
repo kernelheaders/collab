@@ -108,11 +108,16 @@ impl App {
         queue.retain(|(id, t)| !(*id == 0 && words.contains(t)));
         let unsent = queue.len() < waits;
         match sent {
+            // kept as told once written; a failed write leaves the calls
+            // open in the store, and its next process is told
             Ok(()) if !words.is_empty() && !unsent => {
                 let cut = self.mcp_cut.remove(&name).unwrap_or_default();
-                if let Err(e) = self.hub.write(|s| forward::told(s, &name, &cut)) {
-                    self.error(format!("could not keep that @{name} was told of its cut MCP calls: {e}"));
-                }
+                let hub = self.hub.clone();
+                self.agents[i].written(Box::new(move |wrote| {
+                    if wrote && let Err(e) = hub.write(|s| forward::told(s, &name, &cut)) {
+                        crate::log!("collab: could not keep that @{name} was told of its cut MCP calls: {e}");
+                    }
+                }));
             }
             Ok(()) => {}
             Err(e) => self.error(format!("could not reach @{name}: {e}")),

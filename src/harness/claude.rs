@@ -858,21 +858,27 @@ impl Harness for Claude {
     }
 
     /// /stop ends its login check too: its route stays Unknown. A process
-    /// that has not read its interrupt after `grace` is killed.
+    /// that has not read its interrupt after `grace` is killed; one whose
+    /// stdin is closed cannot read it, and is killed now.
     fn interrupt(&mut self) -> io::Result<()> {
         self.ended.store(true, Ordering::Relaxed);
         crate::runtime::grant::revoke(&self.name);
+        if self.stdin.is_none() {
+            return Err(io::Error::other("not running"));
+        }
         let (written, read) = std::sync::mpsc::channel();
-        self.queue(
+        // a failed write, or a queue refused, drops `written` unsent
+        let _ = self.queue(
             &interrupt(),
-            Some(Box::new(move |_| {
-                let _ = written.send(());
+            Some(Box::new(move |wrote| {
+                if wrote {
+                    let _ = written.send(());
+                }
             })),
-        )?;
+        );
         let (pid, gone, grace) = (self.child.id(), self.gone.clone(), self.grace);
         thread::Builder::new().name("claude stop".into()).spawn(move || {
-            // a failed write ends its process: no kill is needed
-            if read.recv_timeout(grace) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) && !gone.load(Ordering::Relaxed) {
+            if read.recv_timeout(grace).is_err() && !gone.load(Ordering::Relaxed) {
                 crate::platform::proc::kill_tree_of(pid);
             }
         })?;
@@ -941,6 +947,18 @@ impl Harness for Claude {
     /// A local command: no model call, its table is the reply.
     fn ask_context(&mut self) -> io::Result<()> {
         self.write(&user("/context"))
+    }
+
+    /// An empty line after the rest: the stdin thread runs `then` in order.
+    fn written(&mut self, then: After) {
+        match &self.stdin {
+            Some(stdin) => {
+                if let Err(std::sync::mpsc::SendError((_, Some(then)))) = stdin.lines.send((Vec::new(), Some(then))) {
+                    then(false)
+                }
+            }
+            None => then(false),
+        }
     }
 
     fn kill(&mut self) {
@@ -1351,6 +1369,61 @@ mod tests {
         assert_eq!(lines.last().unwrap()["request"]["subtype"], "interrupt");
         assert!(claude.interrupt().is_err());
         assert!(claude.write(&user("four")).is_err());
+    }
+
+    /// A process that closed its stdin and runs on cannot read a /stop: it
+    /// is killed at once, not after the grace, both when the /stop's own
+    /// write fails and when a write before it failed.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_closed_its_stdin_is_killed_by_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, write_first) in [false, true].into_iter().enumerate() {
+            let closed = dir.path().join(format!("closed{i}"));
+            let script = "exec 0<&-; touch \"$1\"; exec sleep 30";
+            let mut child = Command::new("sh").args(["-c", script, "sh"]).arg(&closed).stdin(std::process::Stdio::piped()).spawn().unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let mut claude = Claude::new(child, stdin, "claude-closed").unwrap();
+            claude.grace = Duration::from_secs(60);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !closed.exists() {
+                assert!(std::time::Instant::now() < deadline, "the process did not close its stdin");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if write_first {
+                broken(&mut claude);
+            }
+            claude.interrupt().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while claude.child.try_wait().unwrap().is_none() {
+                assert!(std::time::Instant::now() < deadline, "the process outlived its /stop (written first: {write_first})");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// What was sent before `written` is written first: true once a reader
+    /// read it; false once a write failed, and for a killed process.
+    #[cfg(unix)]
+    #[test]
+    fn written_says_whether_the_lines_before_it_went() {
+        let said = |claude: &mut Claude| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            claude.written(Box::new(move |wrote| tx.send(wrote).unwrap()));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut claude = Claude::new(child, stdin, "claude-written").unwrap();
+        claude.write(&user("one")).unwrap();
+        assert!(said(&mut claude));
+        claude.kill();
+        assert!(!said(&mut claude));
+        let mut child = Command::new("true").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut claude = Claude::new(child, stdin, "claude-written").unwrap();
+        broken(&mut claude);
+        assert!(!said(&mut claude));
     }
 
     /// A fake `claude`: `auth status` answers `json` after `wait` seconds.
