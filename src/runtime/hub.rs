@@ -750,7 +750,9 @@ impl Hub {
         // a message to @all asks each member: others' answers to it hold
         // back no one's (a task from it still is held back: the same work)
         if st.last_said > seen {
-            let re = re.filter(|&r| !st.said.iter().rev().find(|m| m.id <= r).is_some_and(|m| m.id == r && m.names.iter().any(|n| n == "all")));
+            // `said` is in id order
+            let to_all = |r: i64| st.said.binary_search_by_key(&r, |m| m.id).is_ok_and(|i| st.said[i].names.iter().any(|n| n == "all"));
+            let re = re.filter(|&r| !to_all(r));
             if behind(&st, author, seen, re, &tasks) {
                 return Ok(None);
             }
