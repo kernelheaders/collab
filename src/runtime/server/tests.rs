@@ -603,8 +603,7 @@ fn close_reports_a_missing_listener_path_without_hanging() {
 }
 
 /// A `collab status` or a forked child holds the lock a moment: `open`
-/// waits it out. A lock held past `LOCK_WAIT` says collab runs; so does
-/// a collab answering on the socket, at once.
+/// waits it out. A lock held past `LOCK_WAIT` says collab runs.
 #[cfg(target_os = "linux")]
 #[test]
 fn open_waits_out_a_lock_no_collab_holds() {
@@ -628,6 +627,8 @@ fn open_waits_out_a_lock_no_collab_holds() {
         assert_eq!(&held, b"held\n");
         child
     };
+    // another process's pid in the file, as a `collab status` leaves it
+    std::fs::write(&lock, "1").unwrap();
     let mut child = hold();
     let release = child.stdin.take().unwrap();
     let releasing = thread::spawn(move || {
@@ -640,17 +641,11 @@ fn open_waits_out_a_lock_no_collab_holds() {
     releasing.join().unwrap();
     child.wait().unwrap();
 
-    // a lock held past the wait, with nobody answering
+    // a lock held past the wait: another collab
     let mut child = hold();
     let t = std::time::Instant::now();
-    let Err(err) = open(&paths) else { panic!("opened a database another process holds") };
-    assert!(err.to_string().contains("already running") && t.elapsed() >= LOCK_WAIT, "{err} {:?}", t.elapsed());
-
-    // another collab: it answers on the socket
-    let _listener = ipc::bind(&paths.sock).unwrap();
-    let t = std::time::Instant::now();
     let Err(err) = open(&paths) else { panic!("opened a database another collab holds") };
-    assert!(err.to_string().contains("already running") && t.elapsed() < Duration::from_millis(500), "{err} {:?}", t.elapsed());
+    assert!(err.to_string().contains("already running") && t.elapsed() >= LOCK_WAIT, "{err} {:?}", t.elapsed());
     drop(child.stdin.take());
     child.wait().unwrap();
 }

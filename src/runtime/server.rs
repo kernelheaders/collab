@@ -251,19 +251,18 @@ pub fn open_for_retention(paths: &Paths) -> io::Result<(Database, File)> {
 }
 
 /// Opens the database; a second collab here finds the lock the first
-/// holds and the first answering on its socket. A lock with nobody
-/// answering is held a moment by another process: a `collab status`
+/// holds. Another process can hold the lock a moment: a `collab status`
 /// reading the board while collab does not run, or a child that another
 /// thread forked, which keeps the lock file open until it execs
-/// (`/restart` execs in place and opens again at once). Such a lock is
-/// tried again for at most `LOCK_WAIT`; one still held after it, or a
-/// collab that answers, fails.
+/// (`/restart` execs in place and opens again at once). So a lock is
+/// tried again for at most `LOCK_WAIT`; one still held after it says
+/// collab runs.
 pub fn open(paths: &Paths) -> io::Result<Database> {
     let deadline = std::time::Instant::now() + LOCK_WAIT;
     loop {
         match Database::open(&paths.dsn) {
             Err(stoolap::Error::DatabaseLocked) if retention_holds_lock(paths) => return Err(retention_in_progress(paths)),
-            Err(stoolap::Error::DatabaseLocked) if std::time::Instant::now() < deadline && ipc::connect(&paths.sock).is_err() => {
+            Err(stoolap::Error::DatabaseLocked) if std::time::Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(10));
             }
             Err(stoolap::Error::DatabaseLocked) => return Err(running(paths)),
