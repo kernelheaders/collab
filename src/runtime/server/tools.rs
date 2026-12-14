@@ -1237,9 +1237,9 @@ impl Conn {
     }
 
     /// The last message this member has read: its own reads, and what its
-    /// wakes read for it (`read_for`).
+    /// wakes its program wrote read for it (`read_for`).
     pub(super) fn seen(&self) -> i64 {
-        let woke = self.hub.seen_at(self.slot);
+        let woke = self.hub.kept_at(self.slot);
         self.seen.fetch_max(woke, Ordering::AcqRel).max(woke)
     }
 }

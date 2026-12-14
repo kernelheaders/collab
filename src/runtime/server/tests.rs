@@ -1244,6 +1244,33 @@ fn a_local_member_joins_calls_tools_and_leaves_with_its_read_kept() {
     assert_eq!(kept, seen, "its read position is kept when it leaves");
 }
 
+/// What a wake read before its program wrote it is not the connection's
+/// read: a read of its own after the write failed has the messages, and a
+/// leave while a write waits does not store them.
+#[test]
+fn an_unwritten_wake_read_is_not_the_connection_s() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::new(tmp.path().to_owned(), tmp.path().join("sock"));
+    paths.make_data().unwrap();
+    let db = Database::open(&paths.dsn).unwrap();
+    store::init_schema(&db).unwrap();
+    let hub = Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
+    let mut ann = Local::join(hub.clone(), &paths, "ann").unwrap();
+    let stop = &AtomicBool::new(false);
+    let first = hub.post("bob", "say", "@ann first").unwrap();
+    let (_, mark) = read_for(&hub, "ann", false).unwrap();
+    assert!(ann.conn.seen() < first);
+    mark.written(false);
+    let (text, err) = ann.call("read", None, "c1", stop);
+    assert!(!err && text.contains("@ann first"), "{text}");
+    let second = hub.post("bob", "say", "@ann second").unwrap();
+    let (_, mark) = read_for(&hub, "ann", false).unwrap();
+    drop(ann);
+    drop(mark);
+    let (_, kept) = Session::new(Database::open(&paths.dsn).unwrap()).unwrap().join("ann").unwrap();
+    assert!((first..second).contains(&kept), "{kept}");
+}
+
 #[test]
 fn a_read_leaves_out_what_its_reader_did_and_a_review_s_title() {
     let t = |author, kind, body| told("claude", author, kind, body).map(Cow::into_owned);

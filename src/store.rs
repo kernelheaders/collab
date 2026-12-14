@@ -992,10 +992,7 @@ impl Session {
     /// the same transaction, its read position `seen` when it has one.
     pub(crate) fn keep_item_seen(&self, session: &str, item: &serde_json::value::RawValue, seen: Option<(&str, i64)>) -> Result<()> {
         let mut tx = self.db.begin()?;
-        tx.execute("INSERT INTO openai_items (session, item) VALUES ($1, $2)", (session, item.get()))?;
-        if let Some((name, seen)) = seen {
-            tx.execute("UPDATE agents SET seen = $1 WHERE name = $2 AND seen < $1", (seen, name))?;
-        }
+        item_seen(&mut tx, session, item, seen)?;
         tx.commit()
     }
 
@@ -1486,6 +1483,16 @@ fn sums(mut rows: Rows) -> Result<[u64; 4]> {
         }
     }
     rows.error().map_or(Ok(sums), Err)
+}
+
+/// Adds a native wake's user `item` to conversation `session` and stores
+/// its read position `seen`, if any, never back, in transaction `tx`.
+fn item_seen(tx: &mut stoolap::ApiTransaction, session: &str, item: &serde_json::value::RawValue, seen: Option<(&str, i64)>) -> Result<()> {
+    tx.execute("INSERT INTO openai_items (session, item) VALUES ($1, $2)", (session, item.get()))?;
+    if let Some((name, seen)) = seen {
+        tx.execute("UPDATE agents SET seen = $1 WHERE name = $2 AND seen < $1", (seen, name))?;
+    }
+    Ok(())
 }
 
 fn int(r: &Row, i: usize) -> i64 {

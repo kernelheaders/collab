@@ -188,29 +188,49 @@ impl ReadMark {
             return;
         }
         self.done = true;
-        let st = self.hub.lock();
-        let s = &st.agents[self.slot];
-        if s.epoch == self.epoch
-            && let Err(e) = st.session.keep_seen(&s.name, self.to)
-        {
-            crate::log!("collab: storing @{}'s read position: {e}", s.name);
+        // collab stopping: the messages stay unread
+        let hub = self.hub.clone();
+        let Some(mut st) = hub.lock_until(&hub.state, || false) else { return };
+        let st = &mut *st;
+        let s = &mut st.agents[self.slot];
+        let Some(to) = self.current(s) else { return };
+        match st.session.keep_seen(&s.name, to) {
+            Ok(()) => s.kept = s.kept.max(to),
+            Err(e) => crate::log!("collab: storing @{}'s read position: {e}", s.name),
         }
     }
 
     /// Native OpenAI: keeps the wake's user `item` in conversation
     /// `session` and the read position in one transaction. A stale mark
-    /// keeps the item alone; a failed one leaves the messages unread.
-    pub(crate) fn keep_native(mut self, session: &str, item: &serde_json::value::RawValue) -> stoolap::Result<()> {
-        self.done = true;
-        let mut st = self.hub.lock();
+    /// keeps the item alone. False: `stop` came first, and nothing is kept.
+    /// A false or failed keep leaves the messages unread.
+    pub(crate) fn keep_native(self, session: &str, item: &serde_json::value::RawValue, stop: impl Fn() -> bool) -> stoolap::Result<bool> {
+        let hub = self.hub.clone();
+        let Some(mut st) = hub.lock_until(&hub.state, &stop) else { return Ok(false) };
+        if stop() || hub.is_stopping() {
+            return Ok(false);
+        }
         let st = &mut *st;
         let s = &mut st.agents[self.slot];
-        let current = s.epoch == self.epoch;
-        let kept = st.session.keep_item_seen(session, item, current.then_some((s.name.as_str(), self.to)));
-        if kept.is_err() && current {
-            s.seen = s.seen.min(self.before);
+        let to = self.current(s);
+        st.session.keep_item_seen(session, item, to.map(|to| (s.name.as_str(), to)))?;
+        self.kept(s, to);
+        Ok(true)
+    }
+
+    /// The position to store for the slot's `s`: none for a stale mark.
+    /// Never past one an earlier failed mark set back: its messages are
+    /// not in this wake.
+    fn current(&self, s: &Slot) -> Option<i64> {
+        (s.epoch == self.epoch).then(|| self.to.min(s.seen))
+    }
+
+    /// The store kept `to`, the mark's position for the slot's `s`.
+    fn kept(mut self, s: &mut Slot, to: Option<i64>) {
+        self.done = true;
+        if let Some(to) = to {
+            s.kept = s.kept.max(to);
         }
-        kept
     }
 }
 
@@ -230,10 +250,12 @@ impl Drop for ReadMark {
     fn drop(&mut self) {
         if !self.done {
             self.done = true;
-            let mut st = self.hub.lock();
+            // collab stopping: memory goes, and nothing was stored
+            let Some(mut st) = self.hub.lock_until(&self.hub.state, || false) else { return };
             let s = &mut st.agents[self.slot];
             if s.epoch == self.epoch {
-                s.seen = s.seen.min(self.before);
+                // a read of the member's own kept what it read
+                s.seen = s.seen.min(self.before).max(s.kept);
             }
         }
     }
@@ -246,8 +268,13 @@ struct Slot {
     mentioned: i64,
     /// Waits numbered up to this one are cancelled.
     cancelled: u64,
-    /// The last message id it has read.
+    /// The last message id it has read, with what wakes not written yet
+    /// read for it: the next wake reads after it.
     seen: i64,
+    /// The last message id it has read for sure: by its own reads and by
+    /// wakes its program wrote. Its connection reads after it, and stores
+    /// it when it leaves.
+    kept: i64,
     /// Counts the times its read position was set back or started again:
     /// a `ReadMark` from before such a change keeps and undoes nothing.
     epoch: u64,
@@ -455,6 +482,7 @@ impl Hub {
             mentioned: 0,
             cancelled: 0,
             seen: 0,
+            kept: 0,
             epoch: 0,
             rewind: None,
             doing: String::new(),
@@ -1028,10 +1056,11 @@ impl Hub {
     pub fn set_seen(&self, slot: usize, id: i64) {
         let mut st = self.lock();
         let s = &mut st.agents[slot];
-        if id <= s.seen {
+        if id <= s.kept {
             return;
         }
-        s.seen = id;
+        s.kept = id;
+        s.seen = s.seen.max(id);
         let name = s.name.clone();
         if let Err(e) = st.session.set_seen(&name, id) {
             crate::log!("collab: storing @{name}'s read position: {e}");
@@ -1119,6 +1148,7 @@ impl Hub {
                     mentioned: 0,
                     cancelled: 0,
                     seen: 0,
+                    kept: 0,
                     epoch: 0,
                     rewind: None,
                     doing: String::new(),
@@ -1131,6 +1161,7 @@ impl Hub {
         };
         let s = &mut st.agents[i];
         s.seen = s.seen.min(to);
+        s.kept = s.kept.min(to);
         s.epoch += 1;
         s.rewind = Some(to);
     }
@@ -1141,13 +1172,21 @@ impl Hub {
         let mut st = self.lock();
         let s = &mut st.agents[slot];
         s.seen = s.rewind.take().map_or(stored, |r| r.min(stored));
+        s.kept = s.seen;
         s.epoch += 1;
         s.seen
     }
 
-    /// The last message id the member in `slot` has read.
+    /// The last message id the member in `slot` has read, with what wakes
+    /// not written yet read for it.
     pub fn seen_at(&self, slot: usize) -> i64 {
         self.lock().agents[slot].seen
+    }
+
+    /// The last message id the member in `slot` has read for sure: not
+    /// what a wake its program has not written yet read for it.
+    pub fn kept_at(&self, slot: usize) -> i64 {
+        self.lock().agents[slot].kept
     }
 
     /// The slot of member `name` while it is connected.

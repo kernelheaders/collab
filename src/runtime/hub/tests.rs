@@ -724,14 +724,89 @@ fn a_native_wake_keeps_its_item_and_read_together() {
         out.len()
     };
     let first = hub.post("bob", "say", "@ann first").unwrap();
-    hub.mark_seen(slot, first).keep_native("s1", &item).unwrap();
+    assert!(hub.mark_seen(slot, first).keep_native("s1", &item, || false).unwrap());
     assert_eq!((items(&hub), stored(&hub)), (1, first));
     let second = hub.post("bob", "say", "@ann second").unwrap();
     let stale = hub.mark_seen(slot, second);
     hub.rewind_to("ann", first);
-    stale.keep_native("s1", &item).unwrap();
+    assert!(stale.keep_native("s1", &item, || false).unwrap());
     assert_eq!((items(&hub), stored(&hub)), (2, first));
     hub.read(|s| s.exec("DROP TABLE openai_items")).unwrap();
-    assert!(hub.mark_seen(slot, second).keep_native("s1", &item).is_err());
+    assert!(hub.mark_seen(slot, second).keep_native("s1", &item, || false).is_err());
     assert_eq!((hub.seen_at(slot), stored(&hub)), (first, first));
+}
+
+/// A native wake that carries a saved answer and ordinary news keeps the
+/// user item, the answer's delivery and the read in one transaction. A
+/// wake whose answer was kept before, or whose transaction fails, keeps
+/// none of them: its news stays unread.
+#[test]
+fn a_native_answer_wake_keeps_its_read_in_the_same_transaction() {
+    use crate::store::questions::{Answer, Question};
+    let (hub, slot, stored) = read_hub();
+    hub.set_person("robin");
+    let questions: Vec<Question> =
+        serde_json::from_str(r#"[{"header":"Pick","question":"Which?","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]"#).unwrap();
+    let Ask::Sent(card) = hub.open_question("ann", &questions, || false).unwrap() else { panic!("not sent") };
+    assert!(hub.answer_question(card, "robin", Some(&[Answer { selected: vec![0], other: String::new() }]), true).unwrap());
+    let answer = hub.read(Session::question_deliveries).unwrap()[0].id;
+    let item = serde_json::value::to_raw_value(&serde_json::json!({"type": "message"})).unwrap();
+    let items = |hub: &Hub| {
+        let mut out = Vec::new();
+        hub.read(|s| s.items_of("s1", &mut out)).unwrap();
+        out.len()
+    };
+    let news = hub.post("bob", "say", "@ann news").unwrap();
+    // the transaction fails: nothing is kept
+    hub.read(|s| s.exec("ALTER TABLE openai_items RENAME TO gone")).unwrap();
+    let wake = QuestionWake::new(&hub, "ann", vec![answer]);
+    assert!(wake.keep_native("s1", &item, Some(hub.mark_seen(slot, news)), || false).is_err());
+    assert_eq!(hub.read(Session::question_deliveries).unwrap().len(), 1);
+    assert!(hub.seen_at(slot) < answer && stored(&hub) < answer);
+    hub.read(|s| s.exec("ALTER TABLE gone RENAME TO openai_items")).unwrap();
+    // kept: the item, the delivery and the read together
+    assert!(wake.keep_native("s1", &item, Some(hub.mark_seen(slot, news)), || false).unwrap());
+    assert!(hub.read(Session::question_deliveries).unwrap().is_empty());
+    assert_eq!((items(&hub), hub.seen_at(slot), stored(&hub)), (1, news, news));
+    // the answer was kept before: the news after it stays unread
+    let later = hub.post("bob", "say", "@ann later").unwrap();
+    assert!(!wake.keep_native("s1", &item, Some(hub.mark_seen(slot, later)), || false).unwrap());
+    assert_eq!((items(&hub), hub.seen_at(slot), stored(&hub)), (1, news, news));
+}
+
+/// /stop while a native wake waits for the hub's lock keeps neither the
+/// user item nor the read: the news stays unread.
+#[test]
+fn a_native_wake_stopped_while_the_lock_is_held_keeps_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (hub, slot, stored) = read_hub();
+    let item = serde_json::value::to_raw_value(&serde_json::json!({"type": "message"})).unwrap();
+    let news = hub.post("bob", "say", "@ann news").unwrap();
+    let mark = hub.mark_seen(slot, news);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (held, release) = std::sync::mpsc::channel::<()>();
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    let holder = {
+        let hub = hub.clone();
+        std::thread::spawn(move || {
+            hub.read(|_| {
+                locked.send(()).unwrap();
+                release.recv().unwrap();
+            })
+        })
+    };
+    is_locked.recv().unwrap();
+    let keeper = {
+        let stop = stop.clone();
+        std::thread::spawn(move || mark.keep_native("s1", &item, || stop.load(Ordering::Acquire)))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    stop.store(true, Ordering::Release);
+    held.send(()).unwrap();
+    holder.join().unwrap();
+    assert!(!keeper.join().unwrap().unwrap());
+    let mut out = Vec::new();
+    hub.read(|s| s.items_of("s1", &mut out)).unwrap();
+    assert!(out.is_empty());
+    assert!(hub.seen_at(slot) < news && stored(&hub) < news);
 }

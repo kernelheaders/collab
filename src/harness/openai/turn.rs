@@ -532,15 +532,12 @@ impl Member<'_> {
         let user = item(&serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}));
         // Authentication can stop before the first request. Keep the user
         // item before that wait, including when a compaction comes first.
-        // the read is stored with the user item; with saved answers too, in
-        // a transaction after theirs
+        // the read is stored with the user item and any saved answers, in
+        // one transaction; /stop while it waits keeps none of them
+        let stop = || self.stop.load(Ordering::Relaxed);
         let kept = match (wake, read) {
-            (Some(wake), read) => wake.keep_native(&self.session, &user).inspect(|&kept| {
-                if let Some(read) = read.filter(|_| kept) {
-                    read.written(true);
-                }
-            }),
-            (None, Some(read)) => read.keep_native(&self.session, &user).map(|()| true),
+            (Some(wake), read) => wake.keep_native(&self.session, &user, read, stop),
+            (None, Some(read)) => read.keep_native(&self.session, &user, stop),
             (None, None) => self.store.items_add(&self.session, std::slice::from_ref(&user)).map(|()| true),
         };
         match kept {
