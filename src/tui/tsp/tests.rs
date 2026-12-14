@@ -29,6 +29,7 @@ fn a_tern_card_drawn_again_keeps_one_asks_row() {
     for _ in 0..3 {
         let _ = app.view();
     }
+    app.ask_log.flush();
     let mut out = String::new();
     app.hub.read(|s| s.query("SELECT COUNT(*) FROM asks", 10_000, &mut out)).unwrap();
     assert_eq!(out, "COUNT(*)\n1");

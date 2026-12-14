@@ -732,7 +732,7 @@ impl App {
                     }
                     return;
                 }
-                let row = self.ask_shown(&name, &tool, &s, source, &why);
+                let row = self.ask_log.shown(&self.hub, &name, &tool, &s, source, &why);
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
                 self.entries[ix].ask = Some(AskReq {
                     request_id,
@@ -755,7 +755,7 @@ impl App {
             AgentEvent::RuleAsk { request_id, tool, input, rule } => {
                 let s = approval_text(&tool, &input, &self.agents[i].dir);
                 let detail = format!("{s}\n\n{}\n\n{}", secrets::mask(&rule), rule_change(&tool, &input));
-                let row = self.ask_shown(&name, &tool, &s, "rule", &rule);
+                let row = self.ask_log.shown(&self.hub, &name, &tool, &s, "rule", &rule);
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
                 self.entries[ix].ask = Some(AskReq {
                     request_id,
@@ -1401,27 +1401,15 @@ impl App {
     }
 
     /// Marks a request answered and puts its member back to work.
-    /// Writes the row of a card shown to the person; a failed write only
-    /// goes to collab.log, as the card and its answer go on without it.
-    fn ask_shown(&self, member: &str, tool: &str, line: &str, source: &str, why: &str) -> Option<i64> {
-        let kept = |text: &str, n| crate::runtime::hub::cut(&secrets::mask(text), n);
-        let (tool, input, reason) = (kept(tool, 200), kept(line, 200), kept(why, 500));
-        self.hub.read(|s| s.ask_shown(member, &tool, &input, source, &reason)).map_err(|e| crate::log!("could not keep @{member}'s ask: {e}")).ok()
-    }
-
     pub(super) fn settle(&mut self, ix: usize, state: AskState) {
-        if let Some(req) = &self.entries[ix].ask
-            && let Some(row) = req.row
-        {
+        if let Some(req) = &self.entries[ix].ask {
             let outcome = match state {
                 AskState::Allowed if req.always => "always",
                 AskState::Allowed => "allowed",
                 AskState::Denied => "denied",
                 AskState::Withdrawn | AskState::Pending => "withdrawn",
             };
-            if let Err(e) = self.hub.read(|s| s.ask_settled(row, outcome)) {
-                crate::log!("could not keep the answer of ask {row}: {e}");
-            }
+            self.ask_log.settled(&self.hub, req.row, outcome);
         }
         self.entries[ix].kind = Kind::Ask(state);
         // how long the member waited on it, for the Tape

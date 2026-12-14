@@ -3920,6 +3920,7 @@ fn each_card_shown_leaves_one_asks_row_with_its_answer() {
     for _ in 0..2 {
         term.draw(|f| app.draw(f)).unwrap();
     }
+    app.ask_log.flush();
     let mut out = String::new();
     app.hub.read(|s| s.query("SELECT member, tool, source, reason, outcome, answered_at IS NULL FROM asks ORDER BY id", 10_000, &mut out)).unwrap();
     let rows: Vec<&str> = out.lines().skip(1).collect();
@@ -3942,10 +3943,29 @@ fn each_card_shown_leaves_one_asks_row_with_its_answer() {
     assert!(out.contains("git push origin main") && !out.contains("src/a.rs"), "{out}");
     // a provider's reason is masked as the card is
     app.agent_event(0, ask("s1", "Bash", "classifier: sends sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+    app.ask_log.flush();
     out.clear();
     app.hub.read(|s| s.query("SELECT reason FROM asks WHERE id = (SELECT MAX(id) FROM asks)", 10_000, &mut out)).unwrap();
     assert!(out.contains("classifier: sends") && !out.contains("AAAAAAAAAAAAAAAA"), "{out}");
     app.answer(false, false);
+    // a URL's query and fragment stay out of both columns: a sign-in
+    // return's code and state, an access token
+    app.agent_event(
+        0,
+        AgentEvent::Ask {
+            request_id: "w1".into(),
+            tool: "WebFetch".into(),
+            input: serde_json::json!({"url": "http://localhost:1455/auth/callback?code=FAKECODE123&state=FAKESTATE456", "prompt": "read it"}),
+            suggestions: Value::Null,
+            why: "classifier: opens https://example.invalid/cb#access_token=FAKETOKEN789".into(),
+        },
+    );
+    app.answer(false, false);
+    app.ask_log.flush();
+    out.clear();
+    app.hub.read(|s| s.query("SELECT input, reason FROM asks WHERE tool = 'WebFetch'", 10_000, &mut out)).unwrap();
+    assert!(out.contains("localhost:1455/auth/callback…") && out.contains("example.invalid/cb…"), "{out}");
+    assert!(!["FAKECODE123", "FAKESTATE456", "FAKETOKEN789"].iter().any(|v| out.contains(v)), "{out}");
 
     // a restart answers nothing: the open card is withdrawn on the screen,
     // its row stays without an answer
@@ -3954,6 +3974,7 @@ fn each_card_shown_leaves_one_asks_row_with_its_answer() {
     next.paths.data = app.paths.data.clone();
     next.hub = app.hub.clone();
     assert!(next.restore());
+    next.ask_log.flush();
     out.clear();
     next.hub.read(|s| s.query("SELECT COUNT(*) FROM asks WHERE outcome IS NULL", 10_000, &mut out)).unwrap();
     assert_eq!(out, "COUNT(*)\n1");
@@ -3975,9 +3996,47 @@ fn a_card_shows_and_answers_when_its_row_cannot_be_written() {
         },
     );
     let ix = *app.asks.front().expect("the card is shown");
-    assert!(app.entries[ix].ask.as_ref().unwrap().row.is_none());
     app.answer(true, false);
     assert!(app.asks.is_empty() && matches!(app.entries[ix].kind, Kind::Ask(AskState::Allowed)));
+    // the writer goes on after the failed row
+    app.ask_log.flush();
+}
+
+/// While another holds the group's lock, a card opens and its answer goes
+/// on; its row is written once the lock is free.
+#[test]
+fn a_card_opens_and_answers_while_the_group_lock_is_held() {
+    use std::sync::mpsc;
+    let mut app = app();
+    let (held_tx, held) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let hub = app.hub.clone();
+    let holder = std::thread::spawn(move || {
+        hub.read(|_| {
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        })
+    });
+    held.recv().unwrap();
+    app.agent_event(
+        0,
+        AgentEvent::Ask {
+            request_id: "r".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+            suggestions: Value::Null,
+            why: "classifier: lists".into(),
+        },
+    );
+    let ix = *app.asks.front().expect("the card is shown under the lock");
+    app.answer(true, false);
+    assert!(app.asks.is_empty() && matches!(app.entries[ix].kind, Kind::Ask(AskState::Allowed)));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    app.ask_log.flush();
+    let mut out = String::new();
+    app.hub.read(|s| s.query("SELECT tool, reason, outcome FROM asks", 10_000, &mut out)).unwrap();
+    assert_eq!(out, "tool | reason | outcome\nBash | classifier: lists | allowed");
 }
 
 #[test]

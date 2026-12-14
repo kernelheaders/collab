@@ -44,6 +44,7 @@ use crate::store::{self, HeldKind, Paid, Refusal};
 use crate::text::md;
 use prompt::Prompt;
 
+mod asks;
 mod ci;
 mod close_screen;
 mod commands;
@@ -372,8 +373,8 @@ struct AskReq {
     mcp_warning: Option<(String, String)>,
     /// An Antigravity card belongs to the pending server request.
     server_answer: Option<mpsc::Sender<crate::mcp_tools::Approval>>,
-    /// Its row in the asks table, if collab could write one.
-    row: Option<i64>,
+    /// Its key in the asks table's writer.
+    row: u64,
     /// The person allowed it always: the row's outcome is "always".
     always: bool,
 }
@@ -622,6 +623,8 @@ struct App {
     commands: commands::State,
     /// Permission requests waiting for an answer, oldest first.
     asks: VecDeque<usize>,
+    /// Writes each card shown and its answer to the asks table.
+    ask_log: asks::Log,
     sign_in: Option<signin::Group>,
     /// Per member, in its current turn: whether it posted, and its last text.
     turns: Vec<(bool, Option<usize>)>,

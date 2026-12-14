@@ -50,6 +50,7 @@ impl App {
             shells: Vec::new(),
             commands: Default::default(),
             asks: VecDeque::new(),
+            ask_log: Default::default(),
             sign_in: None,
             turns: vec![(false, None); names.len()],
             runs: vec![None; names.len()],
