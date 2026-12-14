@@ -72,13 +72,16 @@ irm https://raw.githubusercontent.com/stoolap/collab/main/install.ps1 | iex
 ```
 
 Each script checks the sha256 of the download and installs nothing on a
-mismatch. To build from source, use
+mismatch. When the install directory is not on `PATH`, `install.sh` prints the
+line that adds it for the current shell and the file that keeps it. To
+build from source, use
 `cargo install --git https://github.com/stoolap/collab`.
 
 An installed collab updates itself every hour and offers a restart.
 `collab update` updates at once, and `COLLAB_NO_UPDATE=1` stops the
 automatic update. `collab doctor` checks what collab needs in a
-directory and gives the fix for each missing item.
+directory and gives the fix for each missing item. Its last line names
+what stops a member's start, or counts the warnings above it.
 
 ## First run
 
@@ -123,7 +126,8 @@ the main checkout.
   one line each. Tab takes the newest when the draft is empty. In Tern,
   click a suggestion to take it. Both take the complete first line even
   if the label is shorter. A member's suggestion disappears when you
-  write to that member or it starts a new turn.
+  write to that member or it starts a new turn. In Tern, the × button on
+  a suggestion removes it and leaves the draft as it is.
 
 ## A task from start to end
 
@@ -152,7 +156,9 @@ the main checkout.
 5. **Review.** After the check passes, collab wakes another member to
    review. The reviewer approves the task or sends it back with
    findings. Without another member, you review it in My Messages
-   (Ctrl+P) or with `/review 3 ok note`.
+   (Ctrl+P) or with `/review 3 ok note`. In the terminal, a `/review`
+   draft with no note yet says on the composer's border that the verdict
+   is not sent until you add one.
 6. **Merge.** collab fast-forwards the main branch to the approved commit.
    If the main branch moved, collab rebases the branch when there is no
    conflict, runs the check again and merges. Otherwise the owner
@@ -180,7 +186,9 @@ in the Members window:
 or changes in multiple areas starts in plan mode. The member
 writes a plan. Another member reviews it. Approve it in My Messages or
 send `@name re://123 approved` for plan 123. A pending approval stays
-available after a chat reply or restart. The member changes files only
+available after a chat reply or restart. The approve and send-back
+buttons show only while the plan waits for you; line notes stay. The
+member changes files only
 after your approval. For one-step permission, such as permission to
 push, the member asks you directly instead of submitting a plan.
 
@@ -305,7 +313,15 @@ Members work with the group through collab's tools:
 An `ask` call returns as soon as the card is saved. You can answer later,
 even after a restart. A reply wakes only the member who asked. Existing
 Claude Code and OpenAI conversations keep their tool lists. Use
-`/clear @name` to start a new conversation with `ask`.
+`/clear @name` to start a new conversation with `ask`. A new Claude Code
+conversation uses `ask` in place of Claude Code's `AskUserQuestion`.
+
+In Tern, the question opens in the same popup as a poll. In the terminal,
+↑ ↓ move between the choices, Enter selects one or opens the free-text
+field, ← → go to the previous or next question, and `s` sends the
+answers. Esc closes the card without an answer, and the member is told so.
+On OpenAI and Antigravity, `ask` was tested only offline, with fixtures
+and simulated processes, not with live accounts.
 
 On restart, Collab sends answers it knows it has not handed off. If a
 Claude Code or Antigravity write may have started, Collab reports the
@@ -313,9 +329,25 @@ answer number instead of sending it again. The verified boundary is a
 write and flush to the local process, or a saved conversation item for
 local OpenAI. Neither confirms that the provider processed the answer.
 
+collab marks messages as read for a member only after it writes them to
+that member: a wake once the member's program has it, a `read` once its
+reply is out. If collab stops before that write, the messages stay
+unread. A restart does not wake the member for them; it gets them with
+its next read. A stop after the write and before collab saves the mark
+can show the same messages again.
+
 `query` can read these tables: `messages`, `tasks`, `polls`, `metrics`,
 `turns`, `openai_requests`, `openai_spend_summary`,
-`openai_session_summary` and `renames`.
+`openai_session_summary`, `renames` and `asks`.
+
+`asks` has one row for each approval card shown to you: the member, the
+tool, the card's line with credentials masked and URL queries removed,
+the source (`rule`, `provider`, `mcp`, `move`, `files` or `commands`),
+the reason when one was given, and your answer (`allowed`, `always`,
+`denied`, `withdrawn`, or empty when no answer came). Use it to see why
+a card came. A conversation that began before 0.6.1 keeps the old
+description of `query`, which does not name `asks`; it can still read
+the table.
 
 New `openai_requests` rows record one HTTP attempt each. Retries share the
 same `session`, `turn` and `seq`. Their `tries` value is `1`. Older rows
@@ -588,7 +620,9 @@ time, also when it is off. Only you see the line: no member reads it.
 - Tern's Spend summary shows totals in three tiles. Member notices stay
   visible between tool calls. Buttons with a supported shortcut show
   its key. Exit opens the same confirmation as Ctrl+D. Poll and effort
-  colors follow the active theme.
+  colors follow the active theme. The task checklist above the composer
+  shows only while an open, held, in-review or scheduled task is on the
+  board; the Tasks panel keeps the finished ones.
 - collab follows Tern's 12-hour clock setting when Tern reports it.
   Tern can pace the display of streaming replies when it supports that
   feature. collab does not redraw a hidden pane while Tern reports it
@@ -680,6 +714,19 @@ To combine labeled PNGs for one review attachment, use FFmpeg with the
 ```sh
 tests/shots/compare.sh /tmp/review.png /tmp/before.png /tmp/after.png
 ```
+
+`tests/remote-check.sh mac|win SHA` runs `cargo fmt`, clippy and nextest
+on one commit on a macOS or Windows machine over `ssh`. It copies the
+commit with vendored crates into a temporary directory, limits the time
+of each stage, brings the logs back and removes the directory. Its exit
+status is 0 when all passed, 1 when a stage failed and 2 when the check
+did not complete. It installs nothing and changes no settings there.
+
+The release workflow builds each target, runs each binary that its
+runner can run with `--version` and `tests/release-smoke.sh`, and
+releases only on a pushed `v*` tag. Start it by hand for a rehearsal:
+the same builds and checks, with the archives kept as the run's
+artifacts.
 
 ## License
 
