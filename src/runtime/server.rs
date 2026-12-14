@@ -218,8 +218,6 @@ pub fn start(paths: &Paths) -> io::Result<(Arc<Hub>, Server)> {
     Ok((hub.clone(), Server { hub, db, socket: paths.sock.clone(), accept, due, accept_woken: false }))
 }
 
-/// Why a second collab for the same project does not start, and what to do,
-/// read after "collab: ": it cannot join the first.
 /// The longest `open` waits for a lock no running collab holds.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 
@@ -253,20 +251,19 @@ pub fn open_for_retention(paths: &Paths) -> io::Result<(Database, File)> {
 }
 
 /// Opens the database; a second collab here finds the lock the first
-/// holds. A child process that another thread forks keeps the lock file
-/// open until it execs, so the lock can stay a moment after a close:
-/// `/restart` execs in place, with the same pid, and opens again at
-/// once. Stoolap writes its holder's pid in the lock file: a lock this
-/// process took last is tried again for at most `LOCK_WAIT`; another
-/// process's lock fails at once.
+/// holds and the first answering on its socket. A lock with nobody
+/// answering is held a moment by another process: a `collab status`
+/// reading the board while collab does not run, or a child that another
+/// thread forked, which keeps the lock file open until it execs
+/// (`/restart` execs in place and opens again at once). Such a lock is
+/// tried again for at most `LOCK_WAIT`; one still held after it, or a
+/// collab that answers, fails.
 pub fn open(paths: &Paths) -> io::Result<Database> {
     let deadline = std::time::Instant::now() + LOCK_WAIT;
-    let lock = paths.data.join("db").join("db.lock");
-    let ours = || std::fs::read_to_string(&lock).is_ok_and(|pid| pid.trim() == std::process::id().to_string());
     loop {
         match Database::open(&paths.dsn) {
             Err(stoolap::Error::DatabaseLocked) if retention_holds_lock(paths) => return Err(retention_in_progress(paths)),
-            Err(stoolap::Error::DatabaseLocked) if std::time::Instant::now() < deadline && ours() => {
+            Err(stoolap::Error::DatabaseLocked) if std::time::Instant::now() < deadline && ipc::connect(&paths.sock).is_err() => {
                 thread::sleep(Duration::from_millis(10));
             }
             Err(stoolap::Error::DatabaseLocked) => return Err(running(paths)),
@@ -275,6 +272,8 @@ pub fn open(paths: &Paths) -> io::Result<Database> {
     }
 }
 
+/// Why a second collab for the same project does not start, and what to do,
+/// read after "collab: ": it cannot join the first.
 fn running(paths: &Paths) -> io::Error {
     other(format!("already running for {}: use that one, or leave it (/quit) and start again", paths.root.display()))
 }
