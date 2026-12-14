@@ -521,7 +521,10 @@ impl App {
                 .child(ui::text(label).key("label").role("omp.working.label"));
             activity = activity.child(ui::col().key("status").role("omp.hud.status").child(working));
         }
-        if let Some(hud) = self.checklist(&board, "hud").filter(|_| self.panel.is_none()) {
+        // only while a task waits on the board (open, held, in review or
+        // scheduled): with all done, it would say "All done" for good
+        let waits = || board.lines().any(|l| board_item(l).is_some());
+        if let Some(hud) = self.checklist(&board, "hud").filter(|_| self.panel.is_none() && waits()) {
             activity = activity.child(hud.role("omp.hud.todo"));
         }
         // omp's progress rows over the activity: each check collab runs, and

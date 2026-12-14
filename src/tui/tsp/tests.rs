@@ -226,6 +226,27 @@ fn plan_delegation_fixture() {
     app.run_tsp(session, rx, &mut None, &mut false, None).unwrap();
 }
 
+/// The board pill over the composer for the shot of 1640: every task done
+/// draws none; BOARD_OPEN=1 adds an open task, which draws it.
+#[test]
+#[ignore = "run in a Tern pane"]
+fn board_pill_fixture() {
+    let mut app = App::offline(&["ann", "bob"]);
+    let mut t = String::new();
+    for (id, title) in [(1, "Lexer: tokens and spans"), (2, "Docs: the merge flow")] {
+        app.hub.add_task(title, "robin", None, &[], i64::MAX, &mut t).unwrap();
+        app.hub.write(|s| s.claim(id, "ann", &mut t)).unwrap();
+        app.hub.write(|s| s.done(id, "ann", Some("n"), None, &mut t)).unwrap();
+    }
+    if std::env::var_os("BOARD_OPEN").is_some() {
+        app.hub.add_task("Parser: the EOF case", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    }
+    app.panel = None;
+    let session = connect().expect("run in a Tern pane");
+    let (_tx, rx) = std::sync::mpsc::channel();
+    app.run_tsp(session, rx, &mut None, &mut false, None).unwrap();
+}
+
 /// Tern's work runs for the shot of 1596: ann's run of seven steps, then
 /// a run of ann's and bob's steps mixed.
 #[test]
@@ -1910,6 +1931,28 @@ fn the_board_lists_the_last_tasks_done_under_finished() {
     assert_eq!(phases[1]["items"], serde_json::json!([{ "id": "1", "text": "1 · Lexer: the EOF case", "status": "done", "note": "@alice" }]));
     // with nothing open, the finished ones still show
     assert_eq!(app.board_phases("").unwrap()[0]["title"], "finished");
+}
+
+#[test]
+fn the_board_pill_shows_only_while_a_task_waits() {
+    // With every task done, the pill over the composer said "All done 10/10"
+    let mut app = App::offline(&["alice"]);
+    app.panel = None;
+    let pill = |app: &App| app.view().regions()[1].unwrap().to_json().to_string().contains("omp.hud.todo");
+    let mut t = String::new();
+    app.hub.add_task("Lexer", "robin", None, &[], i64::MAX, &mut t).unwrap();
+    assert!(pill(&app));
+    app.hub.write(|s| s.claim(1, "alice", &mut t)).unwrap();
+    // held, it still waits
+    assert!(pill(&app));
+    app.hub.write(|s| s.done(1, "alice", Some("n"), None, &mut t)).unwrap();
+    assert!(!pill(&app));
+    // the full list keeps the finished one
+    assert_eq!(app.board_phases("").unwrap()[0]["title"], "finished");
+    // a scheduled task waits too
+    let due = chrono::Utc::now().timestamp() + 3600;
+    app.hub.add_task_due("Later", "robin", None, &[], i64::MAX, Some((due, None)), None, &mut t).unwrap();
+    assert!(pill(&app));
 }
 
 #[test]
