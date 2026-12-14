@@ -153,6 +153,12 @@ impl Tools for Collab {
         let (text, is_error) = local.call(call.name, args.as_deref(), call.id, stop);
         Output { text, is_error }
     }
+
+    fn kept(&mut self, kept: bool) {
+        if let Some(local) = &mut self.0 {
+            local.kept(kept);
+        }
+    }
 }
 
 /// The tools a session keeps sending: `kept`, or those of before view_image

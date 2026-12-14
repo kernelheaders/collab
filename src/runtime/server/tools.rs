@@ -119,6 +119,8 @@ impl Conn {
             Ok(Some(ok)) => ok,
             Ok(None) => return, // `wait` answers from its own thread
             Err(e) => {
+                // the error replaces what it read
+                b.read = None;
                 b.text.clear();
                 b.text.push_str(&e);
                 false
@@ -274,7 +276,7 @@ impl Conn {
                 let a: ReadArgs = args(call.arguments).map_err(bad)?;
                 match a.before {
                     Some(before) => self.older(before, &mut b.text),
-                    None => self.digest(&mut b.text),
+                    None => self.digest(&mut b.text, &mut b.read),
                 }
                 .map_err(db)?;
                 Ok(Some(true))
@@ -317,7 +319,7 @@ impl Conn {
                          (to you, answering the same message, or on the same task). They are below, \
                          now marked read: no read call is needed. Read them; then post again, changed or as it was, or not at all if they made it moot.\n\n",
                     );
-                    self.news(&mut b.text).map_err(db)?;
+                    self.news(&mut b.text, &mut b.read).map_err(db)?;
                     return Ok(Some(false));
                 };
                 let _ = write!(b.text, "posted #{n}");
@@ -331,7 +333,7 @@ impl Conn {
                 let at = b.text.len();
                 b.text.push_str("\n\nNew in the group since your last read:\n");
                 let head = b.text.len();
-                self.news(&mut b.text).map_err(db)?;
+                self.news(&mut b.text, &mut b.read).map_err(db)?;
                 if b.text.len() == head {
                     b.text.truncate(at);
                 }
@@ -410,7 +412,7 @@ impl Conn {
                          is needed. Read them; then add the task again, or not \
                          at all if it is there.\n\n",
                     );
-                    self.news(&mut b.text).map_err(db)?;
+                    self.news(&mut b.text, &mut b.read).map_err(db)?;
                     return Ok(Some(false));
                 };
                 let _ = write!(b.text, "added task {n}");
@@ -430,7 +432,7 @@ impl Conn {
                     let at = b.text.len();
                     b.text.push_str("\n\nNew in the group since your last read:\n");
                     let head = b.text.len();
-                    self.news(&mut b.text).map_err(db)?;
+                    self.news(&mut b.text, &mut b.read).map_err(db)?;
                     if b.text.len() == head {
                         b.text.truncate(at);
                     }
@@ -1079,7 +1081,7 @@ impl Conn {
                 let seen = self.seen();
                 let Some(n) = self.hub.open_poll(&self.name, question, &options, seen, &mut b.scratch).map_err(db)? else {
                     b.text.push_str("Not opened: the group has new messages since your last read. They are below, now marked read: no read call is needed. Read them; then open it again, or not at all.\n\n");
-                    self.news(&mut b.text).map_err(db)?;
+                    self.news(&mut b.text, &mut b.read).map_err(db)?;
                     return Ok(Some(false));
                 };
                 let _ = write!(b.text, "opened poll {n}; everyone is woken to vote. Vote yourself with vote({n}, option, reason).");
@@ -1217,21 +1219,21 @@ impl Conn {
         Ok(())
     }
 
-    /// Writes what is new for this member to `out` and marks it read.
-    pub(super) fn digest(&self, out: &mut String) -> stoolap::Result<()> {
+    /// Writes what is new for this member to `out`, its read in `read`.
+    pub(super) fn digest(&self, out: &mut String, read: &mut Option<hub::ReadMark>) -> stoolap::Result<()> {
         let mut news = String::new();
-        self.news(&mut news)?;
+        self.news(&mut news, read)?;
         digest(&self.hub, self.slot, self.codex, &news, out)
     }
 
-    /// Appends the others' messages since this member's last read, and marks
-    /// them read. When they are too many to read whole, it is a catch-up.
-    fn news(&self, out: &mut String) -> stoolap::Result<()> {
+    /// Appends the others' messages since this member's last read. `read`
+    /// gets their read mark: they are read once the reply is written. When
+    /// they are too many to read whole, it is a catch-up.
+    fn news(&self, out: &mut String, read: &mut Option<hub::ReadMark>) -> stoolap::Result<()> {
         let since = self.seen();
         let last = news(&self.session, &self.name, &self.hub.members(), since, out)?;
         if last > since {
-            self.seen.fetch_max(last, Ordering::AcqRel);
-            self.hub.set_seen(self.slot, last);
+            *read = Some(self.hub.mark_seen(self.slot, last));
         }
         Ok(())
     }

@@ -1562,11 +1562,13 @@ fn a_read_cut_around_the_cursor_write_resumes_with_one_appended_output() {
             assert!(!error && text.contains("a new note"));
             if keep {
                 store.call_done("s1", "c1", &text, false).unwrap();
+                local.kept(true);
             }
             text
         });
+        // the read is stored only with the call's kept result
         let seen = store.seen_of("ann").unwrap();
-        assert_eq!(seen >= msg, kept_result.is_some());
+        assert_eq!(seen >= msg, kept_result == Some(true));
         drop(local);
         drop(hub);
         drop(store);
@@ -1575,7 +1577,7 @@ fn a_read_cut_around_the_cursor_write_resumes_with_one_appended_output() {
         let store = Session::new(stoolap::Database::open(&paths.dsn).unwrap()).unwrap();
         let (_, items, _) = resume(&store, dir.path(), Some("s1"), || "new".into()).unwrap();
         let after = store.seen_of("ann").unwrap();
-        assert_eq!(after >= msg, kept_result.is_some());
+        assert_eq!(after >= msg, kept_result == Some(true));
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].get(), call.get());
         let output: Value = serde_json::from_str(items[1].get()).unwrap();

@@ -3415,6 +3415,9 @@ fn an_approval_merged_before_a_restart_is_neither_merged_nor_checked_again() {
     waited(&mut a, "merged collab/alice into main");
     assert_eq!(s.git(&["rev-parse", "main"]), tip);
     b.call("read", json!({}));
+    // a read is stored after its reply is written: the next call on the
+    // connection comes after that
+    b.call("query", json!({"sql": "SELECT 1"}));
     s.kill();
     s.start();
     let mut b = s.join("bob");

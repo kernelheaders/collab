@@ -343,7 +343,10 @@ impl Member<'_> {
             "apply_patch" => self.patch(args),
             _ => self.tools.call(&Call { session: &self.session, id: &p.id, name: &p.name, args }, self.stop),
         };
-        if let Err(e) = self.store.call_done(&self.session, &p.id, &out.text, out.is_error) {
+        let done = self.store.call_done(&self.session, &p.id, &out.text, out.is_error);
+        // a resume gives the model the kept result: what it read is read
+        self.tools.kept(done.is_ok());
+        if let Err(e) = done {
             return error(format!("{}\n[collab cannot keep the result: {e}]", out.text));
         }
         out

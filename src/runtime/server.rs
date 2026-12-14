@@ -369,11 +369,22 @@ struct Bufs {
     out: Vec<u8>,
     text: String,
     scratch: String,
+    /// The read position the reply in `out` takes: stored once the reply
+    /// is written, set back when it is not.
+    read: Option<hub::ReadMark>,
 }
 
 impl Bufs {
     fn new() -> Bufs {
-        Bufs { out: Vec::with_capacity(64 << 10), text: String::with_capacity(16 << 10), scratch: String::with_capacity(256) }
+        Bufs { out: Vec::with_capacity(64 << 10), text: String::with_capacity(16 << 10), scratch: String::with_capacity(256), read: None }
+    }
+
+    /// Writes the reply in `out` to `conn`, then stores or sets back its read.
+    fn send(&mut self, conn: &Conn) {
+        let wrote = conn.write(&self.out);
+        if let Some(read) = self.read.take() {
+            read.written(wrote);
+        }
     }
 }
 
@@ -485,8 +496,10 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
             conn.handle(&line, &jobs, &mut b);
         }
         if !b.out.is_empty() {
-            conn.write(&b.out);
+            b.send(&conn);
         }
+        // a reply not sent: what it read stays unread
+        b.read = None;
     };
 
     conn.cancel_forwarding();
@@ -503,6 +516,8 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
 pub struct Local {
     conn: Conn,
     b: Bufs,
+    /// The reads of the calls whose results the store has not kept.
+    reads: Vec<hub::ReadMark>,
 }
 
 impl Local {
@@ -537,7 +552,7 @@ impl Local {
             pending: Mutex::new(None),
             forwarding: Mutex::new(Vec::new()),
         };
-        Ok(Local { conn, b: Bufs::new() })
+        Ok(Local { conn, b: Bufs::new(), reads: Vec::new() })
     }
 
     pub(crate) fn with_questions(mut self, questions: bool) -> Self {
@@ -555,15 +570,25 @@ impl Local {
         let ok = match self.conn.tool(Call { name, arguments: args, meta: None }, id, None, Some(stop), b) {
             Ok(ok) => ok.unwrap_or(false),
             Err(e) => {
+                b.read = None;
                 b.text.clear();
                 b.text.push_str(&e);
                 false
             }
         };
+        self.reads.extend(b.read.take());
         if self.conn.hub.restarting() {
             b.text.insert_str(0, RESTART_WAITS);
         }
         (std::mem::take(&mut b.text), !ok)
+    }
+
+    /// The store kept the results of the calls since the last `kept`
+    /// (true), or could not (false): their reads are stored, or set back.
+    pub fn kept(&mut self, kept: bool) {
+        for read in self.reads.drain(..) {
+            read.written(kept);
+        }
     }
 }
 

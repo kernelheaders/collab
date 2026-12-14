@@ -138,4 +138,8 @@ pub struct Output {
 /// woken), or `stop` is set by /stop or its end, which it then answers.
 pub trait Tools: Send {
     fn call(&mut self, call: &Call, stop: &AtomicBool) -> Output;
+
+    /// The store kept the result of the last call, or could not: what the
+    /// call read is read only once its result is kept.
+    fn kept(&mut self, _kept: bool) {}
 }

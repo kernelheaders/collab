@@ -302,9 +302,10 @@ impl Conn {
         }
         let ok = {
             let Some(_work) = self.hub.admit() else { return };
-            match self.digest(&mut b.text) {
+            match self.digest(&mut b.text, &mut b.read) {
                 Ok(()) => true,
                 Err(e) => {
+                    b.read = None;
                     b.text.clear();
                     let _ = write!(b.text, "database error: {e}");
                     false
@@ -313,7 +314,7 @@ impl Conn {
         };
         b.out.clear();
         mcp::tool_text(&mut b.out, &job.id, &b.text, !ok);
-        self.write(&b.out);
+        b.send(self);
     }
 }
 

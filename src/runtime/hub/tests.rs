@@ -711,6 +711,30 @@ fn a_wake_write_stores_only_what_its_read_had() {
     assert!(text.contains("@ann later") && !text.contains("@ann first"), "{text}");
 }
 
+/// A member's own read and a wake's read that overlap: whichever is written
+/// stays stored, and a drop of the other sets back only what it alone read.
+#[test]
+fn overlapping_reads_keep_what_was_written() {
+    let (hub, slot, stored) = read_hub();
+    let first = hub.post("bob", "say", "@ann first").unwrap();
+    let wake = hub.mark_seen(slot, first);
+    let second = hub.post("bob", "say", "@ann second").unwrap();
+    // its own read starts at its kept position: it has both
+    assert!(hub.kept_at(slot) < first);
+    let own = hub.mark_seen(slot, second);
+    own.written(true);
+    drop(wake);
+    assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (second, second, second));
+    // the other order: the own read is dropped, the wake written
+    let third = hub.post("bob", "say", "@ann third").unwrap();
+    let wake = hub.mark_seen(slot, third);
+    let fourth = hub.post("bob", "say", "@ann fourth").unwrap();
+    let own = hub.mark_seen(slot, fourth);
+    drop(own);
+    wake.written(true);
+    assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (third, third, third));
+}
+
 /// Native OpenAI keeps the user item and the read in one transaction: a
 /// stale read keeps the item alone; a failed one keeps neither and leaves
 /// the messages unread.

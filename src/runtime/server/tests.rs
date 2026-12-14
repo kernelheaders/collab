@@ -1229,12 +1229,14 @@ fn a_local_member_joins_calls_tools_and_leaves_with_its_read_kept() {
     let stop = &AtomicBool::new(false);
     let (text, err) = ann.call("read", None, "c1", stop);
     assert!(!err && text.contains("does it build?"), "{text}");
+    ann.kept(true);
     let post = RawValue::from_string(r#"{"kind":"answer","body":"it builds"}"#.into()).unwrap();
     let (text, err) = ann.call("post", Some(&post), "c2", stop);
     assert!(!err, "{text}");
     hub.post("bob", "question", "@ann and the tests?").unwrap();
     let (text, err) = ann.call("read", None, "c3", stop);
     assert!(!err && text.contains("and the tests?") && !text.contains("it builds"), "{text}");
+    ann.kept(true);
     let (text, err) = ann.call("wait", None, "c4", stop);
     assert!(err && text == MANAGED_WAIT, "{text}");
     let seen = ann.conn.seen();
@@ -1263,12 +1265,60 @@ fn an_unwritten_wake_read_is_not_the_connection_s() {
     mark.written(false);
     let (text, err) = ann.call("read", None, "c1", stop);
     assert!(!err && text.contains("@ann first"), "{text}");
+    ann.kept(true);
     let second = hub.post("bob", "say", "@ann second").unwrap();
     let (_, mark) = read_for(&hub, "ann", false).unwrap();
     drop(ann);
     drop(mark);
     let (_, kept) = Session::new(Database::open(&paths.dsn).unwrap()).unwrap().join("ann").unwrap();
     assert!((first..second).contains(&kept), "{kept}");
+}
+
+/// A member's own read is stored once its reply is written: a reply its
+/// closed connection did not take leaves the messages unread, also after
+/// the leave; a reply written is not read again on the next connection.
+#[test]
+fn an_own_read_whose_reply_is_not_written_stays_unread() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned(), dir.path().join("socket"));
+    let (hub, _server) = start(&paths).unwrap();
+    let connect = || {
+        // the last connection must have left
+        for _ in 0..500 {
+            if hub.online_slot("ann").is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let sock = ipc::connect(&paths.sock).unwrap();
+        ipc::read_timeout(&sock, Some(Duration::from_secs(5))).unwrap();
+        let mut send = sock.try_clone().unwrap();
+        writeln!(send, "collab-hello ann managed").unwrap();
+        writeln!(send, "{}", json!({"jsonrpc":"2.0", "id":0, "method":"ping"})).unwrap();
+        let mut recv = BufReader::new(sock);
+        let mut line = String::new();
+        recv.read_line(&mut line).unwrap();
+        assert!(line.contains(r#""id":0"#), "{line}");
+        (send, recv)
+    };
+    let read = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"read", "arguments":{}}});
+    let reply = |(mut send, mut recv): (Stream, BufReader<Stream>)| {
+        writeln!(send, "{read}").unwrap();
+        let mut line = String::new();
+        recv.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        v["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    hub.post("bob", "say", "@ann first").unwrap();
+    // the connection closes before collab writes the reply
+    let (mut send, recv) = connect();
+    writeln!(send, "{read}").unwrap();
+    drop((send, recv));
+    let text = reply(connect());
+    assert!(text.contains("@ann first"), "{text}");
+    let text = reply(connect());
+    assert!(!text.contains("@ann first"), "{text}");
 }
 
 #[test]
