@@ -114,8 +114,16 @@ pub(super) fn keys_panel(rules: String, allowed: String) -> Node<Msg> {
 
 /// A row of buttons: every one of them is built here, so none draws its
 /// buttons stuck together.
-pub(super) fn buttons_row(key: &str) -> ui::Row<Msg> {
+pub(in crate::tui) fn buttons_row(key: &str) -> ui::Row<Msg> {
     ui::row().key(key.to_owned()).gap(ui::Gap::Sm)
+}
+
+pub(in crate::tui) fn choice_card(key: &str, tag: impl Into<String>) -> ui::Col<Msg> {
+    ui::col().key(key).role("collab.choice").child(ui::text(tag.into()).key("tag").role("collab.choice.tag"))
+}
+
+pub(in crate::tui) fn choice_rows(key: impl Into<String>) -> ui::Questions<Msg> {
+    ui::questions().key(key.into()).role("collab.choice.rows")
 }
 
 /// The × at a sheet's head end: it closes the sheet, as a click outside

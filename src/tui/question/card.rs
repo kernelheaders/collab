@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Action, App, tsp::Msg};
+use super::{
+    Action, App,
+    tsp::{Msg, buttons_row, choice_card, choice_rows},
+};
 use tern_sdk::{Node, ui};
 
-pub(in crate::tui) const OTHER: &str = "dock.question.other";
+pub(in crate::tui) const OTHER: &str = "dock.question.body.other";
 
 impl App {
     pub(in crate::tui) fn tern_question_editing(&self) -> bool {
@@ -37,13 +40,8 @@ impl App {
         let question = &card.questions[page];
         let answer = draft.and_then(|d| d.answers.get(page));
         let msg = |action| Msg::Question(id, page, action);
-        let tag = ui::text(format!("@{} asks · {} / {count}", card.member, page + 1)).key("tag").role("collab.question.tag");
-        let mut card = ui::col()
-            .key("question")
-            .role("collab.question")
-            .child(tag)
-            .child(ui::text(question.header.as_str()).key("header").role("collab.question.heading"))
-            .child(ui::text(question.question.as_str()).key("prompt"));
+        let card = choice_card("question", format!("@{} asks · {} / {count}", card.member, page + 1));
+        let mut body = ui::col().key("body").role("collab.choice.body").child(ui::text(question.header.as_str()).key("header").role("collab.question.heading"));
         if let Some((_, _, prompt)) = state.edit.as_ref().filter(|(who, at, _)| (*who, *at) == (id, page)) {
             let cursor = prompt.text()[..prompt.cursor()].encode_utf16().count();
             let mut editor = ui::editor()
@@ -60,8 +58,8 @@ impl App {
                 editor = editor.anchor(0usize);
             }
             return Some(
-                card.child(editor)
-                    .child(footer().child(ui::button("Cancel edit").key("cancel").on_click(msg(Action::BackOther))).child(primary(
+                card.child(body.child(ui::text(question.question.as_str()).key("prompt")).child(editor))
+                    .child(buttons_row("foot").child(ui::button("Cancel edit").key("cancel").on_click(msg(Action::BackOther))).child(primary(
                         "save",
                         "Save answer",
                         msg(Action::SaveOther),
@@ -69,31 +67,46 @@ impl App {
                     .into(),
             );
         }
-        card = card.child(ui::text(if question.multi { "Select all that apply." } else { "Select one answer." }).key("hint").role("collab.question.hint"));
-        for (n, option) in question.options.iter().enumerate() {
-            let on = answer.is_some_and(|a| a.selected.contains(&n));
-            let mark = match (question.multi, on) {
-                (false, false) => '○',
-                (false, true) => '◉',
-                (true, false) => '☐',
-                (true, true) => '☑',
+        let multi = question.multi;
+        let item = ui::Question::new("answer", question.question.as_str())
+            .description(if multi { "Select all that apply." } else { "Select one answer." })
+            .multi(multi);
+        let item = question
+            .options
+            .iter()
+            .enumerate()
+            .fold(item, |item, (n, option)| item.choice(ui::QuestionChoice::new(n.to_string(), option.label.as_str()).detail(option.description.as_str())));
+        let mut rows = choice_rows(format!("options{page}")).question(item).on_change(move |event| {
+            let index = |value: &serde_json::Value| value.as_str().and_then(|s| s.parse().ok());
+            let action = event
+                .value
+                .as_array()
+                .filter(|_| multi)
+                .and_then(|values| values.iter().map(index).collect::<Option<Vec<_>>>())
+                .map_or_else(|| Action::Toggle(index(&event.value).unwrap_or(usize::MAX)), Action::ChooseMany);
+            Msg::Question(id, page, action)
+        });
+        if let Some(a) = answer.filter(|a| !a.selected.is_empty()) {
+            let picks = if multi {
+                ui::QuestionAnswer::from(a.selected.iter().map(usize::to_string).collect::<Vec<_>>())
+            } else {
+                ui::QuestionAnswer::from(a.selected[0].to_string())
             };
-            card = card.child(
-                ui::col()
-                    .key(n)
-                    .role("collab.question.option")
-                    .child(ui::button(format!("{mark} {}", option.label)).key("select").on(on).on_click(msg(Action::Toggle(n))))
-                    .child(ui::text(option.description.as_str()).key("description")),
-            );
+            rows = rows.answers([("answer".into(), picks)]);
         }
-        card = card.child(ui::button("Other").key("edit").on_click(msg(Action::EditOther)));
+        let mut tools = buttons_row("custom-actions").child(ui::button("Other").key("edit").on_click(msg(Action::EditOther)));
+        // Tern does not emit a change when the selected radio is clicked again.
+        if let Some(&n) = answer.filter(|_| !multi).and_then(|a| a.selected.first()) {
+            tools = tools.child(ui::button("Clear choice").key("clear").variant(ui::ButtonVariant::Quiet).on_click(msg(Action::Toggle(n))));
+        }
+        body = body.child(rows).child(tools);
         if let Some(answer) = answer.filter(|a| !a.other.is_empty()) {
-            card = card.child(ui::text(answer.other.as_str()).key("custom"));
+            body = body.child(ui::text(answer.other.as_str()).key("custom"));
         }
         if let Some(error) = draft.and_then(|d| d.error.as_deref()) {
-            card = card.child(ui::text(error).key("error").role("collab.question.error"));
+            body = body.child(ui::text(error).key("error").role("collab.question.error"));
         }
-        let mut foot = footer().child(ui::button("Dismiss").key("dismiss").on_click(msg(Action::Close)));
+        let mut foot = buttons_row("foot").child(ui::button("Dismiss").key("dismiss").on_click(msg(Action::Close)));
         if page > 0 {
             foot = foot.child(ui::button("Back").key("back").on_click(msg(Action::Go(page - 1))));
         }
@@ -102,12 +115,8 @@ impl App {
         } else {
             foot.child(primary("send", "Send answers", msg(Action::Send)))
         };
-        Some(card.child(foot).into())
+        Some(card.child(body).child(foot).into())
     }
-}
-
-fn footer() -> ui::Row<Msg> {
-    ui::row().key("foot").role("collab.question.foot").gap(ui::Gap::Sm)
 }
 
 fn primary(key: &str, label: &str, msg: Msg) -> ui::Button<Msg> {

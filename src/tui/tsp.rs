@@ -45,6 +45,7 @@ mod text;
 mod transcript;
 mod view;
 use cards::*;
+pub(super) use cards::{buttons_row, choice_card, choice_rows};
 use tape::Slots;
 // the terminal's done card says it too
 pub(super) use review::IN_ROOT;

@@ -260,11 +260,9 @@ impl App {
                 options.iter().enumerate().map(|(n, o)| serde_json::json!({ "value": (n + 1).to_string(), "label": o })).collect();
             let prefix = format!("/vote {id} ");
             let picked = self.input.text().strip_prefix(&prefix).and_then(|r| r.split(' ').next()).filter(|n| !n.is_empty());
-            let mut card = ui::questions()
-                .key(format!("poll{id}"))
+            let mut card = choice_rows(format!("poll{id}"))
                 // one question: no "1 of 1" bar and no foot, the why field
                 // and Vote under it instead (SHEET)
-                .role("collab.poll")
                 .prop(
                     "items",
                     serde_json::json!([{

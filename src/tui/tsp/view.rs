@@ -235,8 +235,7 @@ impl App {
             // Enter sends the composer's "/vote N n why", as Vote does
             let vote = ui::button("Vote").key("vote").variant(ui::ButtonVariant::Primary).disabled(picked.is_none()).keys(["enter"]).on_click(Msg::Cast);
             let foot = buttons_row("foot").child(later).child(vote);
-            let tag = ui::text("Poll").key("tag").role("collab.ballot.tag");
-            dock.push(ui::col().key("ballot").role("collab.ballot").child(tag).child(card).child(field).child(foot).into());
+            dock.push(choice_card("ballot", "Poll").child(card).child(field).child(foot).into());
         }
         // the Ctrl+T or Ctrl+O panel: a sheet at the right of the stream,
         // which stays in sight; a click outside it closes it, as Esc does.

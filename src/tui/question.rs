@@ -24,6 +24,7 @@ pub(super) use card::OTHER;
 pub(super) enum Action {
     Go(usize),
     Toggle(usize),
+    ChooseMany(Vec<usize>),
     EditOther,
     EditText { from: usize, to: usize, text: String, cursor: usize, len: usize },
     Other(String),
@@ -121,6 +122,9 @@ impl App {
                     answer.selected.push(n);
                 }
                 state.cursor = n;
+            }
+            Action::ChooseMany(picks) if q.multi && picks.iter().enumerate().all(|(i, n)| *n < q.options.len() && !picks[..i].contains(n)) => {
+                answer.selected = picks;
             }
             Action::EditOther => {
                 state.cursor = q.options.len();

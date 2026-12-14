@@ -93,21 +93,51 @@ fn a_tern_question_shares_answers_across_pages_and_sends_once() {
     assert!(!app.tern_question_editing());
     assert_eq!(app.input.text(), "Keep this group draft");
     app.on_msg(Msg::Question(id, 1, Action::Go(0)));
-    assert!(dock(&app).contains("◉ Text files"));
+    assert!(dock(&app).contains(r#""answers":{"answer":"0"}"#));
     app.on_msg(Msg::Question(id, 0, Action::Go(1)));
     let view = dock(&app);
-    assert_eq!(view.matches("☑ ").count(), 2);
+    assert!(view.contains(r#""answers":{"answer":["0","1"]}"#));
     assert!(view.contains("Clippy !🙂"));
     app.on_msg(Msg::Question(id, 1, Action::Send));
     app.on_msg(Msg::Question(id, 1, Action::Send));
-    assert!(!dock(&app).contains("collab.question"));
+    assert!(!dock(&app).contains(r#""key":"question""#));
     let answer = rx.try_recv().unwrap();
     assert_eq!(answer.mentions, ["alice"]);
-    for text in ["Text files", "Format", "Tests", "Clippy !🙂"] {
-        assert!(answer.body.contains(text), "{text} missing: {}", answer.body);
-    }
-    assert!(!answer.body.contains("old") && !answer.body.contains("Clippy 🙂"));
+    assert_eq!(answer.body, format!("The user answered question #{id}.\nStorage:\n- Text files\nChecks:\n- Format\n- Tests\n- Other:\nClippy !🙂"));
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn tern_choice_events_pick_and_clear_radio_and_checkbox_rows() {
+    let mut app = super::super::preview::staged("question").unwrap();
+    app.tern = true;
+    let change = |page: usize, value: Value| serde_json::json!({"ev": "change", "sf": "s1", "id": format!("dock.question.body.options{page}"), "item": "answer", "value": value});
+    let click = |id: &str| serde_json::json!({"ev": "action", "sf": "s1", "id": id, "act": "click"});
+    let picks = [
+        (change(0, serde_json::json!("0")), Some(r#""0""#)),
+        (click("dock.question.body.custom-actions.clear"), None),
+        (click("dock.question.foot.next"), None),
+        (change(1, serde_json::json!(["0"])), Some(r#"["0"]"#)),
+        (change(1, serde_json::json!(["0", "1"])), Some(r#"["0","1"]"#)),
+        (change(1, serde_json::json!(["1"])), Some(r#"["1"]"#)),
+        (change(1, serde_json::json!([])), None),
+    ];
+    let events = picks.iter().map(|(event, _)| format!("\x1b_tsp;e;{event}\x1b\\").into_bytes());
+    let fake = Fake(Default::default(), events.collect());
+    let mut session = Session::with_terminal(fake, Options::new().app("collab").record(None)).unwrap().unwrap();
+    let sf = session.open(SurfaceOptions::inline()).unwrap();
+    for (event, expected) in picks {
+        session.render(sf, app.view()).unwrap();
+        let Some(Input::Msg(msg, _)) = session.next(Some(Duration::from_millis(20))).unwrap() else { panic!("no route for {event}") };
+        app.on_msg(msg);
+        let view = app.view();
+        let dock = view.regions()[1].unwrap().to_json().to_string();
+        if let Some(expected) = expected {
+            assert!(dock.contains(&format!(r#""answers":{{"answer":{expected}}}"#)), "{dock}");
+        } else {
+            assert!(!dock.contains(r#""answers""#), "{dock}");
+        }
+    }
 }
 
 #[test]
@@ -116,6 +146,7 @@ fn a_tern_question_waits_behind_permission_and_can_be_dismissed() {
 
     let mut app = super::super::preview::staged("question").unwrap();
     app.tern = true;
+    app.submit("/poll Run checks? | yes | no");
     let id = app.questions[0].id;
     let (tx, rx) = mpsc::channel();
     app.hub.set_listener(tx);
@@ -129,12 +160,24 @@ fn a_tern_question_waits_behind_permission_and_can_be_dismissed() {
             why: String::new(),
         },
     );
-    let dock = |app: &App| app.view().regions()[1].unwrap().to_json().to_string();
-    assert!(!dock(&app).contains("collab.question"));
+    let order = |app: &App| {
+        app.view().regions()[1]
+            .unwrap()
+            .child_nodes()
+            .iter()
+            .filter_map(|n| match n.props().get("key")?.as_str()? {
+                "ask" => Some("ask"),
+                "question" => Some("question"),
+                "ballot" => Some("ballot"),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&app), ["ask", "ballot"]);
     app.answer(false, false);
-    assert!(dock(&app).contains("collab.question"));
+    assert_eq!(order(&app), ["question", "ballot"]);
     app.on_msg(Msg::Question(id, 0, Action::Close));
-    assert!(!dock(&app).contains("collab.question"));
+    assert_eq!(order(&app), ["ballot"]);
     assert_eq!(rx.try_recv().unwrap().body, format!("The user closed question #{id} without an answer."));
 }
 
@@ -3684,14 +3727,14 @@ fn an_open_poll_is_an_ask_box_until_the_person_votes() {
     app.submit("/poll Sub-agents? | yes | no");
     let card = |app: &App| {
         let view = app.view();
-        let ballot = view.regions()[1].unwrap().child_nodes().iter().find(|n| n.props().get("role") == Some(&serde_json::json!("collab.ballot"))).cloned();
+        let ballot = view.regions()[1].unwrap().child_nodes().iter().find(|n| n.props().get("key") == Some(&serde_json::json!("ballot"))).cloned();
         ballot.and_then(|b| b.child_nodes().iter().find(|n| n.kind() == "questions").map(|n| n.props().clone()))
     };
     let q = card(&app).expect("a poll card");
     // as wide as the stream, with Later to put it off; its seg brings
     // it back; a raised box with a shadow, as omp's ask
     // popup
-    assert!(SHEET.contains("[data-role='collab.ballot'] { position: relative; width: 100%; max-width: 880px; margin: 0 auto 6px;"));
+    assert!(SHEET.contains("[data-role='collab.choice'] { position: relative; width: 100%; max-width: 880px; margin: 0 auto 6px;"));
     // Use the theme's card background and shadow colors.
     assert!(SHEET.contains("box-shadow: 0 18px 48px rgb(from light-dark(var(--t1), var(--page))"));
     assert!(SHEET.contains("background: color-mix(in srgb, var(--sf-c-accent) 5%, var(--card))"));
@@ -3723,7 +3766,7 @@ fn an_open_poll_is_an_ask_box_until_the_person_votes() {
     let view = app.view();
     assert!(!view.regions()[0].unwrap().to_json().to_string().contains("\"questions\""));
     let first = view.regions()[1].unwrap().child_nodes()[0].props().get("role").cloned();
-    assert_eq!(first, Some(serde_json::json!("collab.ballot")), "over the activity, the tray and the composer");
+    assert_eq!(first, Some(serde_json::json!("collab.choice")), "over the activity, the tray and the composer");
     // until voted, it waits in the footer too: a click shows its post,
     // the card over the composer
     let seg = |app: &App| {
@@ -3742,7 +3785,7 @@ fn an_open_poll_is_an_ask_box_until_the_person_votes() {
     // shown without its "1 of 1" bar and foot; the why field and Vote
     // under it
     assert_eq!((q.get("variant"), &q["items"][0]["prompt"]), (None, &serde_json::json!("Sub-agents?")));
-    assert!(SHEET.contains(".sf-questions[data-role='collab.poll'] :is(.q-top, .q-foot) { display: none; }"));
+    assert!(SHEET.contains(".sf-questions[data-role='collab.choice.rows'] :is(.q-top, .q-foot) { display: none; }"));
     // its "Poll" tag, the card, the why, then Later and Vote in the foot
     let foot = |app: &App| {
         let view = app.view();
@@ -7061,8 +7104,7 @@ impl tern_sdk::term::Terminal for Fake {
         self.0.set(self.0.get() + bytes.len());
         if bytes.windows(7).any(|w| w == b"tsp;q;{") {
             let hello = r#"{"r":"hello","v":1,"term":"tern","ver":"0.4.3","kinds":["col","text","el"],"features":["flow"],"apc":1048576,"credits":1000000,"cols":160,"dark":true,"reduceMotion":false}"#;
-            self.1.push(format!("\x1b_tsp;r;{hello}\x1b\\").into_bytes());
-            self.1.push(b"\x1b[?62;52;c".to_vec());
+            self.1.insert(0, format!("\x1b_tsp;r;{hello}\x1b\\\x1b[?62;52;c").into_bytes());
         }
         Ok(())
     }
