@@ -951,7 +951,7 @@ impl App {
     }
 }
 
-/// One member's next-message chip and its close button at the top right:
+/// One member's next-message chip and its close button at the right:
 /// a click on the chip takes it, a click on the button drops it. Tern's
 /// `suggestions` has no close action, so each chip is its own node beside
 /// its own button.
