@@ -716,23 +716,38 @@ fn a_wake_write_stores_only_what_its_read_had() {
 #[test]
 fn overlapping_reads_keep_what_was_written() {
     let (hub, slot, stored) = read_hub();
-    let first = hub.post("bob", "say", "@ann first").unwrap();
-    let wake = hub.mark_seen(slot, first);
-    let second = hub.post("bob", "say", "@ann second").unwrap();
-    // its own read starts at its kept position: it has both
-    assert!(hub.kept_at(slot) < first);
-    let own = hub.mark_seen(slot, second);
+    let both = |hub: &Arc<Hub>| {
+        let first = hub.post("bob", "say", "@ann first").unwrap();
+        let wake = hub.mark_seen(slot, first);
+        let second = hub.post("bob", "say", "@ann second").unwrap();
+        // its own read starts at its kept position: it has both
+        let own = hub.mark_own_read(slot, hub.kept_at(slot), second);
+        (first, wake, second, own)
+    };
+    // the own read written, then the wake dropped
+    let (_, wake, second, own) = both(&hub);
     own.written(true);
     drop(wake);
     assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (second, second, second));
-    // the other order: the own read is dropped, the wake written
-    let third = hub.post("bob", "say", "@ann third").unwrap();
-    let wake = hub.mark_seen(slot, third);
-    let fourth = hub.post("bob", "say", "@ann fourth").unwrap();
-    let own = hub.mark_seen(slot, fourth);
+    // the wake dropped, then the own read written: it still had both
+    let (_, wake, second, own) = both(&hub);
+    drop(wake);
+    own.written(true);
+    assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (second, second, second));
+    // the own read dropped, the wake written: only the wake's is read
+    let (first, wake, _, own) = both(&hub);
     drop(own);
     wake.written(true);
-    assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (third, third, third));
+    assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (first, first, first));
+    // two wakes: the second does not keep past the first that failed
+    let before = hub.kept_at(slot);
+    let first = hub.post("bob", "say", "@ann first").unwrap();
+    let wake = hub.mark_seen(slot, first);
+    let second = hub.post("bob", "say", "@ann second").unwrap();
+    let next = hub.mark_seen(slot, second);
+    drop(wake);
+    next.written(true);
+    assert_eq!((hub.kept_at(slot), stored(&hub)), (before, before));
 }
 
 /// Native OpenAI keeps the user item and the read in one transaction: a

@@ -178,6 +178,8 @@ pub struct ReadMark {
     /// The member's slot: slots stay, and a rename keeps its slot.
     slot: usize,
     before: i64,
+    /// Its read has the messages after this one, up to `to`.
+    from: i64,
     to: i64,
     epoch: u64,
     done: bool,
@@ -199,7 +201,7 @@ impl ReadMark {
         let s = &mut st.agents[self.slot];
         let Some(to) = self.current(s) else { return };
         match st.session.keep_seen(&s.name, to) {
-            Ok(()) => s.kept = s.kept.max(to),
+            Ok(()) => self.kept(s, Some(to)),
             Err(e) => crate::log!("collab: storing @{}'s read position: {e}", s.name),
         }
     }
@@ -223,10 +225,10 @@ impl ReadMark {
     }
 
     /// The position to store for the slot's `s`: none for a stale mark.
-    /// Never past one an earlier failed mark set back: its messages are
-    /// not in this wake.
+    /// Never past one a failed mark set back to before `from`: its
+    /// messages are not in this read.
     fn current(&self, s: &Slot) -> Option<i64> {
-        (s.epoch == self.epoch).then(|| self.to.min(s.seen))
+        (s.epoch == self.epoch).then_some(if s.seen >= self.from { self.to } else { s.seen })
     }
 
     /// The store kept `to`, the mark's position for the slot's `s`.
@@ -234,6 +236,7 @@ impl ReadMark {
         self.done = true;
         if let Some(to) = to {
             s.kept = s.kept.max(to);
+            s.seen = s.seen.max(to);
         }
     }
 }
@@ -1102,11 +1105,21 @@ impl Hub {
     /// mark stores the position once the write is done, or sets it back
     /// if the write failed.
     pub fn mark_seen(self: &Arc<Self>, slot: usize, id: i64) -> ReadMark {
+        self.mark_read(slot, None, id)
+    }
+
+    /// `mark_seen` for a read of the member's own: it has the messages
+    /// after `from`, its kept position, not after the next wake's.
+    pub fn mark_own_read(self: &Arc<Self>, slot: usize, from: i64, id: i64) -> ReadMark {
+        self.mark_read(slot, Some(from), id)
+    }
+
+    fn mark_read(self: &Arc<Self>, slot: usize, from: Option<i64>, id: i64) -> ReadMark {
         let mut st = self.marks();
         let s = &mut st.agents[slot];
         let before = s.seen;
         s.seen = s.seen.max(id);
-        ReadMark { hub: self.clone(), slot, before, to: id, epoch: s.epoch, done: false }
+        ReadMark { hub: self.clone(), slot, before, from: from.unwrap_or(before), to: id, epoch: s.epoch, done: false }
     }
 
     /// Why member `name` cannot be renamed now, if it cannot: what waits

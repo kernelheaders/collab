@@ -1233,7 +1233,7 @@ impl Conn {
         let since = self.seen();
         let last = news(&self.session, &self.name, &self.hub.members(), since, out)?;
         if last > since {
-            *read = Some(self.hub.mark_seen(self.slot, last));
+            *read = Some(self.hub.mark_own_read(self.slot, since, last));
         }
         Ok(())
     }

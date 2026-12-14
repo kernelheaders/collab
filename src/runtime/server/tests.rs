@@ -1311,10 +1311,14 @@ fn an_own_read_whose_reply_is_not_written_stays_unread() {
         v["result"]["content"][0]["text"].as_str().unwrap().to_owned()
     };
     hub.post("bob", "say", "@ann first").unwrap();
-    // the connection closes before collab writes the reply
+    // the connection closes before collab writes the reply: the read
+    // waits for the hub's lock, held here until the close
     let (mut send, recv) = connect();
-    writeln!(send, "{read}").unwrap();
-    drop((send, recv));
+    let line = read.to_string();
+    hub.read(move |_| {
+        writeln!(send, "{line}").unwrap();
+        drop((send, recv));
+    });
     let text = reply(connect());
     assert!(text.contains("@ann first"), "{text}");
     let text = reply(connect());
