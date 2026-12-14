@@ -29,6 +29,7 @@ use std::fmt::Write;
 use serde_json::value::RawValue;
 use stoolap::{Database, Result, Row, Rows, Statement, Value};
 
+mod asks;
 mod mcp_offers;
 pub(crate) use mcp_offers::{ACP_CALL, acp_scope};
 pub use mcp_offers::{Offered, mcp_calls, move_calls};

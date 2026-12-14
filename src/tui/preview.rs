@@ -188,6 +188,7 @@ pub(super) fn staged(scene: &str) -> io::Result<App> {
                     tool: "Bash".into(),
                     input: serde_json::json!({ "command": "git push origin collab/claude" }),
                     suggestions: Value::Null,
+                    why: String::new(),
                 },
             );
             let task = app.hub.add_task("Composer: a rule above the message line", "bob", None, &[], i64::MAX, &mut String::new());

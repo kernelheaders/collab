@@ -779,7 +779,7 @@ impl<'a, E: FnMut(AgentEvent) -> bool> Protocol<'a, E> {
                 let event = match decision {
                     Permission::AskRule(rule) => AgentEvent::RuleAsk { request_id, tool, input, rule },
                     Permission::AskGroupCommands => AgentEvent::GroupCommandAsk { request_id, tool, input },
-                    _ => AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null },
+                    _ => AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null, why: String::new() },
                 };
                 if (self.emit)(event) {
                     self.asks.insert(key, ask);

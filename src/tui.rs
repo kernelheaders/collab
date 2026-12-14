@@ -372,6 +372,10 @@ struct AskReq {
     mcp_warning: Option<(String, String)>,
     /// An Antigravity card belongs to the pending server request.
     server_answer: Option<mpsc::Sender<crate::mcp_tools::Approval>>,
+    /// Its row in the asks table, if collab could write one.
+    row: Option<i64>,
+    /// The person allowed it always: the row's outcome is "always".
+    always: bool,
 }
 
 /// An entry as collab keeps it over a restart: its member by

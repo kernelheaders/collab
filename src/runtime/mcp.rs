@@ -178,7 +178,9 @@ no goal kept (a rule is not one), end your turn.
 /// OpenAI and Antigravity use `plan_mode`. Claude Code has EnterPlanMode.
 /// `move_lines` is for `moves`, a managed member whose calls collab answers
 /// (an Antigravity member's hook refuses them).
-pub fn tools(managed: bool, plan_mode: bool, moves: bool, questions: bool) -> String {
+/// `asks`: query's description names the asks table; a conversation that
+/// began without it keeps the description it began with.
+pub fn tools(managed: bool, plan_mode: bool, moves: bool, questions: bool, asks: bool) -> String {
     let mut list: serde_json::Value = serde_json::from_str(TOOLS).expect("TOOLS is JSON");
     if let Some(tools) = list["tools"].as_array_mut() {
         tools.retain(|t| {
@@ -187,8 +189,21 @@ pub fn tools(managed: bool, plan_mode: bool, moves: bool, questions: bool) -> St
                 && (plan_mode || t["name"] != "plan_mode")
                 && (questions || t["name"] != "ask")
         });
+        if !asks {
+            before_asks(tools);
+        }
     }
     list.to_string()
+}
+
+/// query's description before the asks table, byte for byte.
+const QUERY_BEFORE_ASKS: &str = "Read group history and usage with one Stoolap SELECT. Use LIKE, ILIKE, JOIN, GROUP BY, or WITH. Open tables: messages (id, author, kind, body, at, kept, actor, task, sha, step, whom); tasks (id, title, status, owner, author, note, reviewer, parent, done_at, accept, handoff, pr, due, no_commit); polls (id, author, question, options, status); metrics (id, task, author, name, value, unit, sha, note, at); turns (id, name, cost, context, at, requests, input, cached, output, base, api, provider); openai_requests (id, at, name, session, turn, seq, kind, model, effort, input, cached, output, reasoning, status, tries, ms, api); openai_spend_summary (name, model, api, long_context, requests, input, cached, output, last_at); openai_session_summary (session, through, requests, input, cached, output, last_at, main_at); renames (id, old, new, at). If retention is on, requests older than the cleanup cutoff are only in the summaries, not in time series from openai_requests. In messages, kept marks a standing decision and actor, task, sha, step and whom describe a collab notice. The tasks.due value is in Unix seconds. Use this example for the OpenAI cache hit rate by model: SELECT model, 100.0 * SUM(cached) / NULLIF(SUM(input), 0) AS cache_pct FROM openai_requests WHERE at >= TIMESTAMP '2026-12-01 00:00:00' GROUP BY model. Use TIMESTAMP 'YYYY-MM-DD HH:MM:SS' for at, not a plain string. Rows use | between values and ⏎ for line breaks. To read message N whole, call read with before set to N+1.";
+
+/// `tools` (TOOLS' list) as before the asks table: query's old description.
+pub(crate) fn before_asks(tools: &mut [serde_json::Value]) {
+    for t in tools.iter_mut().filter(|t| t["name"] == "query") {
+        t["description"] = QUERY_BEFORE_ASKS.into();
+    }
 }
 
 pub(super) fn append_tools(list: String, mut extra: Vec<serde_json::Value>) -> String {
@@ -206,7 +221,7 @@ pub(super) fn append_tools(list: String, mut extra: Vec<serde_json::Value>) -> S
 pub const TOOLS: &str = concat!(
     r#"{"tools":["#,
     r#"{"name":"read","description":"The group's shared context: who is online, every message since your last read (yours, and collab's notices of what you did, left out), and the open and claimed tasks. After a long gap it is a catch-up: what you must not miss, and the latest messages. A message may point at what it is about: task://N is task N, pr://N and issue://N the repository's pull request or issue N (`gh pr view N`, `gh issue view N`), re://N a reply to message N (read it with before N+1), the same as task N, PR #N and #N written out. Look at what one names before you answer it.","inputSchema":{"type":"object","properties":{"before":{"type":"integer","description":"Instead, show the messages before this id whole, a page of history; marks nothing read."}}}},"#,
-    r#"{"name":"query","description":"Read group history and usage with one Stoolap SELECT. Use LIKE, ILIKE, JOIN, GROUP BY, or WITH. Open tables: messages (id, author, kind, body, at, kept, actor, task, sha, step, whom); tasks (id, title, status, owner, author, note, reviewer, parent, done_at, accept, handoff, pr, due, no_commit); polls (id, author, question, options, status); metrics (id, task, author, name, value, unit, sha, note, at); turns (id, name, cost, context, at, requests, input, cached, output, base, api, provider); openai_requests (id, at, name, session, turn, seq, kind, model, effort, input, cached, output, reasoning, status, tries, ms, api); openai_spend_summary (name, model, api, long_context, requests, input, cached, output, last_at); openai_session_summary (session, through, requests, input, cached, output, last_at, main_at); renames (id, old, new, at). If retention is on, requests older than the cleanup cutoff are only in the summaries, not in time series from openai_requests. In messages, kept marks a standing decision and actor, task, sha, step and whom describe a collab notice. The tasks.due value is in Unix seconds. Use this example for the OpenAI cache hit rate by model: SELECT model, 100.0 * SUM(cached) / NULLIF(SUM(input), 0) AS cache_pct FROM openai_requests WHERE at >= TIMESTAMP '2026-12-01 00:00:00' GROUP BY model. Use TIMESTAMP 'YYYY-MM-DD HH:MM:SS' for at, not a plain string. Rows use | between values and ⏎ for line breaks. To read message N whole, call read with before set to N+1.","inputSchema":{"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"]}},"#,
+    r#"{"name":"query","description":"Read group history and usage with one Stoolap SELECT. Use LIKE, ILIKE, JOIN, GROUP BY, or WITH. Open tables: messages (id, author, kind, body, at, kept, actor, task, sha, step, whom); tasks (id, title, status, owner, author, note, reviewer, parent, done_at, accept, handoff, pr, due, no_commit); polls (id, author, question, options, status); metrics (id, task, author, name, value, unit, sha, note, at); turns (id, name, cost, context, at, requests, input, cached, output, base, api, provider); openai_requests (id, at, name, session, turn, seq, kind, model, effort, input, cached, output, reasoning, status, tries, ms, api); openai_spend_summary (name, model, api, long_context, requests, input, cached, output, last_at); openai_session_summary (session, through, requests, input, cached, output, last_at, main_at); renames (id, old, new, at); asks (id, at, member, tool, input, source, reason, outcome, answered_at). If retention is on, requests older than the cleanup cutoff are only in the summaries, not in time series from openai_requests. In messages, kept marks a standing decision and actor, task, sha, step and whom describe a collab notice. The tasks.due value is in Unix seconds. An asks row is an approval request shown to the user: source is rule, mcp, move, files, commands or provider; outcome is allowed, always, denied or withdrawn, and NULL if no answer came. Use this example for the OpenAI cache hit rate by model: SELECT model, 100.0 * SUM(cached) / NULLIF(SUM(input), 0) AS cache_pct FROM openai_requests WHERE at >= TIMESTAMP '2026-12-01 00:00:00' GROUP BY model. Use TIMESTAMP 'YYYY-MM-DD HH:MM:SS' for at, not a plain string. Rows use | between values and ⏎ for line breaks. To read message N whole, call read with before set to N+1.","inputSchema":{"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"]}},"#,
     r#"{"name":"post","description":"Post a message to the whole group. Write @name or @all to wake members who must act.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["plan","finding","question","answer","decision","review","design"],"description":"What the message is."},"body":{"type":"string","description":"The message."},"reply_to":{"type":"integer","description":"The message this answers, by its id: collab names and quotes it before body, as the person's reply does, and wakes its author; then body needs no @name nor re://N for it."}},"required":["kind","body"]}},"#,
     r#"{"name":"wait","description":"Wait until someone mentions you, then return what is new (as read does). For a member that joined on its own, when it has nothing to do or is blocked; a member collab runs ends its turn instead, and is refused.","inputSchema":{"type":"object","properties":{"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Give up after this long. Default 600."}}}},"#,
     r#"{"name":"task","description":"Add a task to the shared board, so the work can be split. Claim it with claim before working on it, or set claim to take it at once. With at, it waits off the board until then and wakes you.","inputSchema":{"type":"object","properties":{"title":{"type":"string","description":"What is to be done, in one line."},"at":{"type":"string","description":"When it comes on the board, local time: \"18:00\" (today, else tomorrow), \"2026-12-08 18:00\", or \"+30m\", \"+2h\", \"+1d\" from now."},"from":{"type":"integer","description":"The message it comes from (one you have read, e.g. the user's ask): its title then names it, \"(from #N)\"."},"claim":{"type":"boolean","description":"Claim it as it is added, for work you start now."},"parent":{"type":"integer","description":"The task this one is part of, when a larger task is split."},"accept":{"type":"array","items":{"type":"string"},"description":"When it is done, each in one line, as a reviewer can check it: a behavior, a test, a number. Optional; its done note says how each is met, and its reviewer checks the change against them. One written \"$ cmd\" (e.g. \"$ cargo test -q lexer\") is a shell command collab's check runs in the done commit's tree after the project's check: if it fails, the task comes back with its output. One written \"shot: …\" or \"metric: …\" makes done want a shot or its owner's metric on it."}},"required":["title"]}},"#,
@@ -275,8 +290,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_conversation_from_before_the_asks_table_keeps_its_query_description() {
+        use sha2::Digest;
+        let query = |list: &str| {
+            let list: serde_json::Value = serde_json::from_str(list).unwrap();
+            list["tools"].as_array().unwrap().iter().find(|t| t["name"] == "query").unwrap()["description"].as_str().unwrap().to_owned()
+        };
+        // the hash of query's description at 8c717b58, before the asks table
+        let old = query(&tools(true, false, true, true, false));
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(&old)), "c2287ace86550d160fcebf748e5eb95f0c60378d9054c9a7cb1a551ba3ea4ef5");
+        assert!(query(&tools(true, false, true, true, true)).contains("; asks (id, at, member, tool, input, source, reason, outcome, answered_at)."));
+        // nothing but query's description differs
+        let (mut before, after): (serde_json::Value, serde_json::Value) =
+            (serde_json::from_str(&tools(true, false, true, true, false)).unwrap(), serde_json::from_str(&tools(true, false, true, true, true)).unwrap());
+        before["tools"].as_array_mut().unwrap().iter_mut().find(|t| t["name"] == "query").unwrap()["description"] = query(&after.to_string()).into();
+        assert_eq!(before, after);
+    }
+
+    #[test]
     fn the_plan_mode_tool_describes_the_same_scope_as_the_brief() {
-        let list: serde_json::Value = serde_json::from_str(&tools(true, true, false, true)).unwrap();
+        let list: serde_json::Value = serde_json::from_str(&tools(true, true, false, true, true)).unwrap();
         let tool = list["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "plan_mode").unwrap();
         let description = tool["description"].as_str().unwrap();
         assert!(description.starts_with("Enter plan mode for work wider than one commit or one area."));

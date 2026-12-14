@@ -911,10 +911,14 @@ fn the_tools_are_the_own_then_collab_s_in_order_without_wait() {
     assert!(list[2..].iter().all(|t| t["type"] == "function" && t["strict"] == false && t["parameters"]["type"] == "object"));
     // the same bytes each time: a turn's and a side question's prefix
     assert_eq!(tools(true, true).get(), tools(true, true).get());
-    // a session from before view_image: the same list without it
+    // a session from before view_image: the same list without it, and
+    // query's description from before the asks table
     let old: Value = serde_json::from_str(tools(false, false).get()).unwrap();
     let mut without = all.clone();
-    without[0]["tools"].as_array_mut().unwrap().remove(2);
+    let rest = without[0]["tools"].as_array_mut().unwrap();
+    rest.remove(2);
+    assert!(rest.iter().any(|t| t["name"] == "query" && t["description"].as_str().unwrap().contains("; asks (id")));
+    crate::runtime::mcp::before_asks(rest);
     assert_eq!(old, without);
     // what a session kept goes as it is; none, or no JSON, is the old list
     assert_eq!(kept_tools(Some("[1]".into())).get(), "[1]");

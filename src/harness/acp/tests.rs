@@ -461,7 +461,7 @@ fn an_acp_title_is_not_a_tool_key() {
     let (mut client, rx, probe) = launch("unnamed", Permission::Ask, None);
     client.send("a prompt", &TURN).unwrap();
     assert!(matches!(event(&rx), AgentEvent::Session(_)));
-    let AgentEvent::Ask { request_id, tool, input, suggestions } = event(&rx) else { panic!("no permission card") };
+    let AgentEvent::Ask { request_id, tool, input, suggestions, .. } = event(&rx) else { panic!("no permission card") };
     assert!(tool.starts_with("Unnamed tool: Read a file\n"));
     assert!(tool.chars().count() <= "Unnamed tool: ".len() + 81, "{tool}");
     assert_eq!(input, json!({"Path":"/fake/work/example.txt", "Content":"x"}));

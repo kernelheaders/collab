@@ -439,7 +439,7 @@ impl Member<'_> {
             patch::asked(request_id, args["patch"].as_str().unwrap_or_default(), self.dir)
         } else {
             let (tool, input) = shown(&p.name, args, self.dir);
-            AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null }
+            AgentEvent::Ask { request_id, tool, input, suggestions: Value::Null, why: String::new() }
         };
         match self.card(p, event, emit) {
             Ok(a) => a.refused,

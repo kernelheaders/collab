@@ -837,7 +837,13 @@ impl Member<'_> {
                 && let Some(plan) = proposed(&last)
             {
                 let request_id = format!("{PLAN_ASK}{}", items.len());
-                emit(AgentEvent::Ask { request_id, tool: "ExitPlanMode".into(), input: serde_json::json!({ "plan": plan }), suggestions: Value::Null });
+                emit(AgentEvent::Ask {
+                    request_id,
+                    tool: "ExitPlanMode".into(),
+                    input: serde_json::json!({ "plan": plan }),
+                    suggestions: Value::Null,
+                    why: String::new(),
+                });
             }
             if let Some(error) = failed.or_else(|| (!called || self.stop.load(Ordering::Relaxed)).then(String::new)) {
                 return self.end(error, &items[kept..], emit);

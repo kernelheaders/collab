@@ -638,7 +638,7 @@ impl App {
             // Claude Code asks of each Move Lines call (rules::hook): the
             // member's mode answers it as it answers an Edit, a card only in
             // default; collab keeps the answer for that call
-            AgentEvent::Ask { request_id, tool, input, suggestions }
+            AgentEvent::Ask { request_id, tool, input, suggestions, .. }
                 if tool == "mcp__collab__move_lines" && self.agents[i].harness.features().move_lines_asks && self.move_mode(i, &request_id) != "default" =>
             {
                 let mode = self.move_mode(i, &request_id);
@@ -661,18 +661,29 @@ impl App {
             event @ (AgentEvent::Ask { .. } | AgentEvent::FileChangeAsk { .. } | AgentEvent::GroupCommandAsk { .. } | AgentEvent::McpAsk { .. }) => {
                 let mut mcp_warning = None;
                 let mut warning_shown = false;
+                // where the ask comes from, and its reason, for the asks table
+                let (mut source, mut why) = ("provider", String::new());
                 let (request_id, tool, input, suggestions, group_commands, target, title) = match event {
-                    AgentEvent::Ask { request_id, tool, input, suggestions } => (request_id, tool, input, suggestions, false, None, None),
+                    AgentEvent::Ask { request_id, tool, input, suggestions, why: reason } => {
+                        if tool == "mcp__collab__move_lines" {
+                            source = "move";
+                        }
+                        why = reason;
+                        (request_id, tool, input, suggestions, false, None, None)
+                    }
                     AgentEvent::FileChangeAsk { request_id, tool, input, target } => {
+                        source = "files";
                         let text = approval_line("Change files", target.lines().next().unwrap_or_default());
                         (request_id, tool, input, Value::Null, false, None, Some(text))
                     }
                     AgentEvent::GroupCommandAsk { request_id, tool, input } => {
+                        source = "commands";
                         // only the ACP harness asks so (harness::acp::updates)
                         (request_id, tool, input, Value::Null, true, None, None)
                     }
                     // where the call goes, as pinned for it: not read again from the settings
                     AgentEvent::McpAsk { request_id, tool, input, server, target, name: mcp_name, warning } => {
+                        source = "mcp";
                         warning_shown = warning;
                         // the provider adapter's choice before a card
                         let a = &self.agents[i];
@@ -721,9 +732,20 @@ impl App {
                     }
                     return;
                 }
+                let row = self.ask_shown(&name, &tool, &s, source, &why);
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
-                self.entries[ix].ask =
-                    Some(AskReq { request_id, input, suggestions, group_commands, rule: None, mcp: target.is_some(), mcp_warning, server_answer: None });
+                self.entries[ix].ask = Some(AskReq {
+                    request_id,
+                    input,
+                    suggestions,
+                    group_commands,
+                    rule: None,
+                    mcp: target.is_some(),
+                    mcp_warning,
+                    server_answer: None,
+                    row,
+                    always: false,
+                });
                 self.asks.push_back(ix);
                 self.agents[i].status = Status::Asking;
                 self.bell();
@@ -733,6 +755,7 @@ impl App {
             AgentEvent::RuleAsk { request_id, tool, input, rule } => {
                 let s = approval_text(&tool, &input, &self.agents[i].dir);
                 let detail = format!("{s}\n\n{}\n\n{}", secrets::mask(&rule), rule_change(&tool, &input));
+                let row = self.ask_shown(&name, &tool, &s, "rule", &rule);
                 let ix = self.entry(&name, Some(i), Kind::Ask(AskState::Pending), s, detail);
                 self.entries[ix].ask = Some(AskReq {
                     request_id,
@@ -743,6 +766,8 @@ impl App {
                     mcp: false,
                     mcp_warning: None,
                     server_answer: None,
+                    row,
+                    always: false,
                 });
                 self.asks.push_back(ix);
                 self.agents[i].status = Status::Asking;
@@ -1353,11 +1378,11 @@ impl App {
                 if closed(&stop) {
                     return;
                 }
-                if let AgentEvent::McpAsk { warning: shown, .. } = &mut event {
+                if let AgentEvent::McpAsk { warning: shown, .. } = &mut *event {
                     *shown = warning;
                 }
                 let next = self.entries.len();
-                self.agent_event(i, event);
+                self.agent_event(i, *event);
                 if let Some(&ix) = self.asks.back()
                     && ix >= next
                     && let Some(req) = &mut self.entries[ix].ask
@@ -1376,7 +1401,28 @@ impl App {
     }
 
     /// Marks a request answered and puts its member back to work.
+    /// Writes the row of a card shown to the person; a failed write only
+    /// goes to collab.log, as the card and its answer go on without it.
+    fn ask_shown(&self, member: &str, tool: &str, line: &str, source: &str, why: &str) -> Option<i64> {
+        let kept = |text: &str, n| crate::runtime::hub::cut(&secrets::mask(text), n);
+        let (tool, input, reason) = (kept(tool, 200), kept(line, 200), kept(why, 500));
+        self.hub.read(|s| s.ask_shown(member, &tool, &input, source, &reason)).map_err(|e| crate::log!("could not keep @{member}'s ask: {e}")).ok()
+    }
+
     pub(super) fn settle(&mut self, ix: usize, state: AskState) {
+        if let Some(req) = &self.entries[ix].ask
+            && let Some(row) = req.row
+        {
+            let outcome = match state {
+                AskState::Allowed if req.always => "always",
+                AskState::Allowed => "allowed",
+                AskState::Denied => "denied",
+                AskState::Withdrawn | AskState::Pending => "withdrawn",
+            };
+            if let Err(e) = self.hub.read(|s| s.ask_settled(row, outcome)) {
+                crate::log!("could not keep the answer of ask {row}: {e}");
+            }
+        }
         self.entries[ix].kind = Kind::Ask(state);
         // how long the member waited on it, for the Tape
         let e = &mut self.entries[ix];
@@ -1396,6 +1442,7 @@ impl App {
         }
         let Some(ix) = self.asks.pop_front() else { return };
         let (Some(a), Some(req)) = (self.entries[ix].agent, self.entries[ix].ask.as_mut()) else { return };
+        req.always = allow && always;
         if let Some(answer) = req.server_answer.take() {
             let state = match (answer.send(crate::mcp_tools::Approval::chosen(allow, always)), allow) {
                 (Ok(()), true) => AskState::Allowed,

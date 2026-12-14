@@ -85,6 +85,12 @@ pub(super) const SCHEMA: &[&str] = &[
      tries INTEGER NOT NULL, ms INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS openai_requests_name ON openai_requests (name)",
     "CREATE INDEX IF NOT EXISTS openai_requests_session ON openai_requests (session)",
+    // each approval card the person saw: the member, the tool, the card's
+    // masked line, the source (rule, mcp, move, files, commands,
+    // provider), the reason given and the answer (NULL: none came). No
+    // index: only an insert and an update by id write it
+    "CREATE TABLE IF NOT EXISTS asks (id INTEGER PRIMARY KEY AUTO_INCREMENT, at TIMESTAMP DEFAULT NOW(), member TEXT NOT NULL, tool TEXT NOT NULL, \
+     input TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL, outcome TEXT, answered_at TIMESTAMP)",
 ];
 
 /// Creates the tables and indexes if they are missing.

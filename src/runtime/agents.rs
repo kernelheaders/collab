@@ -224,11 +224,14 @@ pub enum AgentEvent {
         input: Value,
         timing: Option<(std::time::Instant, std::time::Instant)>,
     },
+    /// `why`: the provider's own reason to ask, as it gave it (Claude
+    /// Code's `decision_reason_type: decision_reason`); empty if none.
     Ask {
         request_id: String,
         tool: String,
         input: Value,
         suggestions: Value,
+        why: String,
     },
     /// A patch approval. The tool names the first edit; the target lists all changes.
     FileChangeAsk {

@@ -446,7 +446,7 @@ const ACP_TOTAL: Duration = Duration::from_secs(178);
 
 pub(crate) enum Card {
     Ask {
-        event: AgentEvent,
+        event: Box<AgentEvent>,
         answer: Sender<Approval>,
         warning: bool,
         stop: Arc<AtomicBool>,
@@ -557,7 +557,7 @@ impl AcpCall {
             if !hub.forwarded(
                 &self.name,
                 Card::Ask {
-                    event: AgentEvent::McpAsk {
+                    event: Box::new(AgentEvent::McpAsk {
                         request_id: self.key.id.clone(),
                         tool: full.into(),
                         input: args.clone(),
@@ -565,7 +565,7 @@ impl AcpCall {
                         target: target.into(),
                         name: name.into(),
                         warning: false,
-                    },
+                    }),
                     answer,
                     warning: warning.is_some(),
                     stop: self.stop.clone(),

@@ -3454,10 +3454,16 @@ fn a_plan_mode_exit_is_a_plan_post_and_the_persons_approval_ends_plan_mode() {
     app.hub.set_person("robin");
     // no plan in it: refused, and no plan mode held for it
     let input = serde_json::json!({ "plan": " " });
-    app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null });
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "r".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null, why: String::new() },
+    );
     assert!(!app.agents[0].planning);
     let input = serde_json::json!({ "plan": "1. split the parser" });
-    app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null });
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "r".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null, why: String::new() },
+    );
     // no card: the plan went to the group, and alice waits in plan mode
     assert!(app.asks.is_empty());
     assert!(app.agents[0].planning);
@@ -3502,7 +3508,10 @@ fn review_answers_a_plan_waiting_for_the_person_and_its_notice_opens_it() {
     let mut app = App::offline(&["alice", "bob"]);
     app.hub.set_person("robin");
     let input = serde_json::json!({ "plan": "1. split the parser" });
-    app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null });
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "r".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null, why: String::new() },
+    );
     let last = app.hub.write(|s| s.last_ids()).unwrap().0;
     let id = (1..=last).rev().find(|&id| app.hub.write(|s| s.plan(id)).unwrap().is_some()).expect("no plan posted");
     // the notice opens the plan, as its own card does
@@ -3536,7 +3545,10 @@ fn review_answers_a_plan_waiting_for_the_person_and_its_notice_opens_it() {
     assert!(app.agents[0].planning);
     // the plan changed is a new one, approved by its number
     let input = serde_json::json!({ "plan": "1. tests first\n2. split the parser" });
-    app.agent_event(0, AgentEvent::Ask { request_id: "r2".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null });
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "r2".into(), tool: "ExitPlanMode".into(), input, suggestions: serde_json::Value::Null, why: String::new() },
+    );
     let last = app.hub.write(|s| s.last_ids()).unwrap().0;
     let id = (1..=last).rev().find(|&id| app.hub.write(|s| s.plan(id)).unwrap().is_some()).expect("no plan posted");
     app.submit(&format!("/review {id} ok go"));
@@ -3737,7 +3749,7 @@ fn a_permission_request_is_not_repeated_in_the_stream() {
     let mut app = app();
     tool(&mut app, "1", "rm x");
     let input = serde_json::json!({ "command": "rm x" });
-    app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "Bash".into(), input, suggestions: serde_json::Value::Null });
+    app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "Bash".into(), input, suggestions: serde_json::Value::Null, why: String::new() });
     assert_eq!(app.asks.len(), 1);
     assert_eq!(shown(&app), ["Bash rm x"]);
 }
@@ -3754,7 +3766,7 @@ fn antigravity_permission_headings_show_the_action_not_raw_input() {
             "Run a command\ngit status --short",
         ),
     ] {
-        app.agent_event(0, AgentEvent::Ask { request_id: tool.into(), tool: tool.into(), input: input.clone(), suggestions: Value::Null });
+        app.agent_event(0, AgentEvent::Ask { request_id: tool.into(), tool: tool.into(), input: input.clone(), suggestions: Value::Null, why: String::new() });
         let ask = &app.entries[*app.asks.back().unwrap()];
         assert_eq!(ask.text, text);
         assert_eq!(ask.ask.as_ref().unwrap().input, input);
@@ -3795,7 +3807,7 @@ fn a_pending_ask_outlives_the_streams_cut() {
         app.info("x".into());
     }
     let input = serde_json::json!({ "command": "rm x" });
-    app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "Bash".into(), input, suggestions: serde_json::Value::Null });
+    app.agent_event(0, AgentEvent::Ask { request_id: "r".into(), tool: "Bash".into(), input, suggestions: serde_json::Value::Null, why: String::new() });
     // the stream grows past its bound: it is cut up to the ask, not past it
     while app.entries.len() < MAX_ENTRIES {
         app.info("x".into());
@@ -3824,6 +3836,7 @@ fn a_full_stream_keeps_pending_asks_and_moves_open_messages() {
                 tool: "Bash".into(),
                 input: serde_json::json!({"command": "ls"}),
                 suggestions: serde_json::Value::Null,
+                why: String::new(),
             },
         );
         app.info("after ask".into());
@@ -3853,13 +3866,130 @@ fn a_full_stream_keeps_pending_asks_and_moves_open_messages() {
     }
 }
 
+/// Each card shown leaves one asks row with its source, reason and answer,
+/// and `query` reads it; a card never shown leaves none.
+#[test]
+fn each_card_shown_leaves_one_asks_row_with_its_answer() {
+    let mut app = app();
+    let ask = |id: &str, tool: &str, why: &str| AgentEvent::Ask {
+        request_id: id.into(),
+        tool: tool.into(),
+        input: serde_json::json!({"command": "git push origin main", "file_path": "src/a.rs"}),
+        suggestions: Value::Null,
+        why: why.into(),
+    };
+    // a plan goes to the group, not a card: not counted twice
+    app.agent_event(0, ask("plan", "ExitPlanMode", ""));
+    app.agent_event(0, ask("p1", "Bash", "classifier: pushes to the default branch"));
+    app.answer(true, false);
+    app.agent_event(0, ask("p2", "Bash", "classifier: pushes to the default branch"));
+    app.answer(true, true);
+    app.agent_event(
+        0,
+        AgentEvent::RuleAsk {
+            request_id: "r1".into(),
+            tool: "Write".into(),
+            input: serde_json::json!({"file_path": "/home/x/.zshrc", "content": "x"}),
+            rule: "collab's rule: not yours".into(),
+        },
+    );
+    app.answer(false, false);
+    app.agent_event(0, AgentEvent::FileChangeAsk { request_id: "f1".into(), tool: "apply_patch".into(), input: Value::Null, target: "src/a.rs".into() });
+    app.answer(false, false);
+    app.agent_event(0, AgentEvent::GroupCommandAsk { request_id: "c1".into(), tool: "run_command".into(), input: serde_json::json!({"CommandLine": "ls"}) });
+    app.agent_event(0, AgentEvent::AskWithdrawn { request_id: "c1".into() });
+    app.agent_event(
+        0,
+        AgentEvent::McpAsk {
+            request_id: "m1".into(),
+            tool: "mcp__docs__search".into(),
+            input: serde_json::json!({"text": "token sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}),
+            server: "docs".into(),
+            target: crate::mcp_tools::sent_at("docs", "https://mcp.example.invalid/v1", "search"),
+            name: "search".into(),
+            warning: false,
+        },
+    );
+    app.answer(true, false);
+    // a Move Lines call in default mode is the one that shows a card
+    crate::runtime::move_lines::asked("alice", "v1", "toolu_v1", Some("default"));
+    app.agent_event(0, ask("v1", "mcp__collab__move_lines", "hook: move"));
+    // drawn more than once: still one row each (Tern: tsp's
+    // a_tern_card_drawn_again_keeps_one_asks_row)
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    for _ in 0..2 {
+        term.draw(|f| app.draw(f)).unwrap();
+    }
+    let mut out = String::new();
+    app.hub.read(|s| s.query("SELECT member, tool, source, reason, outcome, answered_at IS NULL FROM asks ORDER BY id", 10_000, &mut out)).unwrap();
+    let rows: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        rows,
+        [
+            "alice | Bash | provider | classifier: pushes to the default branch | allowed | false",
+            "alice | Bash | provider | classifier: pushes to the default branch | always | false",
+            "alice | Write | rule | collab's rule: not yours | denied | false",
+            "alice | apply_patch | files |  | denied | false",
+            "alice | run_command | commands |  | withdrawn | false",
+            "alice | mcp__docs__search | mcp |  | allowed | false",
+            "alice | mcp__collab__move_lines | move | hook: move | NULL | true",
+        ],
+        "{out}"
+    );
+    // the card's line only, masked: no argument the card hides
+    out.clear();
+    app.hub.read(|s| s.query("SELECT input FROM asks WHERE source = 'provider'", 10_000, &mut out)).unwrap();
+    assert!(out.contains("git push origin main") && !out.contains("src/a.rs"), "{out}");
+    // a provider's reason is masked as the card is
+    app.agent_event(0, ask("s1", "Bash", "classifier: sends sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+    out.clear();
+    app.hub.read(|s| s.query("SELECT reason FROM asks WHERE id = (SELECT MAX(id) FROM asks)", 10_000, &mut out)).unwrap();
+    assert!(out.contains("classifier: sends") && !out.contains("AAAAAAAAAAAAAAAA"), "{out}");
+    app.answer(false, false);
+
+    // a restart answers nothing: the open card is withdrawn on the screen,
+    // its row stays without an answer
+    app.keep().unwrap();
+    let mut next = App::offline(&["alice"]);
+    next.paths.data = app.paths.data.clone();
+    next.hub = app.hub.clone();
+    assert!(next.restore());
+    out.clear();
+    next.hub.read(|s| s.query("SELECT COUNT(*) FROM asks WHERE outcome IS NULL", 10_000, &mut out)).unwrap();
+    assert_eq!(out, "COUNT(*)\n1");
+}
+
+/// A row collab cannot write neither hides the card nor holds its answer.
+#[test]
+fn a_card_shows_and_answers_when_its_row_cannot_be_written() {
+    let mut app = app();
+    app.hub.write(|s| s.exec("DROP TABLE asks")).unwrap();
+    app.agent_event(
+        0,
+        AgentEvent::Ask {
+            request_id: "r".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+            suggestions: Value::Null,
+            why: String::new(),
+        },
+    );
+    let ix = *app.asks.front().expect("the card is shown");
+    assert!(app.entries[ix].ask.as_ref().unwrap().row.is_none());
+    app.answer(true, false);
+    assert!(app.asks.is_empty() && matches!(app.entries[ix].kind, Kind::Ask(AskState::Allowed)));
+}
+
 #[test]
 fn a_collab_permission_and_status_name_the_action_without_json() {
     let mut app = app();
     let input = serde_json::json!({"id": 952, "reopen": true, "note": "A different writer takes it"});
     app.agent_event(0, AgentEvent::ToolUse { id: "c1".into(), name: "mcp__collab__drop".into(), input: input.clone() });
     assert_eq!(app.agents[0].doing.as_deref(), Some("Return task 952: A different writer takes it"));
-    app.agent_event(0, AgentEvent::Ask { request_id: "c1".into(), tool: "mcp__collab__drop".into(), input: input.clone(), suggestions: Value::Null });
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "c1".into(), tool: "mcp__collab__drop".into(), input: input.clone(), suggestions: Value::Null, why: String::new() },
+    );
     let ask = &app.entries[*app.asks.front().unwrap()];
     assert_eq!((ask.text.as_str(), ask.detail.as_str()), ("Return task 952: A different writer takes it", "Return task 952: A different writer takes it"));
     assert_eq!(ask.ask.as_ref().unwrap().input, input, "the approval keeps the original input");
@@ -3883,7 +4013,10 @@ fn a_move_lines_call_shows_in_the_stream_with_its_paths_and_range_not_its_guards
     assert_eq!((call.text.as_str(), call.detail.as_str()), (line, ""));
     // the hook saw default too (claude::member_events keeps it so)
     crate::runtime::move_lines::asked(&app.agents[0].name, "m1", "toolu_card_1", Some("default"));
-    app.agent_event(0, AgentEvent::Ask { request_id: "m1".into(), tool: "mcp__collab__move_lines".into(), input, suggestions: Value::Null });
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "m1".into(), tool: "mcp__collab__move_lines".into(), input, suggestions: Value::Null, why: String::new() },
+    );
     let ask = &app.entries[*app.asks.front().unwrap()];
     assert_eq!((ask.text.as_str(), ask.detail.as_str()), (line, line));
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
@@ -3914,7 +4047,10 @@ fn collab_permissions_distinguish_opposite_verdicts_and_show_full_post() {
 
     let mut app = app();
     let input = serde_json::json!({"kind": "finding", "body": "First line\nSecond line with the reason"});
-    app.agent_event(0, AgentEvent::Ask { request_id: "p1".into(), tool: "mcp__collab__post".into(), input: input.clone(), suggestions: Value::Null });
+    app.agent_event(
+        0,
+        AgentEvent::Ask { request_id: "p1".into(), tool: "mcp__collab__post".into(), input: input.clone(), suggestions: Value::Null, why: String::new() },
+    );
     let ask = &app.entries[*app.asks.front().unwrap()];
     assert_eq!(ask.text, "Post finding: First line");
     assert_eq!(ask.detail, "Post finding: First line\n\nFirst line\nSecond line with the reason");
@@ -3933,7 +4069,7 @@ fn always_allowed_is_the_group_s_and_not_asked_again() {
         let suggestions = serde_json::json!([{ "type": "addRules", "behavior": "allow", "destination": "session",
                 "rules": [{ "toolName": "Bash", "ruleContent": "cargo test:*" }] }]);
         let input = serde_json::json!({ "command": "cargo test -q" });
-        app.agent_event(i, AgentEvent::Ask { request_id: format!("r{i}"), tool: "Bash".into(), input, suggestions });
+        app.agent_event(i, AgentEvent::Ask { request_id: format!("r{i}"), tool: "Bash".into(), input, suggestions, why: String::new() });
     };
     ask(&mut app, 0);
     assert_eq!(app.asks.len(), 1);
@@ -4145,7 +4281,7 @@ fn antigravity_command_approval_only_persists_on_its_scoped_card() {
     assert!(app.asks.is_empty());
     assert!(!agents::antigravity_commands_allowed(&app.paths.data));
 
-    app.agent_event(0, AgentEvent::Ask { request_id: "2".into(), tool: "read_file".into(), input: Value::Null, suggestions: Value::Null });
+    app.agent_event(0, AgentEvent::Ask { request_id: "2".into(), tool: "read_file".into(), input: Value::Null, suggestions: Value::Null, why: String::new() });
     let always = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
     app.key(always);
     assert_eq!(app.asks.len(), 1);
@@ -4177,7 +4313,7 @@ fn an_expired_antigravity_card_withdraws_only_its_own_approval() {
             name: "echo".into(),
             warning: false,
         };
-        app.handle(Ev::Forwarded("alice".into(), Card::Ask { event, answer, warning: id == "second", stop: Default::default() }));
+        app.handle(Ev::Forwarded("alice".into(), Card::Ask { event: Box::new(event), answer, warning: id == "second", stop: Default::default() }));
     }
     assert_eq!(app.asks.len(), 2);
     app.handle(Ev::Forwarded("alice".into(), Card::Closed { request_id: "first".into(), expired: true }));
@@ -4323,7 +4459,13 @@ fn ask_withdrawal_matches_the_member_and_request_id() {
     for i in 0..2 {
         app.agent_event(
             i,
-            AgentEvent::Ask { request_id: "1".into(), tool: "Read".into(), input: serde_json::json!({"file_path":"src/lib.rs"}), suggestions: Value::Null },
+            AgentEvent::Ask {
+                request_id: "1".into(),
+                tool: "Read".into(),
+                input: serde_json::json!({"file_path":"src/lib.rs"}),
+                suggestions: Value::Null,
+                why: String::new(),
+            },
         );
     }
     let (alice, bob) = (app.asks[0], app.asks[1]);
@@ -5295,7 +5437,7 @@ fn the_dock_says_who_works_and_no_toast_says_again_what_came() {
     // the answers numbered, ❯ on the first
     let ask = |app: &mut App, command: &str| {
         let input = serde_json::json!({ "command": command });
-        app.agent_event(0, AgentEvent::Ask { request_id: command.into(), tool: "Bash".into(), input, suggestions: Value::Null });
+        app.agent_event(0, AgentEvent::Ask { request_id: command.into(), tool: "Bash".into(), input, suggestions: Value::Null, why: String::new() });
     };
     ask(&mut app, "ls");
     ask(&mut app, "pwd");
@@ -5953,7 +6095,13 @@ fn a_poll_not_voted_on_stands_in_the_composers_place_and_votes_at_once() {
     // a member's ask does not hide it: the poll is under the ask
     app.agent_event(
         0,
-        AgentEvent::Ask { request_id: "r1".into(), tool: "Bash".into(), input: serde_json::json!({ "command": "ls" }), suggestions: Value::Null },
+        AgentEvent::Ask {
+            request_id: "r1".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+            suggestions: Value::Null,
+            why: String::new(),
+        },
     );
     let s = draw(&mut app);
     assert!(s.contains("3. Deny") && s.contains(" Sub-agents?"), "{s}");

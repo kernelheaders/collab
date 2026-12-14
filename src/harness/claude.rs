@@ -48,15 +48,23 @@ const USER_SETTINGS: [&str; 2] = ["--setting-sources", "user"];
 /// collab's own tools come from its server, not this.
 pub(crate) const TOOLS: &str = "Bash,Read,Edit,Write,EnterPlanMode,ExitPlanMode,ToolSearch,WebSearch,WebFetch,AskUserQuestion,TaskStop,Skill";
 
-// Keep the legacy list until those conversations are cleared. This suffix is
-// stored in collab's prompt attestation, not sent to the model.
-const ASK_PROMPT: &str = "\ncollab tool set: ask";
+// Keep each older list until those conversations are cleared. The suffix of
+// the set a conversation began with is stored in collab's prompt attestation,
+// not sent to the model; its server flag picks the same list. Oldest first:
+// `ask` added the ask tool, `ask asks` the asks table in query's description.
+const TOOL_SETS: [(&str, &str); 2] = [("\ncollab tool set: ask", "--ask"), ("\ncollab tool set: ask asks", "--asks")];
 
-fn ask_tools(l: &Launch) -> bool {
+/// The tool set `l`'s conversation began with: none before the ask tool,
+/// else its suffix and server flag; a new conversation takes the newest.
+fn tool_set(l: &Launch) -> Option<(&'static str, &'static str)> {
     if l.origin.is_some() {
-        return false;
+        return None;
     }
-    l.session.is_none() || std::fs::read_to_string(crate::runtime::agents::prompt_file(l.paths, l.name)).is_ok_and(|p| p.ends_with(ASK_PROMPT))
+    if l.session.is_none() {
+        return TOOL_SETS.last().copied();
+    }
+    let kept = std::fs::read_to_string(crate::runtime::agents::prompt_file(l.paths, l.name)).ok()?;
+    TOOL_SETS.into_iter().find(|(suffix, _)| kept.ends_with(suffix))
 }
 
 /// The person's own list in `COLLAB_TOOLS` (`set`) over [`TOOLS`];
@@ -84,10 +92,11 @@ starts members with a short list, and `COLLAB_TOOLS=default collab` gives the fu
 /// tool list, not its model, effort or what is only shown.
 pub(crate) fn command(l: &Launch, server: &str) -> io::Result<(Command, String, Option<Blocked>)> {
     let exe = crate::platform::paths::exe()?;
-    let questions = ask_tools(l);
+    let set = tool_set(l);
+    let questions = set.is_some();
     let mut args = vec![json!("mcp"), json!("--as"), json!(l.name), json!(server)];
-    if questions {
-        args.push(json!("--ask"));
+    if let Some((_, flag)) = set {
+        args.push(json!(flag));
     }
     args.push(json!(l.paths.root));
     // its tools in the prompt from the start, not deferred behind tool
@@ -160,8 +169,8 @@ pub(crate) fn command(l: &Launch, server: &str) -> io::Result<(Command, String, 
             Some(reason)
         }
     };
-    if questions {
-        prompt.push_str(ASK_PROMPT);
+    if let Some((suffix, _)) = set {
+        prompt.push_str(suffix);
     }
     place(&mut cmd, l);
     Ok((cmd, prompt, blocked))
@@ -805,6 +814,10 @@ pub(crate) fn events(m: Value) -> Vec<AgentEvent> {
                 tool: s(&r["tool_name"]),
                 input: r["input"].clone(),
                 suggestions: with_rule(r["permission_suggestions"].clone(), &s(&r["tool_name"]), &r["input"]),
+                why: match (r["decision_reason_type"].as_str(), r["decision_reason"].as_str()) {
+                    (Some(t), Some(w)) => format!("{t}: {w}"),
+                    (t, w) => t.or(w).unwrap_or_default().to_owned(),
+                },
             });
         }
         Some("system") if m["subtype"] == "init" && m["session_id"].is_string() => {
@@ -1058,9 +1071,10 @@ mod tests {
             serde_json::from_str::<Value>(arg.to_str().unwrap()).unwrap()["mcpServers"]["collab"]["args"].clone()
         };
         let (fresh, prompt, _) = member(&l).unwrap();
-        assert_eq!(&mcp_args(&fresh).as_array().unwrap()[3..5], ["--managed", "--ask"]);
+        assert_eq!(&mcp_args(&fresh).as_array().unwrap()[3..5], ["--managed", "--asks"]);
         assert!(contains(&fresh, "--disallowedTools") && contains(&fresh, "AskUserQuestion") && contains(&fresh, "plan"));
-        assert!(!fresh.get_args().any(|a| a.to_string_lossy().contains(ASK_PROMPT)));
+        assert!(!fresh.get_args().any(|a| a.to_string_lossy().contains("collab tool set")));
+        assert!(prompt.ends_with(TOOL_SETS[1].0));
         l.session = Some("old");
         l.mode = "auto";
         let (old, _, _) = member(&l).unwrap();
@@ -1079,16 +1093,26 @@ mod tests {
         std::fs::write(kept, &prompt).unwrap();
         l.session = Some("new");
         let (resumed, same, _) = member(&l).unwrap();
-        assert_eq!(mcp_args(&resumed)[4], "--ask");
-        assert_eq!(&mcp_args(&command(&l, "--btw").unwrap().0).as_array().unwrap()[3..5], ["--btw", "--ask"]);
+        assert_eq!(mcp_args(&resumed)[4], "--asks");
+        assert_eq!(&mcp_args(&command(&l, "--btw").unwrap().0).as_array().unwrap()[3..5], ["--btw", "--asks"]);
         assert!(contains(&resumed, "--resume") && contains(&resumed, "new") && contains(&resumed, "--disallowedTools"));
         assert_eq!(same, prompt);
         crate::runtime::agents::rename_tree(&paths, "alice", "newname").unwrap();
         l.name = "newname";
-        assert_eq!(mcp_args(&member(&l).unwrap().0)[4], "--ask");
+        assert_eq!(mcp_args(&member(&l).unwrap().0)[4], "--asks");
         crate::runtime::agents::finish_tree(&paths, "newname", "alice").unwrap();
         l.name = "alice";
-        assert_eq!(mcp_args(&member(&l).unwrap().0)[4], "--ask");
+        assert_eq!(mcp_args(&member(&l).unwrap().0)[4], "--asks");
+
+        // a conversation that began with the ask tool but before the asks
+        // table keeps its list and its kept prompt, byte for byte
+        let before = prompt.replace(TOOL_SETS[1].0, TOOL_SETS[0].0);
+        std::fs::write(crate::runtime::agents::prompt_file(&paths, "alice"), &before).unwrap();
+        let (older, same, _) = member(&l).unwrap();
+        assert_eq!(mcp_args(&older)[4], "--ask");
+        assert_eq!(&mcp_args(&command(&l, "--btw").unwrap().0).as_array().unwrap()[3..5], ["--btw", "--ask"]);
+        assert!(contains(&older, "--disallowedTools"));
+        assert_eq!(same, before);
     }
 
     #[test]

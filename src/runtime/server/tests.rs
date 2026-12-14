@@ -36,6 +36,9 @@ fn native_question_mcp_returns_before_the_user_and_recovers_across_restart() {
         let list = read(&mut recv);
         let visible = list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "ask");
         assert_eq!(visible, mode != "managed");
+        // only a conversation that began with the asks table reads of it
+        let query = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "query").unwrap()["description"].clone();
+        assert_eq!(query.as_str().unwrap().contains("; asks (id"), mode == "acp", "{mode}");
         writeln!(send, "{}", ask(2)).unwrap();
         let reply = read(&mut recv);
         let result = &reply["result"];
@@ -52,6 +55,13 @@ fn native_question_mcp_returns_before_the_user_and_recovers_across_restart() {
         let reply = read(&mut recv);
         assert_eq!(reply["result"]["content"][0]["text"], format!("Question #{} is still open. End your turn. Its answer wakes you.", post.id));
     }
+    // a new Claude conversation's list: the ask tool and the asks table
+    let (mut send, mut recv) = connect("carol", "managed asks");
+    writeln!(send, "{}", json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"})).unwrap();
+    let list = read(&mut recv)["result"]["tools"].clone();
+    assert_eq!(list, serde_json::from_str::<Value>(&mcp::tools(true, false, true, true, true)).unwrap()["tools"]);
+    assert!(list.as_array().unwrap().iter().any(|t| t["name"] == "query" && t["description"].as_str().unwrap().contains("; asks (id")));
+    drop((send, recv));
     let (mut send, mut recv) = connect("stop", "acp");
     hub.read(|_| {
         // The ping marks that the server took the call while blocked on

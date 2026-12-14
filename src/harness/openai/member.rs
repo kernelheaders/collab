@@ -179,11 +179,14 @@ fn tools(images: bool, web: bool) -> Box<RawValue> {
 /// `web`. Made the same for a turn, a turn in plan mode and a side
 /// question, so the prompt cache serves all.
 fn tools_with(images: bool, web: bool, mcp: &[Value], questions: bool) -> Box<RawValue> {
-    let list: Value = serde_json::from_str(crate::runtime::mcp::TOOLS).unwrap_or_default();
-    let mut collab: Vec<Value> = list["tools"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+    let mut list: Value = serde_json::from_str(crate::runtime::mcp::TOOLS).unwrap_or_default();
+    let list = list["tools"].as_array_mut().map(Vec::as_mut_slice).unwrap_or_default();
+    // the list of before view_image (a session that kept none) is also
+    // from before the asks table
+    if !images {
+        crate::runtime::mcp::before_asks(list);
+    }
+    let mut collab: Vec<Value> = list
         .iter()
         .filter(|t| t["name"] != "wait" && (questions || t["name"] != "ask"))
         .map(|t| serde_json::json!({"type": "function", "name": t["name"], "description": t["description"], "strict": false, "parameters": t["inputSchema"]}))

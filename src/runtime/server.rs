@@ -341,6 +341,9 @@ struct Conn {
     /// This conversation can open a question. Existing Claude sessions keep
     /// the tool list they were started with.
     questions: bool,
+    /// query's description names the asks table; one that began before
+    /// it keeps its old description.
+    asks: bool,
     /// The person's MCP server settings, whose tools a Claude Code
     /// member's conversation is offered (`forward`).
     mcp: Option<PathBuf>,
@@ -411,12 +414,13 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
     // "NAME", "NAME managed" (collab runs the member's process), "NAME acp"
     // (one it runs over ACP) or "NAME btw" (a side question's fork of it)
     let (name, mode) = match hello.trim_end().split_once(' ') {
-        Some((n, m @ ("managed" | "managed ask" | "acp" | "btw" | "btw ask"))) => (n, m),
+        Some((n, m @ ("managed" | "managed ask" | "managed asks" | "acp" | "btw" | "btw ask" | "btw asks"))) => (n, m),
         _ => (hello.trim_end(), ""),
     };
     let acp = mode == "acp";
-    let managed = matches!(mode, "managed" | "managed ask") || acp;
-    let questions = mode.ends_with(" ask") || acp;
+    let managed = mode.starts_with("managed") || acp;
+    let asks = mode.ends_with(" asks") || acp;
+    let questions = mode.ends_with(" ask") || asks;
     if !hub::valid_name(name) {
         return Err(other(format!("refused the name {name:?}")));
     }
@@ -426,9 +430,9 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
     }
     let Some(joining) = hub.admit() else { return Ok(()) };
     let session = Session::new(db).map_err(other)?;
-    if matches!(mode, "btw" | "btw ask") {
+    if mode.starts_with("btw") {
         drop(joining);
-        return serve_btw(&hub, &session, name, questions, reader, stream);
+        return serve_btw(&hub, &session, name, (questions, asks), reader, stream);
     }
     let (_, seen) = session.join(name).map_err(other)?;
     let Some(slot) = hub.join(name) else {
@@ -445,6 +449,7 @@ fn serve(hub: Arc<Hub>, db: Database, root: Arc<Path>, data: Arc<Path>, stream: 
         codex: false,
         acp,
         questions,
+        asks,
         mcp: hub.mcp().map(Path::to_owned),
         slot,
         writer: Some(Mutex::new(stream)),
@@ -544,6 +549,7 @@ impl Local {
             codex: true,
             acp: false,
             questions: true,
+            asks: true,
             mcp: None,
             slot,
             writer: None,
@@ -682,7 +688,7 @@ fn standing(session: &Session, out: &mut String, room: usize) {
 /// fork joins nothing: no slot, no join or leave, so the member's tasks,
 /// reviews and read position stay; a tool call is refused, the fork runs
 /// none.
-fn serve_btw(hub: &Hub, session: &Session, name: &str, questions: bool, mut reader: BufReader<Stream>, mut stream: Stream) -> io::Result<()> {
+fn serve_btw(hub: &Hub, session: &Session, name: &str, (questions, asks): (bool, bool), mut reader: BufReader<Stream>, mut stream: Stream) -> io::Result<()> {
     let mut line = Vec::new();
     let mut b = Bufs::new();
     loop {
@@ -708,7 +714,7 @@ fn serve_btw(hub: &Hub, session: &Session, name: &str, questions: bool, mut read
             "ping" => mcp::result(&mut b.out, msg.id, "{}"),
             "tools/list" => {
                 let Some(_work) = hub.admit() else { return Ok(()) };
-                let list = mcp::tools(true, false, true, questions);
+                let list = mcp::tools(true, false, true, questions, asks);
                 let list = mcp::append_tools(list, super::forward::kept_specs(session, name));
                 mcp::result(&mut b.out, msg.id, &list);
             }

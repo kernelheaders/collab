@@ -9,6 +9,31 @@ fn tray_card(a: &Agent, role: Option<crate::runtime::hub::Role>, board: &str) ->
     super::cards::tray_card(a, role, board, None)
 }
 
+/// Tern draws the same card as the terminal: its row is written once, as
+/// the card opens, not per frame.
+#[test]
+fn a_tern_card_drawn_again_keeps_one_asks_row() {
+    let mut app = app();
+    app.tern = true;
+    app.agent_event(
+        0,
+        AgentEvent::Ask {
+            request_id: "r".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+            suggestions: Value::Null,
+            why: String::new(),
+        },
+    );
+    assert_eq!(app.asks.len(), 1);
+    for _ in 0..3 {
+        let _ = app.view();
+    }
+    let mut out = String::new();
+    app.hub.read(|s| s.query("SELECT COUNT(*) FROM asks", 10_000, &mut out)).unwrap();
+    assert_eq!(out, "COUNT(*)\n1");
+}
+
 #[test]
 fn a_tern_question_shares_answers_across_pages_and_sends_once() {
     use super::super::question::{Action, OTHER};
@@ -95,7 +120,13 @@ fn a_tern_question_waits_behind_permission_and_can_be_dismissed() {
     app.hub.set_listener(tx);
     app.agent_event(
         0,
-        AgentEvent::Ask { request_id: "1".into(), tool: "Bash".into(), input: serde_json::json!({"command":"cargo fmt --check"}), suggestions: Value::Null },
+        AgentEvent::Ask {
+            request_id: "1".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command":"cargo fmt --check"}),
+            suggestions: Value::Null,
+            why: String::new(),
+        },
     );
     let dock = |app: &App| app.view().regions()[1].unwrap().to_json().to_string();
     assert!(!dock(&app).contains("collab.question"));
@@ -458,7 +489,13 @@ fn permission_frame_cost() {
     app.tern = std::env::var_os("APPROVAL_TERN").is_some();
     app.agent_event(
         0,
-        AgentEvent::Ask { request_id: "1".into(), tool: "Bash".into(), input: serde_json::json!({"command":"cargo fmt --check"}), suggestions: Value::Null },
+        AgentEvent::Ask {
+            request_id: "1".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command":"cargo fmt --check"}),
+            suggestions: Value::Null,
+            why: String::new(),
+        },
     );
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     let mut frame = || {
@@ -563,7 +600,7 @@ fn show_approval(app: &mut App, (harness, tool, _, _, input): &ApprovalCase) {
         assert!(matches!(&event, AgentEvent::FileChangeAsk { tool: actual, .. } if actual == tool));
         vec![event]
     } else {
-        vec![AgentEvent::Ask { request_id: "r1".into(), tool: (*tool).into(), input: input.clone(), suggestions: Value::Null }]
+        vec![AgentEvent::Ask { request_id: "r1".into(), tool: (*tool).into(), input: input.clone(), suggestions: Value::Null, why: String::new() }]
     };
     for event in events {
         app.agent_event(0, event);
@@ -635,7 +672,13 @@ fn a_collab_permission_uses_the_same_plain_action_in_tern() {
     let input = serde_json::json!({"id": 952, "reopen": true, "note": "A different writer takes it"});
     app.agent_event(
         0,
-        crate::runtime::agents::AgentEvent::Ask { request_id: "c1".into(), tool: "mcp__collab__drop".into(), input, suggestions: serde_json::Value::Null },
+        crate::runtime::agents::AgentEvent::Ask {
+            request_id: "c1".into(),
+            tool: "mcp__collab__drop".into(),
+            input,
+            suggestions: serde_json::Value::Null,
+            why: String::new(),
+        },
     );
     let screen = app.view().regions().iter().flatten().map(|n| n.to_json().to_string()).collect::<String>();
     assert!(
@@ -909,6 +952,7 @@ fn a_multiline_collab_post_permission_shows_the_whole_message_in_tern() {
             tool: "mcp__collab__post".into(),
             input: serde_json::json!({"kind": "finding", "body": "First line\nSecond line with the reason"}),
             suggestions: serde_json::Value::Null,
+            why: String::new(),
         },
     );
     let screen = app.view().regions().iter().flatten().map(|n| n.to_json().to_string()).collect::<String>();
@@ -2974,6 +3018,7 @@ fn an_unseen_failure_and_pending_permission_survive_stream_trims() {
             tool: "Bash".into(),
             input: serde_json::json!({"command": "ls"}),
             suggestions: serde_json::Value::Null,
+            why: String::new(),
         },
     );
     let trim = |app: &mut App| {
@@ -4358,6 +4403,7 @@ fn mixed_tray() -> App {
             tool: "Bash".into(),
             input: serde_json::json!({"command":"cargo fmt --check"}),
             suggestions: Value::Null,
+            why: String::new(),
         },
     );
     app
@@ -6163,7 +6209,13 @@ fn the_members_are_tern_tray_over_the_composer() {
     assert!(tape(&app)["c"][0]["p"].get("meta").is_none());
     app.agent_event(
         0,
-        AgentEvent::Ask { request_id: "r".into(), tool: "Bash".into(), input: serde_json::json!({"command":"git push"}), suggestions: serde_json::Value::Null },
+        AgentEvent::Ask {
+            request_id: "r".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command":"git push"}),
+            suggestions: serde_json::Value::Null,
+            why: String::new(),
+        },
     );
     let ix = *app.asks.front().unwrap();
     app.agents[0].on_turn_end(Some(1.2), 0);

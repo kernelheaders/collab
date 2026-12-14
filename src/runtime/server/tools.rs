@@ -62,7 +62,7 @@ impl Conn {
             "initialize" => initialize(&self.session, &self.name, self.managed, id, msg.params, b),
             "ping" => mcp::result(&mut b.out, id, "{}"),
             "tools/list" => {
-                let mut list = mcp::tools(self.managed, self.codex || self.acp, self.managed && !self.acp, self.questions);
+                let mut list = mcp::tools(self.managed, self.codex || self.acp, self.managed && !self.acp, self.questions, self.asks);
                 // A managed provider gets the personal MCP tools kept for this conversation.
                 if self.managed && !self.codex {
                     use crate::runtime::forward;

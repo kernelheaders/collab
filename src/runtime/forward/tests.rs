@@ -428,7 +428,8 @@ fn acp_cards_stop_expire_and_send_once_per_answer() {
     };
     let card = || loop {
         match rx.recv_timeout(Duration::from_secs(5)).unwrap().1 {
-            Card::Ask { event: AgentEvent::McpAsk { request_id, input, target: line, .. }, answer, warning, .. } => {
+            Card::Ask { event, answer, warning, .. } => {
+                let AgentEvent::McpAsk { request_id, input, target: line, .. } = *event else { panic!("expected an MCP card") };
                 assert!(!warning && input == target && line.starts_with("Send to MCP server fixture at http") && !line.contains(TOKEN));
                 break (request_id, answer);
             }

@@ -123,6 +123,7 @@ fn hidden_tern_session_skips_rendering_and_catches_up_when_shown() {
                     tool: "Bash".into(),
                     input: serde_json::json!({"command":"fixture command"}),
                     suggestions: serde_json::Value::Null,
+                    why: String::new(),
                 },
             ),
         )),

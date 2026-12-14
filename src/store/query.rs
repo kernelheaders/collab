@@ -3,7 +3,8 @@
 use stoolap::parser::ast::{Expression as E, FunctionCall, GroupByModifier, SelectStatement};
 use stoolap::parser::{Statement, parse_sql};
 
-const TABLES: &[&str] = &["messages", "tasks", "polls", "metrics", "turns", "openai_requests", "openai_spend_summary", "openai_session_summary", "renames"];
+const TABLES: &[&str] =
+    &["messages", "tasks", "polls", "metrics", "turns", "openai_requests", "openai_spend_summary", "openai_session_summary", "renames", "asks"];
 
 type Checked = Result<(), String>;
 
