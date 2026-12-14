@@ -203,31 +203,27 @@ impl App {
                 .on_action("deny", Msg::PlanBack(p));
             return ui::col().key("plan").child(ask).child(row.child(review)).into();
         }
-        let post = self.entries[p].post;
-        let answered = self.review.formal_plans.contains_key(&post) || self.entries.iter().any(|x| x.kind == Kind::Mine && answers(&x.detail) == Some(post));
-        let row = if answered {
-            row
-        } else {
-            row.child(ui::button("Approve").key("approve").variant(ui::ButtonVariant::Primary).size(ui::ButtonSize::Sm).on_click(Msg::PlanApprove(p)))
-        };
         row.child(review).into()
     }
 
-    /// Plan entry `p` is for the person, so it has Approve and Review:
-    /// collab's plan.user notice said it waits for them, or it names them
-    /// or answers theirs. A plan among members has none.
-    pub(in crate::tui) fn plan_for_person(&self, p: usize) -> bool {
+    /// The plan to review from this post or its approval notice.
+    pub(in crate::tui) fn plan_review_at(&self, p: usize) -> Option<usize> {
         let e = &self.entries[p];
+        if !super::super::is_plan(e) {
+            return self.approval_plan(e);
+        }
+        if self.plan_waiting(p) || (e.kind == Kind::Post { to_me: true } && self.review.formal_plans.contains_key(&e.post)) {
+            return Some(p);
+        }
         let mut named = false;
         // as the hub addresses: a name in a quote or code is an example
         crate::runtime::hub::for_each_addressed(&e.text, |m| named |= m == self.opts.human);
-        self.plan_waiting(p) || (self.review.formal_plans.contains_key(&e.post) && e.kind == Kind::Post { to_me: true }) || named || self.answers_mine(&e.text)
+        (named || self.answers_mine(&e.text)).then_some(p)
     }
 
     /// Plan entry `p` waits for the person's verdict, not a chat reply.
     pub(in crate::tui) fn plan_waiting(&self, p: usize) -> bool {
-        let e = &self.entries[p];
-        e.post > 0 && e.text.starts_with("[plan] ") && self.review.formal_plans.get(&e.post) == Some(&true)
+        self.entries.get(p).is_some_and(|e| super::super::is_plan(e) && self.review.formal_plans.get(&e.post) == Some(&true))
     }
 
     /// The 15 s git read brought what it read: the next one may start.
@@ -267,6 +263,9 @@ impl App {
     /// The Plan panel's verdict: one post to the plan's author answering
     /// it, each noted row quoted with its note; Send back needs a note.
     pub(in crate::tui) fn plan_verdict(&mut self, ok: bool) {
+        if !self.plan.as_ref().is_some_and(|(p, _)| self.plan_waiting(*p)) {
+            return;
+        }
         // Send back first opens its field under the plan, with the note on
         // the whole plan written before; a line's note being written is kept
         let back = self.noting.as_ref().is_some_and(|n| n.0 == Self::PLAN_BACK);
@@ -284,17 +283,29 @@ impl App {
         if !ok && self.input.text().trim().is_empty() && self.plan.as_ref().is_none_or(|p| p.1.is_empty()) {
             return;
         }
+        self.reply_to_plan(Some(ok));
+    }
+
+    pub(in crate::tui) fn send_plan_notes(&mut self) {
+        if self.plan.as_ref().is_some_and(|(p, _)| !self.plan_waiting(*p)) {
+            self.reply_to_plan(None);
+        }
+    }
+
+    fn reply_to_plan(&mut self, verdict: Option<bool>) {
         // a note written but not yet added goes with them
         if self.noting.is_some() {
             self.add_note();
         }
-        let Some((i, mut notes)) = self.plan.take_if(|p| ok || !p.1.is_empty()) else { return };
+        let Some((i, mut notes)) = self.plan.take_if(|p| verdict == Some(true) || !p.1.is_empty()) else { return };
         // the note on the whole plan first, then the lines' in their order
         notes.sort_by_key(|n| n.0 != Self::PLAN_BACK);
         // one from plan mode approved already, whose author went on with
         // it: not approved again
         let post = self.entries[i].post;
-        if let Ok(Some((author, ..))) = self.hub.write(|s| s.plan(post)).map(|p| p.filter(|p| p.1 == "plan.approved")) {
+        if verdict.is_some()
+            && let Ok(Some((author, ..))) = self.hub.write(|s| s.plan(post)).map(|p| p.filter(|p| p.1 == "plan.approved"))
+        {
             self.panel = None;
             self.drop_note();
             return self.info(format!("plan #{post} is approved already: @{author} left plan mode with it"));
@@ -302,7 +313,7 @@ impl App {
         let e = &self.entries[i];
         let rows = plan_rows(&e.detail);
         let mut text = format!("@{} re://{}", e.who, e.post);
-        if ok {
+        if verdict == Some(true) {
             text.push_str(if notes.is_empty() { " approved." } else { " approved, with notes:" });
         }
         for (row, note) in &notes {
@@ -310,7 +321,7 @@ impl App {
             text.push_str(&format!("\n\n{quoted}{note}"));
         }
         // a plan from plan mode: approved, its author leaves plan mode
-        let text = self.plan_answer(post, ok, text);
+        let text = if let Some(ok) = verdict { self.plan_answer(post, ok, text) } else { text };
         self.panel = None;
         self.drop_note();
         self.submit(&text);
@@ -321,6 +332,7 @@ impl App {
     pub(super) fn plan_panel(&self) -> Option<Node<Msg>> {
         let (i, notes) = self.plan.as_ref()?;
         let e = &self.entries[*i];
+        let waiting = self.plan_waiting(*i);
         let back = self.noting.as_ref().is_some_and(|n| n.0 == Self::PLAN_BACK);
         let mut items: Vec<Node<Msg>> = Vec::new();
         // the note on the whole plan, kept when a line was clicked meanwhile
@@ -371,20 +383,25 @@ impl App {
         let step = match &self.noting {
             Some(_) if back => "Write why it goes back, then Send back · Esc cancels",
             Some(_) => "Enter adds the note to its line · Esc drops it",
+            None if !waiting => "Click a line to add a note.",
             None => "Approve to go on · Send back to say why not · a click on a line notes it (optional)",
         };
         // in the Send back field, sending needs its text or a line's note
         let empty = back && self.input.text().trim().is_empty() && notes.is_empty();
-        let acts = buttons_row("acts")
-            .child(ui::button(format!("Approve{with}")).key("ok").on_click(Msg::PlanVerdict(true)))
-            // Enter in its field sends it back
-            .child(
-                ui::button(format!("Send back{with}"))
-                    .key("back")
-                    .disabled(empty)
-                    .keys(if back { vec!["enter"] } else { vec![] })
-                    .on_click(Msg::PlanVerdict(false)),
-            );
+        let acts = if waiting {
+            buttons_row("acts")
+                .child(ui::button(format!("Approve{with}")).key("ok").on_click(Msg::PlanVerdict(true)))
+                // Enter in its field sends it back
+                .child(
+                    ui::button(format!("Send back{with}"))
+                        .key("back")
+                        .disabled(empty)
+                        .keys(if back { vec!["enter"] } else { vec![] })
+                        .on_click(Msg::PlanVerdict(false)),
+                )
+        } else {
+            buttons_row("acts").child(ui::button(format!("Send notes{with}")).key("notes").disabled(notes.is_empty()).on_click(Msg::PlanNotes))
+        };
         let body = body.child(ui::text(ui::span(step).style(ui::Token::Dim)).key("step"));
         Some(
             ui::overlay()

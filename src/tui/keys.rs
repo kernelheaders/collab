@@ -164,6 +164,7 @@ impl App {
                 KeyCode::PageDown => self.panel = Some((Panel::Plan, row.saturating_add(20).min(last))),
                 KeyCode::Enter => self.note_at(row as usize),
                 KeyCode::Char(c @ ('a' | 'b')) if !ctrl => self.plan_verdict(c == 'a'),
+                KeyCode::Char('s') if !ctrl => self.send_plan_notes(),
                 KeyCode::Esc | KeyCode::Char('q') => self.panel = None,
                 _ => {}
             }

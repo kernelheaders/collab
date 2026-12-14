@@ -93,6 +93,9 @@ impl App {
 
     pub(super) fn read_plan_verdict(&mut self, post: i64) {
         self.review.formal_plans.insert(post, false);
+        if self.plan.as_ref().is_some_and(|(i, _)| self.entries[*i].post == post) && self.noting.as_ref().is_some_and(|n| n.0 == Self::PLAN_BACK) {
+            self.drop_note();
+        }
         self.unread.retain(|&i| {
             let e = &self.entries[i];
             e.post != post

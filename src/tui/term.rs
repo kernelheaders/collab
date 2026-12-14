@@ -452,14 +452,14 @@ impl App {
             }
         }
         // a plan, or the notice that it waits for the person
-        let plan = if e.post > 0 && e.text.starts_with("[plan] ") && self.plan_for_person(i) { Some(i) } else { self.approval_plan(e) };
-        if let Some(p) = plan {
+        if let Some(p) = self.plan_review_at(i) {
             let indent = lines.first().map_or(0, |l| l.spans.iter().take(3).map(|s| s.width()).sum());
             let label = " Review ";
+            let hint = if self.plan_waiting(p) { "  approve it, or send it back and say why" } else { "  add notes to the plan" };
             let line = Line::from(vec![
                 Span::raw(" ".repeat(indent)),
                 Span::styled(label, Style::default().fg(Color::Cyan).add_modifier(Modifier::REVERSED)),
-                Span::styled(cut("  approve it, or send it back and say why", body_w.saturating_sub(label.len())), Style::default().fg(Color::DarkGray)),
+                Span::styled(cut(hint, body_w.saturating_sub(label.len())), Style::default().fg(Color::DarkGray)),
             ]);
             return (Some(line), vec![(lines.len(), indent as u16, label.len() as u16, Msg::Plan(p))]);
         }

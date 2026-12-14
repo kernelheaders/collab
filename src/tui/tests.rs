@@ -4396,7 +4396,8 @@ fn a_plan_read_in_my_messages_is_reviewed_with_ctrl_r() {
     assert!(draw(&mut app).contains("Ctrl+R review the plan"));
     app.key(ctrl_r);
     assert!(app.panel == Some((Panel::Plan, 0)) && app.plan.as_ref().is_some_and(|p| p.0 == at(&app, 2)));
-    assert!(draw(&mut app).contains("a Approve   b Send back"));
+    let s = draw(&mut app);
+    assert!(s.contains("Enter notes a line") && !s.contains("Approve") && !s.contains("Send back"), "{s}");
     // at 80 columns the hint drops whole parts, Ctrl+R kept
     app.panel = Some((Panel::Inbox, 0));
     app.read(Some(at(&app, 2)));
@@ -5836,6 +5837,7 @@ fn a_plan_post_opens_to_note_its_rows_and_answer_in_one_post() {
     let body = "Two parts:\n\n1. the lexer\n2. the parser";
     let plan = app.entry("bob", None, Kind::Post { to_me: true }, format!("[plan] @robin {body}"), body.into());
     app.entries[plan].post = 7;
+    app.review.formal_plans.insert(7, true);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     let mut draw = |app: &mut App| {
         term.draw(|f| app.draw(f)).unwrap();

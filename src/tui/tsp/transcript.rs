@@ -233,8 +233,7 @@ impl App {
                         let m = bubble().prop("time", format!("{} · {kind}", self.surface.clock(&e.at))).child(ui::md(body.to_owned()).key("t"));
                         // a plan, line by line to note and answer; from the
                         // notice that it waits for the person too
-                        let plan = if kind == "plan" && e.post > 0 && self.plan_for_person(i) { Some(i) } else { self.approval_plan(e) };
-                        if let Some(j) = plan { m.child(self.plan_buttons(j)).into() } else { m.into() }
+                        if let Some(j) = self.plan_review_at(i) { m.child(self.plan_buttons(j)).into() } else { m.into() }
                     }
                     None => message(),
                 };

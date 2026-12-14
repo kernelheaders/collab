@@ -362,7 +362,7 @@ impl App {
             }
             Msg::Plan(i) => self.open_plan(i),
             // with any notes already written on it
-            Msg::PlanApprove(i) => {
+            Msg::PlanApprove(i) if self.plan_waiting(i) => {
                 self.open_plan(i);
                 self.plan_verdict(true);
             }
@@ -370,11 +370,12 @@ impl App {
                 self.note_at(row);
                 fx.caret = Some(PLAN_NOTE);
             }
-            Msg::PlanBack(i) => {
+            Msg::PlanBack(i) if self.plan_waiting(i) => {
                 self.open_plan(i);
                 self.plan_verdict(false);
                 fx.caret = Some(PLAN_NOTE);
             }
+            Msg::PlanApprove(_) | Msg::PlanBack(_) => {}
             Msg::PlanVerdict(ok) => {
                 self.plan_verdict(ok);
                 // Send back's field opened: the keys go to it
@@ -382,6 +383,7 @@ impl App {
                     fx.caret = Some(PLAN_NOTE);
                 }
             }
+            Msg::PlanNotes => self.send_plan_notes(),
             Msg::Branch => self.open_branch(),
             // the terminal's change from its top, as ↑↓ leave it
             Msg::BranchPick(id) => {

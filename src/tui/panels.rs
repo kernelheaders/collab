@@ -368,7 +368,14 @@ impl App {
         let dim = Style::default().fg(Color::DarkGray);
         // while a note is written its field says its keys; the panel's
         // would say Esc closes it, and Esc drops the note
-        let keys = if self.noting.is_some() { "" } else { " ↑↓ line · Enter notes it · a approve · b send back · Esc closes " };
+        let waiting = self.plan_waiting(*i);
+        let keys = if self.noting.is_some() {
+            ""
+        } else if waiting {
+            " ↑↓ line · Enter notes it · a approve · b send back · Esc closes "
+        } else {
+            " ↑↓ line · Enter notes it · Esc closes "
+        };
         let block =
             Block::default().borders(Borders::ALL).title(format!(" Plan · @{} · #{} ", e.who, e.post)).title_bottom(Line::styled(hint(keys, area.width), dim));
         f.render_widget(Clear, area);
@@ -456,14 +463,20 @@ impl App {
                     n => format!(" · {n} notes"),
                 };
                 let key = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
-                vec![Line::from(vec![
-                    Span::styled("a", key),
-                    Span::raw(format!(" Approve{with}   ")),
-                    Span::styled("b", key),
-                    Span::raw(format!(" Send back{with} (asks why)   ")),
-                    Span::styled("Enter", key),
-                    Span::styled(" notes a line (optional)", dim),
-                ])]
+                let mut actions = if waiting {
+                    vec![
+                        Span::styled("a", key),
+                        Span::raw(format!(" Approve{with}   ")),
+                        Span::styled("b", key),
+                        Span::raw(format!(" Send back{with} (asks why)   ")),
+                    ]
+                } else if notes.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Span::styled("s", key), Span::raw(format!(" Send notes{with}   "))]
+                };
+                actions.extend([Span::styled("Enter", key), Span::styled(" notes a line (optional)", dim)]);
+                vec![Line::from(actions)]
             }
         };
         f.render_widget(Paragraph::new(foot_lines), foot_area);

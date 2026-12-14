@@ -4491,6 +4491,7 @@ fn a_plan_is_noted_line_by_line_and_answered_in_one_post() {
     app.tern = true;
     let plan = app.entry("bob", None, Kind::Post { to_me: true }, format!("[plan] @robin {body}"), body.into());
     app.entries[plan].post = 7;
+    app.review.formal_plans.insert(7, true);
     let finding = app.entry("bob", None, Kind::Post { to_me: false }, "[finding] x".into(), "x".into());
     app.entries[finding].post = 8;
     // only a plan's card has Review
@@ -4603,26 +4604,27 @@ fn a_plan_waiting_for_the_person_is_approved_from_its_notice_in_my_messages() {
     let text = "@robin re://7 bob's plan #7 waits for your approval: Approve on it, Review to note its rows";
     let notice = app.entry("alice", None, Kind::Post { to_me: true }, format!("[review] {text}"), text.into());
     app.entries[notice].post = 8;
-    // the notice has Approve and Review, as the plan's card has
+    // Only the formal notice enables the verdict, on both rows.
+    let about = crate::store::About { step: Some(crate::runtime::server::PLAN_WAITS.into()), ..Default::default() };
+    assert_eq!(app.plan_waits(text, &about), Some(plan));
     let card = |app: &App, i| app.node(i, false, false).to_json().to_string();
     for i in [plan, notice] {
         let c = card(&app, i);
-        assert!(c.contains(r#""text":"Approve""#) && c.contains(r#""text":"Review""#), "{c}");
+        assert!(c.contains(r#""allow":"Approve""#) && c.contains(r#""text":"Review""#), "{c}");
     }
     // read in My messages, the notice comes with the plan above it
     app.panel = Some((Panel::Inbox, 0));
     app.reading = Some(notice);
     let sheet = app.view().regions()[2].unwrap().child_nodes()[0].to_json().to_string();
-    assert!(sheet.contains("1. the lexer") && sheet.matches(r#""text":"Approve""#).count() == 2, "{sheet}");
+    assert!(sheet.contains("1. the lexer") && sheet.matches(r#""allow":"Approve""#).count() == 2, "{sheet}");
     // Approve answers it at once, and is gone once answered
     app.on_msg(Msg::PlanApprove(plan));
     let mut recent = Vec::new();
     app.hub.write(|s| s.recent(1, &mut recent)).unwrap();
     assert_eq!(recent[0].body, "@bob re://7 approved.");
-    let mine = app.entry("robin", None, Kind::Mine, recent[0].body.clone(), recent[0].body.clone());
-    app.entries[mine].post = 9;
+    app.read_plan_verdict(7);
     let c = card(&app, notice);
-    assert!(!c.contains(r#""text":"Approve""#) && c.contains(r#""text":"Review""#), "{c}");
+    assert!(!c.contains(r#""allow":"Approve""#) && c.contains(r#""text":"Review""#), "{c}");
 }
 
 /// What plans among members cost a frame: tern's view of a stream of 50,
@@ -4665,7 +4667,7 @@ fn a_post_of_another_kind_heads_its_own_message() {
 }
 
 #[test]
-fn only_a_plan_for_the_person_has_approve_and_review() {
+fn only_a_waiting_plan_offers_a_verdict_in_the_stream_and_inbox() {
     let mut app = app();
     let mine = app.entry("robin", None, Kind::Mine, "split the parser?".into(), "split the parser?".into());
     app.entries[mine].post = 3;
@@ -4689,24 +4691,66 @@ fn only_a_plan_for_the_person_has_approve_and_review() {
     for i in [named, answer, waits] {
         assert!(card(&app, i).contains(r#""text":"Review""#), "{}", card(&app, i));
     }
+    for i in [named, answer, waits] {
+        let waiting = i == waits;
+        let c = card(&app, i);
+        assert_eq!(c.contains("Approve"), waiting, "{c}");
+        assert_eq!(c.contains("Send back"), waiting, "{c}");
+        app.panel = Some((Panel::Inbox, 0));
+        app.reading = Some(i);
+        let sheet = app.view().regions()[2].unwrap().child_nodes()[0].to_json().to_string();
+        assert!(sheet.contains(r#""text":"Review""#), "{sheet}");
+        assert_eq!(sheet.contains("Approve"), waiting, "{sheet}");
+        assert_eq!(sheet.contains("Send back"), waiting, "{sheet}");
+    }
+    app.panel = None;
+    app.reading = None;
     // the terminal's Review under each, the same
     app.tern = false;
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     term.draw(|f| app.draw(f)).unwrap();
     let s = crate::tui::buffer_text(term.backend().buffer(), false);
-    assert!(s.contains("fix 921 first") && s.contains("in the test") && s.matches(" Review   approve it, or send it back").count() == 3, "{s}");
+    assert!(s.contains("fix 921 first") && s.contains("in the test"), "{s}");
+    assert_eq!(s.matches(" Review   approve it, or send it back").count(), 1, "{s}");
+    assert_eq!(s.matches(" Review   add notes to the plan").count(), 2, "{s}");
 }
 
 #[test]
-fn a_plan_s_approve_and_review_have_a_gap_between_them() {
+fn a_plan_not_waiting_for_the_person_accepts_notes_but_not_a_verdict() {
     let mut app = app();
     app.tern = true;
-    let plan = app.entry("bob", None, Kind::Post { to_me: true }, "[plan] @robin 1. the lexer".into(), "1. the lexer".into());
-    app.entries[plan].post = 7;
-    let card = app.node(plan, false, false).to_json();
-    // the row that holds the two buttons: stuck together without a gap
-    let row = card["c"].as_array().and_then(|c| c.iter().find(|n| n["p"]["key"] == "plan")).unwrap_or_else(|| panic!("{card}"));
-    assert!(row["k"] == "row" && row["p"]["gap"] == "sm" && row["c"].as_array().is_some_and(|c| c.len() == 2), "{row}");
+    let about = crate::store::About { step: Some("plan.review".into()), whom: Some("bob".into()), ..Default::default() };
+    let id = app.hub.post_about("alice", "plan", "Test the lexer.", &about).unwrap();
+    let plan = app.entry("alice", None, Kind::Post { to_me: true }, "[plan] @robin Test the lexer.".into(), "Test the lexer.".into());
+    app.entries[plan].post = id;
+    app.on_msg(Msg::PlanApprove(plan));
+    app.on_msg(Msg::PlanBack(plan));
+    assert!(app.panel.is_none());
+
+    app.open_plan(plan);
+    let panel = app.plan_panel().unwrap().to_json().to_string();
+    assert!(panel.contains("Send notes") && !panel.contains("Approve") && !panel.contains("Send back"), "{panel}");
+    app.on_msg(Msg::PlanNotes);
+    assert_eq!(app.hub.write(|s| s.last_ids()).unwrap().0, id);
+    app.note_at(0);
+    app.input.set("Include empty input.".into());
+    app.add_note();
+
+    app.tern = false;
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 28)).unwrap();
+    term.draw(|f| app.draw(f)).unwrap();
+    let text = crate::tui::buffer_text(term.backend().buffer(), false);
+    assert!(text.contains("s Send notes · 1 note") && !text.contains("approve") && !text.contains("send back"), "{text}");
+    for key in ['a', 'b'] {
+        app.key(KeyEvent::from(KeyCode::Char(key)));
+    }
+    assert!(app.noting.is_none());
+    assert_eq!(app.hub.write(|s| s.last_ids()).unwrap().0, id);
+    app.key(KeyEvent::from(KeyCode::Char('s')));
+    let mut recent = Vec::new();
+    app.hub.write(|s| s.recent(1, &mut recent)).unwrap();
+    assert_eq!(recent[0].body, format!("@alice re://{id}\n\n> Test the lexer.\nInclude empty input."));
+    assert_eq!(app.hub.write(|s| s.plan(id)).unwrap().unwrap().1, "plan.review");
 }
 
 #[test]
@@ -4723,6 +4767,7 @@ fn a_plan_approved_already_is_not_approved_again() {
     // its card, with no answer of the person's in the stream to hide Approve
     let plan = app.entry("alice", None, Kind::Post { to_me: false }, "[plan] 1. the lexer".into(), "1. the lexer".into());
     app.entries[plan].post = id;
+    app.review.formal_plans.insert(id, true);
     app.on_msg(Msg::PlanApprove(plan));
     assert_eq!(app.hub.write(|s| s.last_ids()).unwrap().0, before, "approved again");
     assert!(app.panel.is_none());

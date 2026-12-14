@@ -382,6 +382,8 @@ pub(super) enum Msg {
     /// The Plan panel's Approve (true) or Send back: its notes go to the
     /// plan's author as one post.
     PlanVerdict(bool),
+    /// Send a plan's notes to its author without a verdict.
+    PlanNotes,
 }
 
 /// The name a click's use is counted by: the command's it does ("$" for

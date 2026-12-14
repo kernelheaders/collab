@@ -331,8 +331,7 @@ impl App {
                     let m = ui::message().key(j).prop("time", time).prop("chatPart", "reply").child(ui::md(body).key("t"));
                     // a plan is reviewed from here too, as from its card in
                     // the stream
-                    let plan = if e.text.starts_with("[plan] ") && e.post > 0 && self.plan_for_person(j) { Some(j) } else { self.approval_plan(e) };
-                    let m = if let Some(p) = plan { m.child(self.plan_buttons(p)) } else { m };
+                    let m = if let Some(p) = self.plan_review_at(j) { m.child(self.plan_buttons(p)) } else { m };
                     // and a task that waits for their review
                     let m = match self.review_for_me(e).then(|| done_task(e)).flatten() {
                         Some(id) => m.child(self.review_buttons(id)),
