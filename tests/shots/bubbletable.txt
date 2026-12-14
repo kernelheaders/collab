@@ -1,0 +1,64 @@
+# Stream and My messages across wide (1600x900, 1200x700), user-pane (1149x787),
+# short (1150x520), and narrow (760x640, 520x640) Tern viewports.
+settle 2
+# Real time for bubbletable.sh's three scripted messages.
+split down
+run "sleep 10" done
+close
+settle 2
+# Dismiss the toast so window controls stay uncovered.
+hover .tn-nd-card
+click .tn-nd-x
+move 100 100
+wait 500
+size 1600 900
+wait 500
+shot stream-1600x900
+size 760 640
+wait 500
+shot stream-760x640
+size 520 640
+wait 500
+shot stream-520x640
+wheel 0 -2000
+wait 500
+shot stream-520x640-top
+wheel 0 2000
+wait 500
+# Open the conversation in My messages from the default 1200x700 viewport.
+size 1200 700
+wait 800
+click .sf-t-warning
+wait 500
+split down
+run "sleep 1" done
+close
+wait 500
+click .sf-item.sel
+wait 500
+split down
+run "sleep 1" done
+close
+move 600 300
+wait 800
+shot inbox-1200x700
+wheel 0 -2000
+wait 500
+shot inbox-1200x700-top
+wheel 0 2000
+wait 500
+size 1600 900
+wait 600
+shot inbox-1600x900
+size 1149 787
+wait 600
+shot inbox-1149x787
+size 1150 520
+wait 600
+shot inbox-1150x520
+size 760 640
+wait 600
+shot inbox-760x640
+size 520 640
+wait 600
+shot inbox-520x640

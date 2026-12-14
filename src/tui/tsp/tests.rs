@@ -2661,6 +2661,15 @@ fn a_message_for_the_person_stands_out() {
     assert!(SHEET.contains(".sf-message[data-side='start']:not([data-variant='bubble']):not(.reveal) > .sf-msg-foot { position: absolute;"));
     // and a bubble's beside it
     assert!(SHEET.contains(".sf-message[data-variant='bubble'][data-side='start'] > .sf-msg-foot { grid-column: 3; grid-row: 2;"));
+    // a bubble shrinks to short replies, grows to wide tables, and reserves room for Copy/status on narrow panes
+    assert!(SHEET.contains("grid-template-columns: var(--msg-av) minmax(0, max-content) minmax(max-content, 1fr);"));
+    assert!(
+        SHEET.contains(
+            ".sf-message[data-variant='bubble'][data-side='start'] > :is(.sf-msg-head, .sf-msg-reacts) { grid-column: 2 / -1; contain: inline-size; }"
+        )
+    );
+    assert!(SHEET.contains(".sf-message[data-variant='bubble'][data-side='start'] > .sf-msg-body { max-width: 100%; }"));
+    assert!(!SHEET.contains("max-width: 560px"));
     // the stream's text is tern's own 13px: 12 and 12.5 were too small
     assert!(!SHEET.contains(".sf-message, .sf-tool:not(.ask-card), .sf-card"));
     assert!(!SHEET.contains("var(--warn) r g b"));
