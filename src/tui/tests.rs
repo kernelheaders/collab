@@ -4889,6 +4889,70 @@ fn direct_and_queued_answers_ignore_the_ordinary_read_cursor() {
     }
 }
 
+/// Task 1635: an ordinary @ wake, sent now (`tell_inner`) or from the queue
+/// (`flush_member`), stores the member's read position before its program
+/// writes the wake. A collab that stops after the program took the wake and
+/// before it wrote it: on restart the member's read and wake leave it out.
+#[test]
+fn an_ordinary_wake_cut_before_its_write_is_not_read_after_restart() {
+    use crate::runtime::hub::Hub;
+    use crate::store::{Session, init_schema};
+    use std::sync::Arc;
+    // as the server joins a member: its row, its slot, its stored read
+    let join = |hub: &Hub| {
+        let (_, seen) = hub.write(|s| s.join("ann")).unwrap();
+        let slot = hub.join("ann").unwrap();
+        hub.start_seen(slot, seen);
+    };
+    for queued in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let dsn = format!("file://{}", dir.path().join("db").display());
+        let db = stoolap::Database::open(&dsn).unwrap();
+        init_schema(&db).unwrap();
+        let mut app = App::offline(&["ann", "bob"]);
+        app.hub = Arc::new(Hub::new(Session::new(db.clone()).unwrap()).unwrap());
+        // takes the wake and writes nothing: collab stops before the write
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        app.agents[0].run_on(Box::new(Suggests(sent.clone())));
+        app.agents[0].status = if queued { Status::Working } else { Status::Idle };
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.hub.set_listener(tx);
+        join(&app.hub);
+        while rx.try_recv().is_ok() {}
+        let id = app.hub.post("bob", "say", "@ann run the lexer tests").unwrap();
+        app.posted(rx.try_recv().unwrap());
+        if queued {
+            assert!(sent.lock().unwrap().is_empty());
+            app.agents[0].status = Status::Idle;
+            app.flush_member(0);
+        }
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert!(app.hub.read(|s| s.seen_of("ann")).unwrap() >= id);
+        drop(app);
+        db.close().unwrap();
+
+        let db = stoolap::Database::open(&dsn).unwrap();
+        let mut app = App::offline(&["ann", "bob"]);
+        app.hub = Arc::new(Hub::new(Session::new(db.clone()).unwrap()).unwrap());
+        assert!(app.hub.read(|s| s.seen_of("ann")).unwrap() >= id);
+        app.agents[0].status = Status::Idle;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        app.agents[0].run_on(Box::new(Suggests(sent.clone())));
+        app.resume_held(Some(""), &[]);
+        // no task to take: the restart wakes nobody for the cut message
+        assert!(sent.lock().unwrap().is_empty());
+        join(&app.hub);
+        let read = crate::runtime::server::read_for(&app.hub, "ann", false).unwrap();
+        assert!(!read.contains("run the lexer tests"), "{read}");
+        // the message is there: only the stored read position skips it
+        app.hub.rewind_to("ann", id - 1);
+        let read = crate::runtime::server::read_for(&app.hub, "ann", false).unwrap();
+        assert!(read.contains("run the lexer tests"), "{read}");
+        drop(app);
+        db.close().unwrap();
+    }
+}
+
 #[test]
 fn stop_all_remains_clickable_beside_a_pending_question() {
     let mut app = staged("question").unwrap();
