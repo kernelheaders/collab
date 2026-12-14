@@ -655,6 +655,17 @@ pub trait Harness: Send {
     fn send_question(&mut self, _text: &str, _turn: &Turn, _wake: crate::runtime::hub::QuestionWake) -> io::Result<()> {
         Err(io::Error::other("this member cannot deliver question answers"))
     }
+    /// A wake that carries the member's read: `read` stores the read
+    /// position once the turn is written. A program that queues its sends
+    /// must carry `read` to its own write.
+    fn send_read(&mut self, text: &str, turn: &Turn, wake: Option<crate::runtime::hub::QuestionWake>, read: crate::runtime::hub::ReadMark) -> io::Result<()> {
+        match wake {
+            Some(wake) => self.send_question(text, turn, wake)?,
+            None => self.send(text, turn)?,
+        }
+        self.written(Box::new(move |wrote| read.written(wrote)));
+        Ok(())
+    }
     /// Compacts its conversation, a turn of its own.
     fn compact(&mut self) -> io::Result<()>;
     /// Stops the turn running.

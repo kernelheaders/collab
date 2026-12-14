@@ -15,6 +15,7 @@
 //! What a member reads: its news, a catch-up, older pages and its waits.
 
 use super::*;
+use crate::runtime::hub::ReadMark;
 use std::collections::HashSet;
 
 #[cfg(test)]
@@ -88,8 +89,9 @@ pub(super) fn digest(hub: &Hub, slot: usize, codex: bool, news: &str, out: &mut 
 }
 
 /// What `read` gives member `name` now, marked read: a wake carries it,
-/// so the member need not call read. None when it is not connected.
-pub fn read_for(hub: &Hub, name: &str, codex: bool) -> Option<String> {
+/// so the member need not call read. None when it is not connected. The
+/// mark stores the read once the member's program wrote the wake.
+pub fn read_for(hub: &Arc<Hub>, name: &str, codex: bool) -> Option<(String, ReadMark)> {
     let slot = hub.online_slot(name)?;
     let since = hub.seen_at(slot);
     let mut news = String::new();
@@ -97,8 +99,7 @@ pub fn read_for(hub: &Hub, name: &str, codex: bool) -> Option<String> {
     let last = hub.read(|s| news_inner(s, name, &members, since, true, &mut news)).ok()?;
     let mut out = String::new();
     digest(hub, slot, codex, &news, &mut out).ok()?;
-    hub.set_seen(slot, last);
-    Some(out)
+    Some((out, hub.mark_seen(slot, last)))
 }
 
 const TASK_RESULTS_BYTES: usize = 8 * 1024;

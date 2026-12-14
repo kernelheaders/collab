@@ -361,7 +361,7 @@ fn a_queued_acp_compaction_and_the_group_wake_use_separate_prompts() {
     assert!(matches!(event(&rx), AgentEvent::Compacted { .. }));
     assert!(matches!(event(&rx), AgentEvent::TurnEnd { is_error: false, .. }));
     member.on_turn_end(None, 0);
-    member.flush(0, || Some("Board state.".into())).unwrap();
+    member.flush(0, || Some(("Board state.".into(), crate::runtime::hub::ReadMark::test()))).unwrap();
     assert!(matches!(event(&rx), AgentEvent::TurnEnd { is_error: false, .. }));
     assert!(matches!(event(&rx), AgentEvent::Exited));
     member.on_exit();
@@ -511,7 +511,7 @@ fn acp_stops_setup_without_writing_a_prompt_after_a_late_reply() {
             expected.push("session/set_mode");
             late = json!({"jsonrpc": "2.0", "id": 3, "result": {}});
         }
-        incoming.send(Input::Prompt(Prompt::Text("never sent".into(), None))).unwrap();
+        incoming.send(Input::Prompt(Prompt::Text("never sent".into(), Carried::default()))).unwrap();
         incoming.send(Input::Stop).unwrap();
         incoming.send(Input::Frame(late)).unwrap();
         drop(incoming);
@@ -529,8 +529,8 @@ fn acp_probe_timeout_does_not_send_a_waiting_turn() {
     let mut no_events = |_| panic!("a startup timeout must not emit a session or turn");
     let mut protocol = Protocol::new(opts, output, &mut no_events);
     protocol.session = Some("session-fake".into());
-    protocol.prompt = Some(Prompt::Text("not sent".into(), None));
-    protocol.prompt(Request::Probe, "probe only".into(), None).unwrap();
+    protocol.prompt = Some(Prompt::Text("not sent".into(), Carried::default()));
+    protocol.prompt(Request::Probe, "probe only".into(), Carried::default()).unwrap();
     protocol.deadline = Some(Instant::now());
     assert_eq!(protocol.read(input).unwrap_err().kind(), io::ErrorKind::TimedOut);
     let probe = wire.try_recv().unwrap();
@@ -547,7 +547,7 @@ fn acp_plan_setting_timeout_does_not_send_the_waiting_prompt() {
     let mut no_events = |_| panic!("the provider did not accept the mode");
     let mut protocol = Protocol::new(opts, output, &mut no_events);
     protocol.session = Some("session-fake".into());
-    protocol.prompt = Some(Prompt::Text("not sent".into(), None));
+    protocol.prompt = Some(Prompt::Text("not sent".into(), Carried::default()));
     protocol.setting(Setting::Mode("plan".into())).unwrap();
     protocol.deadline = Some(Instant::now());
     assert_eq!(protocol.read(input).unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -575,7 +575,7 @@ fn acp_recovery_notice_survives_a_failed_prompt_write() {
     let session = mcp_calls("member");
     store.call_started(&session, "agy:fixture", "docs__search").unwrap();
     let mut notices = AcpNotices::new(Session::new(db.clone()).unwrap(), "member");
-    let prompt = |user_prompt| Outgoing { value: json!({"params":{"prompt":[{"text":"next wake"}]}}), user_prompt, wake: None };
+    let prompt = |user_prompt| Outgoing { value: json!({"params":{"prompt":[{"text":"next wake"}]}}), user_prompt, wake: Carried::default() };
     let mut display = Vec::new();
     let mut report = |note| display.push(note);
     let mut buffer = Vec::new();
@@ -636,7 +636,7 @@ fn acp_question_wake_marks_failed_flush_as_uncertain() {
     let prompt = |id| Outgoing {
         value: json!({"method":"session/prompt", "params":{"prompt":[{"text":"saved answer"}]}}),
         user_prompt: true,
-        wake: Some(QuestionWake::new(&hub, "ann", vec![id])),
+        wake: Carried { question: Some(QuestionWake::new(&hub, "ann", vec![id])), read: None },
     };
     struct CutFlush(Vec<u8>);
     impl Write for CutFlush {
@@ -659,6 +659,39 @@ fn acp_question_wake_marks_failed_flush_as_uncertain() {
     write_frame(&mut out, prompt(another), None, |_| {}).unwrap();
     assert!(std::str::from_utf8(&out).unwrap().contains("saved answer"));
     assert!(hub.read(Session::question_deliveries).unwrap().is_empty());
+}
+
+/// A wake's read is stored only once its prompt is written and flushed: a
+/// failed flush leaves the messages unread, here and in the store.
+#[test]
+fn acp_read_is_stored_only_after_a_flushed_prompt() {
+    use crate::runtime::hub::Hub;
+    use crate::store::Session;
+    let db = stoolap::Database::open_in_memory().unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let hub = std::sync::Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
+    hub.write(|s| s.join("ann")).unwrap();
+    let slot = hub.join("ann").unwrap();
+    let id = hub.post("bob", "say", "@ann news").unwrap();
+    let prompt = || Outgoing {
+        value: json!({"method":"session/prompt", "params":{"prompt":[{"text":"wake"}]}}),
+        user_prompt: true,
+        wake: Carried { question: None, read: Some(hub.mark_seen(slot, id)) },
+    };
+    struct CutFlush;
+    impl Write for CutFlush {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    assert_eq!(write_frame(CutFlush, prompt(), None, |_| {}).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert!(hub.seen_at(slot) < id);
+    assert!(hub.read(|s| s.seen_of("ann")).unwrap() < id);
+    write_frame(Vec::new(), prompt(), None, |_| {}).unwrap();
+    assert_eq!((hub.seen_at(slot), hub.read(|s| s.seen_of("ann")).unwrap()), (id, id));
 }
 
 #[test]

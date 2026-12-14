@@ -556,7 +556,7 @@ fn flush_skips_what_the_member_already_read() {
     let read = std::cell::Cell::new(0);
     let reader = || {
         read.set(read.get() + 1);
-        Some("Online: bob".to_owned())
+        Some(("Online: bob".to_owned(), crate::runtime::hub::ReadMark::test()))
     };
     assert!(a.flush(5, reader).is_ok());
     assert!(a.queue.is_empty());

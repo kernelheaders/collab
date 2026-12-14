@@ -4889,12 +4889,48 @@ fn direct_and_queued_answers_ignore_the_ordinary_read_cursor() {
     }
 }
 
-/// Task 1635: an ordinary @ wake, sent now (`tell_inner`) or from the queue
-/// (`flush_member`), stores the member's read position before its program
-/// writes the wake. A collab that stops after the program took the wake and
-/// before it wrote it: on restart the member's read and wake leave it out.
+/// A process that takes each send and never writes it: what it was given
+/// waits, as in a writer thread collab stops before it runs.
+struct Unwritten(Suggests, Vec<Box<dyn FnOnce(bool) + Send>>);
+
+impl crate::harness::Harness for Unwritten {
+    fn send(&mut self, text: &str, turn: &crate::harness::Turn) -> std::io::Result<()> {
+        self.0.send(text, turn)
+    }
+    fn written(&mut self, then: Box<dyn FnOnce(bool) + Send>) {
+        self.1.push(then);
+    }
+    fn compact(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn interrupt(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn set_model(&mut self, _: Option<&str>) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn set_effort(&mut self, _: Option<&str>) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn set_mode(&mut self, _: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn answer(&mut self, _: &str, _: crate::harness::Answer) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn kill(&mut self) {}
+    fn wait(&mut self) -> bool {
+        true
+    }
+}
+
+/// An ordinary @ wake, sent now (`tell_inner`) or from the queue
+/// (`flush_member`), stores the member's read position only once its
+/// program wrote the wake. A collab that stops after the program took the
+/// wake and before it wrote it: on restart the message is unread, and the
+/// restart wakes no one for it (poll 29).
 #[test]
-fn an_ordinary_wake_cut_before_its_write_is_not_read_after_restart() {
+fn an_ordinary_wake_cut_before_its_write_is_unread_after_restart() {
     use crate::runtime::hub::Hub;
     use crate::store::{Session, init_schema};
     use std::sync::Arc;
@@ -4913,7 +4949,7 @@ fn an_ordinary_wake_cut_before_its_write_is_not_read_after_restart() {
         app.hub = Arc::new(Hub::new(Session::new(db.clone()).unwrap()).unwrap());
         // takes the wake and writes nothing: collab stops before the write
         let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
-        app.agents[0].run_on(Box::new(Suggests(sent.clone())));
+        app.agents[0].run_on(Box::new(Unwritten(Suggests(sent.clone()), Vec::new())));
         app.agents[0].status = if queued { Status::Working } else { Status::Idle };
         let (tx, rx) = std::sync::mpsc::channel();
         app.hub.set_listener(tx);
@@ -4927,14 +4963,14 @@ fn an_ordinary_wake_cut_before_its_write_is_not_read_after_restart() {
             app.flush_member(0);
         }
         assert_eq!(sent.lock().unwrap().len(), 1);
-        assert!(app.hub.read(|s| s.seen_of("ann")).unwrap() >= id);
+        assert!(app.hub.read(|s| s.seen_of("ann")).unwrap() < id);
         drop(app);
         db.close().unwrap();
 
         let db = stoolap::Database::open(&dsn).unwrap();
         let mut app = App::offline(&["ann", "bob"]);
         app.hub = Arc::new(Hub::new(Session::new(db.clone()).unwrap()).unwrap());
-        assert!(app.hub.read(|s| s.seen_of("ann")).unwrap() >= id);
+        assert!(app.hub.read(|s| s.seen_of("ann")).unwrap() < id);
         app.agents[0].status = Status::Idle;
         let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
         app.agents[0].run_on(Box::new(Suggests(sent.clone())));
@@ -4942,12 +4978,11 @@ fn an_ordinary_wake_cut_before_its_write_is_not_read_after_restart() {
         // no task to take: the restart wakes nobody for the cut message
         assert!(sent.lock().unwrap().is_empty());
         join(&app.hub);
-        let read = crate::runtime::server::read_for(&app.hub, "ann", false).unwrap();
-        assert!(!read.contains("run the lexer tests"), "{read}");
-        // the message is there: only the stored read position skips it
-        app.hub.rewind_to("ann", id - 1);
-        let read = crate::runtime::server::read_for(&app.hub, "ann", false).unwrap();
+        let (read, mark) = crate::runtime::server::read_for(&app.hub, "ann", false).unwrap();
         assert!(read.contains("run the lexer tests"), "{read}");
+        // written now: a further restart has it read
+        mark.written(true);
+        assert!(app.hub.read(|s| s.seen_of("ann")).unwrap() >= id);
         drop(app);
         db.close().unwrap();
     }
@@ -8958,6 +8993,10 @@ fn a_wake_reads_for_the_member_idle_now_busy_at_its_turn_end() {
     let mut app = App::offline(&["alice", "bob"]);
     app.hub.join("alice");
     app.hub.join("bob");
+    // a wake's read counts once its program wrote it
+    for a in &mut app.agents {
+        a.run_on(Box::new(Suggests(Default::default())));
+    }
     let say = |app: &mut App, body: &str, to: &str| {
         let id = app.hub.post("robin", "say", body).unwrap();
         app.posted(Posted { id, author: "robin".into(), kind: "say".into(), body: body.into(), mentions: vec![to.into()], about: Default::default() });

@@ -516,13 +516,14 @@ impl Member<'_> {
     /// Read them again from the store before the next request.
     #[cfg(test)]
     pub fn turn(&mut self, text: &str, set: &Settings, items: &mut Vec<Box<RawValue>>, emit: &mut dyn FnMut(AgentEvent)) -> bool {
-        self.turn_with_wake(text, None, set, items, emit)
+        self.turn_with_wake(text, None, None, set, items, emit)
     }
 
     pub(super) fn turn_with_wake(
         &mut self,
         text: &str,
         wake: Option<&crate::runtime::hub::QuestionWake>,
+        read: Option<crate::runtime::hub::ReadMark>,
         set: &Settings,
         items: &mut Vec<Box<RawValue>>,
         emit: &mut dyn FnMut(AgentEvent),
@@ -531,9 +532,16 @@ impl Member<'_> {
         let user = item(&serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}));
         // Authentication can stop before the first request. Keep the user
         // item before that wait, including when a compaction comes first.
-        let kept = match wake {
-            Some(wake) => wake.keep_native(&self.session, &user),
-            None => self.store.items_add(&self.session, std::slice::from_ref(&user)).map(|()| true),
+        // the read is stored with the user item; with saved answers too, in
+        // a transaction after theirs
+        let kept = match (wake, read) {
+            (Some(wake), read) => wake.keep_native(&self.session, &user).inspect(|&kept| {
+                if let Some(read) = read.filter(|_| kept) {
+                    read.written(true);
+                }
+            }),
+            (None, Some(read)) => read.keep_native(&self.session, &user).map(|()| true),
+            (None, None) => self.store.items_add(&self.session, std::slice::from_ref(&user)).map(|()| true),
         };
         match kept {
             Ok(true) => {}

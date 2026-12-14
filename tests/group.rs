@@ -2454,7 +2454,7 @@ fn a_codex_reviewers_read_names_the_changes_command_not_its_diff() {
     // main moves on before bob reads: the command is against main's commit
     // at the done, not its name, or it would show nothing
     git(&["merge", "-q", "--ff-only", "collab/alice"]);
-    let t = server::read_for(&g.hub, "bob", true).unwrap();
+    let (t, _) = server::read_for(&g.hub, "bob", true).unwrap();
     let cmd = t.split("run `").nth(1).and_then(|r| r.split('`').next()).unwrap_or_default();
     assert!(
         t.contains("The change of task 1 to review: run `git diff ")
@@ -3180,15 +3180,22 @@ fn a_wake_carries_the_read_and_marks_it_read() {
     a.call("read", json!({}));
     b.call("post", json!({"kind": "question", "body": "@alice which parser?"}));
     // what alice's read would give, given in her wake instead
-    let r = server::read_for(&g.hub, "alice", false).unwrap();
+    let r = written_read(&g, "alice").unwrap();
     assert!(r.starts_with("Online: alice, bob\n\nNew messages:\n#3 bob [question] @alice which parser?\n\nTasks:\n"), "{r}");
     // so her read has nothing new, and her post is not held back as behind
     assert!(a.call("read", json!({})).0.contains("New messages:\n(none)"));
     b.call("post", json!({"kind": "answer", "body": "the old one"}));
-    assert!(server::read_for(&g.hub, "alice", false).unwrap().contains("#4 bob [answer] the old one"));
+    assert!(written_read(&g, "alice").unwrap().contains("#4 bob [answer] the old one"));
     assert_eq!(a.call("post", json!({"kind": "answer", "body": "ok"})).0, "posted #5");
     // a member not connected reads for itself
     assert!(server::read_for(&g.hub, "carol", false).is_none());
+}
+
+/// A wake's read for member `name`, as its program wrote it.
+fn written_read(g: &Group, name: &str) -> Option<String> {
+    let (read, mark) = server::read_for(&g.hub, name, false)?;
+    mark.written(true);
+    Some(read)
 }
 
 #[test]
@@ -3202,10 +3209,10 @@ fn the_board_is_read_whole_only_when_it_changed() {
     a.call("claim", json!({"id": 1}));
     assert!(a.call("read", json!({})).0.ends_with("Tasks:\ntask 1 (@alice) Fix the parser\n"));
     // a wake's read counts as hers
-    assert!(server::read_for(&g.hub, "alice", false).unwrap().ends_with("(unchanged since your last read)\n"));
+    assert!(written_read(&g, "alice").unwrap().ends_with("(unchanged since your last read)\n"));
     // her context compacted: whole again
     g.hub.forget_board("alice");
-    assert!(server::read_for(&g.hub, "alice", false).unwrap().ends_with("Tasks:\ntask 1 (@alice) Fix the parser\n"));
+    assert!(written_read(&g, "alice").unwrap().ends_with("Tasks:\ntask 1 (@alice) Fix the parser\n"));
     // a new connection: whole again
     drop(a);
     let deadline = Instant::now() + Duration::from_secs(5);

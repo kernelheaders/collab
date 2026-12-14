@@ -164,6 +164,81 @@ struct State {
     measured: Option<Vec<Measured>>,
 }
 
+/// The read position a wake took (`Hub::mark_seen`), stored only once the
+/// member's program wrote the wake: a collab that stops before the write
+/// leaves the messages unread. A rewind or a new connection after the read
+/// makes the mark stale: it then keeps and undoes nothing. A mark dropped
+/// unwritten (a send cut or failed) makes the messages unread again.
+pub struct ReadMark {
+    hub: Arc<Hub>,
+    /// The member's slot: slots stay, and a rename keeps its slot.
+    slot: usize,
+    before: i64,
+    to: i64,
+    epoch: u64,
+    done: bool,
+}
+
+impl ReadMark {
+    /// The program wrote the wake (true): store the position. Its write
+    /// failed (false): the messages are unread again.
+    pub fn written(mut self, wrote: bool) {
+        // dropped unwritten, it sets the position back
+        if !wrote {
+            return;
+        }
+        self.done = true;
+        let st = self.hub.lock();
+        let s = &st.agents[self.slot];
+        if s.epoch == self.epoch
+            && let Err(e) = st.session.keep_seen(&s.name, self.to)
+        {
+            crate::log!("collab: storing @{}'s read position: {e}", s.name);
+        }
+    }
+
+    /// Native OpenAI: keeps the wake's user `item` in conversation
+    /// `session` and the read position in one transaction. A stale mark
+    /// keeps the item alone; a failed one leaves the messages unread.
+    pub(crate) fn keep_native(mut self, session: &str, item: &serde_json::value::RawValue) -> stoolap::Result<()> {
+        self.done = true;
+        let mut st = self.hub.lock();
+        let st = &mut *st;
+        let s = &mut st.agents[self.slot];
+        let current = s.epoch == self.epoch;
+        let kept = st.session.keep_item_seen(session, item, current.then_some((s.name.as_str(), self.to)));
+        if kept.is_err() && current {
+            s.seen = s.seen.min(self.before);
+        }
+        kept
+    }
+}
+
+#[cfg(test)]
+impl ReadMark {
+    /// A mark on a hub of its own, for a test that needs one to send.
+    pub(crate) fn test() -> Self {
+        let db = stoolap::Database::open_in_memory().unwrap();
+        crate::store::init_schema(&db).unwrap();
+        let hub = Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
+        let slot = hub.join("test").unwrap();
+        hub.mark_seen(slot, 0)
+    }
+}
+
+impl Drop for ReadMark {
+    fn drop(&mut self) {
+        if !self.done {
+            self.done = true;
+            let mut st = self.hub.lock();
+            let s = &mut st.agents[self.slot];
+            if s.epoch == self.epoch {
+                s.seen = s.seen.min(self.before);
+            }
+        }
+    }
+}
+
 struct Slot {
     name: String,
     online: bool,
@@ -173,6 +248,9 @@ struct Slot {
     cancelled: u64,
     /// The last message id it has read.
     seen: i64,
+    /// Counts the times its read position was set back or started again:
+    /// a `ReadMark` from before such a change keeps and undoes nothing.
+    epoch: u64,
     /// Where its next connection starts reading, if it must start earlier
     /// than the stored position: a new conversation has read nothing.
     rewind: Option<i64>,
@@ -377,6 +455,7 @@ impl Hub {
             mentioned: 0,
             cancelled: 0,
             seen: 0,
+            epoch: 0,
             rewind: None,
             doing: String::new(),
             since: None,
@@ -959,6 +1038,18 @@ impl Hub {
         }
     }
 
+    /// Records that a wake for the member in `slot` read up to message `id`,
+    /// here only: its program has not written the wake yet. The returned
+    /// mark stores the position once the write is done, or sets it back
+    /// if the write failed.
+    pub fn mark_seen(self: &Arc<Self>, slot: usize, id: i64) -> ReadMark {
+        let mut st = self.lock();
+        let s = &mut st.agents[slot];
+        let before = s.seen;
+        s.seen = s.seen.max(id);
+        ReadMark { hub: self.clone(), slot, before, to: id, epoch: s.epoch, done: false }
+    }
+
     /// Why member `name` cannot be renamed now, if it cannot: what waits
     /// under its name and would go to it, not to the new one.
     pub fn rename_held(&self, name: &str) -> stoolap::Result<Option<String>> {
@@ -1028,6 +1119,7 @@ impl Hub {
                     mentioned: 0,
                     cancelled: 0,
                     seen: 0,
+                    epoch: 0,
                     rewind: None,
                     doing: String::new(),
                     since: None,
@@ -1039,6 +1131,7 @@ impl Hub {
         };
         let s = &mut st.agents[i];
         s.seen = s.seen.min(to);
+        s.epoch += 1;
         s.rewind = Some(to);
     }
 
@@ -1048,6 +1141,7 @@ impl Hub {
         let mut st = self.lock();
         let s = &mut st.agents[slot];
         s.seen = s.rewind.take().map_or(stored, |r| r.min(stored));
+        s.epoch += 1;
         s.seen
     }
 

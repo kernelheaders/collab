@@ -277,6 +277,7 @@ pub struct Session {
     agent_add: Statement,
     agent_seen: Statement,
     set_seen: Statement,
+    keep_seen: Statement,
     task_add: Statement,
     task_accept: Statement,
     set_accept: Statement,
@@ -537,6 +538,7 @@ impl Session {
             agent_add: db.prepare("INSERT INTO agents (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")?,
             agent_seen: db.prepare("SELECT id, seen FROM agents WHERE name = $1")?,
             set_seen: db.prepare("UPDATE agents SET seen = $1 WHERE name = $2")?,
+            keep_seen: db.prepare("UPDATE agents SET seen = $1 WHERE name = $2 AND seen < $1")?,
             task_add: db.prepare(
                 "INSERT INTO tasks (id, title, author, parent, accept, review_accept, status, due, owner) VALUES ($1, $2, $3, $4, $5, '', $6, $7, $8)",
             )?,
@@ -977,6 +979,24 @@ impl Session {
     pub fn set_seen(&self, name: &str, seen: i64) -> Result<()> {
         self.set_seen.execute((seen, name))?;
         Ok(())
+    }
+
+    /// Stores a wake's read position `seen` for member `name`, never one
+    /// before what is stored: a later read may have stored more.
+    pub fn keep_seen(&self, name: &str, seen: i64) -> Result<()> {
+        self.keep_seen.execute((seen, name))?;
+        Ok(())
+    }
+
+    /// Keeps a native wake's user `item` in conversation `session` and, in
+    /// the same transaction, its read position `seen` when it has one.
+    pub(crate) fn keep_item_seen(&self, session: &str, item: &serde_json::value::RawValue, seen: Option<(&str, i64)>) -> Result<()> {
+        let mut tx = self.db.begin()?;
+        tx.execute("INSERT INTO openai_items (session, item) VALUES ($1, $2)", (session, item.get()))?;
+        if let Some((name, seen)) = seen {
+            tx.execute("UPDATE agents SET seen = $1 WHERE name = $2 AND seen < $1", (seen, name))?;
+        }
+        tx.commit()
     }
 
     /// The session member `name` goes on with, and the one it was forked from.

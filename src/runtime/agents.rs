@@ -735,7 +735,7 @@ impl Agent {
     /// its process if need be), else when its turn ends. A message's wake
     /// that starts the process waits for its collab server (`joining`).
     pub fn tell(&mut self, about: i64, text: String, paths: &Paths, opts: &Options, ix: usize, tx: &Sender<(usize, AgentEvent)>) -> io::Result<()> {
-        self.tell_wake(about, text, paths, opts, ix, tx, None)
+        self.tell_wake(about, text, paths, opts, ix, tx, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -748,7 +748,10 @@ impl Agent {
         ix: usize,
         tx: &Sender<(usize, AgentEvent)>,
         wake: Option<super::hub::QuestionWake>,
+        read: Option<super::hub::ReadMark>,
     ) -> io::Result<()> {
+        // a wake queued here is not written: `read`, dropped, leaves its
+        // messages unread
         match self.status {
             Status::Working | Status::Asking => {
                 self.queue.push((about, text));
@@ -776,7 +779,7 @@ impl Agent {
             Status::Idle => {
                 self.remember_antigravity_plan(paths);
                 let suggest = self.asker(|id| id == about, 0);
-                self.send_user_inner(&text, suggest, wake)
+                self.send_user_inner(&text, suggest, wake, read)
             }
         }
     }
@@ -807,11 +810,16 @@ impl Agent {
     /// during that turn: a turn about it would only say there is nothing new.
     /// A message's wake goes with the member's read (`read`, None when it
     /// cannot be had), as `woken` makes it.
-    pub fn flush(&mut self, seen: i64, read: impl FnOnce() -> Option<String>) -> io::Result<()> {
+    pub fn flush(&mut self, seen: i64, read: impl FnOnce() -> Option<(String, super::hub::ReadMark)>) -> io::Result<()> {
         self.flush_wakes(seen, read, None)
     }
 
-    pub(crate) fn flush_wakes(&mut self, seen: i64, read: impl FnOnce() -> Option<String>, hub: Option<&Arc<super::hub::Hub>>) -> io::Result<()> {
+    pub(crate) fn flush_wakes(
+        &mut self,
+        seen: i64,
+        read: impl FnOnce() -> Option<(String, super::hub::ReadMark)>,
+        hub: Option<&Arc<super::hub::Hub>>,
+    ) -> io::Result<()> {
         if self.status != Status::Idle || self.joining.is_some() || self.limited {
             return Ok(());
         }
@@ -834,11 +842,11 @@ impl Agent {
             (!ids.is_empty()).then(|| super::hub::QuestionWake::new(hub, &self.name, ids))
         });
         let due = std::mem::take(&mut self.read_due);
-        let text = match (due || fresh.iter().any(|(id, _)| *id > 0)).then(read).flatten() {
-            Some(r) => woken(&fresh, &r),
-            None => fresh.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n") + if due { READ_FIRST } else { "" },
+        let (text, mark) = match (due || fresh.iter().any(|(id, _)| *id > 0)).then(read).flatten() {
+            Some((r, mark)) => (woken(&fresh, &r), Some(mark)),
+            None => (fresh.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n") + if due { READ_FIRST } else { "" }, None),
         };
-        self.send_user_inner(&text, suggest, wake)
+        self.send_user_inner(&text, suggest, wake, mark)
     }
 
     /// When what it shows it does began: a compaction's start, else its
@@ -944,10 +952,16 @@ impl Agent {
     /// Sends `text` as its next turn; `suggest`, the person whose post it
     /// carries, makes that turn end with a guess at their next message.
     fn send_user(&mut self, text: &str, suggest: Option<String>) -> io::Result<()> {
-        self.send_user_inner(text, suggest, None)
+        self.send_user_inner(text, suggest, None, None)
     }
 
-    fn send_user_inner(&mut self, text: &str, suggest: Option<String>, wake: Option<super::hub::QuestionWake>) -> io::Result<()> {
+    fn send_user_inner(
+        &mut self,
+        text: &str,
+        suggest: Option<String>,
+        wake: Option<super::hub::QuestionWake>,
+        read: Option<super::hub::ReadMark>,
+    ) -> io::Result<()> {
         let briefed;
         let text = if self.brief_due {
             briefed = format!("{}\n\n{text}", self.brief_note);
@@ -957,9 +971,10 @@ impl Agent {
         };
         let turn = harness::Turn { model: self.model.as_deref(), effort: self.effort.as_deref(), planning: self.planning, suggest: suggest.as_deref() };
         let proc = running(&mut self.proc)?;
-        match wake {
-            Some(wake) => proc.send_question(text, &turn, wake)?,
-            None => proc.send(text, &turn)?,
+        match (wake, read) {
+            (wake, Some(read)) => proc.send_read(text, &turn, wake, read)?,
+            (Some(wake), None) => proc.send_question(text, &turn, wake)?,
+            (None, None) => proc.send(text, &turn)?,
         }
         self.brief_due = false;
         self.works();

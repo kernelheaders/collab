@@ -1262,17 +1262,18 @@ impl App {
         // an idle member's wake goes now, with its read
         let now = a.status == Status::Idle && a.joining.is_none() && !a.limited;
         let wake = (now && agents::is_question_reply(about, &text)).then(|| crate::runtime::hub::QuestionWake::new(&self.hub, &a.name, vec![about]));
-        let text = match ((about > 0 || a.read_due) && now).then(|| server::read_for(&self.hub, &a.name, a.harness.features().diff_by_command)).flatten() {
-            Some(read) => agents::woken(&[(about, text)], &read),
-            None if now && std::mem::take(&mut a.read_due) => text + agents::READ_FIRST,
-            None => text,
-        };
+        let (text, mark) =
+            match ((about > 0 || a.read_due) && now).then(|| server::read_for(&self.hub, &a.name, a.harness.features().diff_by_command)).flatten() {
+                Some((read, mark)) => (agents::woken(&[(about, text)], &read), Some(mark)),
+                None if now && std::mem::take(&mut a.read_due) => (text + agents::READ_FIRST, None),
+                None => (text, None),
+            };
         if now {
             a.read_due = false;
         }
         let waited = a.joining;
         let starting = matches!(a.status, Status::NotStarted | Status::Exited);
-        if let Err(e) = a.tell_wake(about, text, &self.paths, &self.opts, i, &self.delivery.agent_tx, wake) {
+        if let Err(e) = a.tell_wake(about, text, &self.paths, &self.opts, i, &self.delivery.agent_tx, wake, mark) {
             if let Some(&blocked) = e.get_ref().and_then(|e| e.downcast_ref::<crate::trust::Blocked>()) {
                 self.project_settings(i, Some(blocked));
             } else {

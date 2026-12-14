@@ -95,7 +95,9 @@ fn native_question_mcp_returns_before_the_user_and_recovers_across_restart() {
     assert_eq!(saved.iter().filter(|d| d.member == "alice" && d.id == answer.id && d.body == answer.body && !d.writing).count(), 1);
     let _client = connect("alice", "managed ask");
     hub.post("robin", "say", "An unrelated update.").unwrap();
-    assert!(!read_for(&hub, "alice", false).unwrap().contains(&answer.body));
+    let (read, mark) = read_for(&hub, "alice", false).unwrap();
+    assert!(!read.contains(&answer.body));
+    mark.written(true);
     assert!(hub.seen("alice") > answer.id);
     assert_eq!(hub.read(Session::question_deliveries).unwrap(), saved);
     server.close().unwrap();

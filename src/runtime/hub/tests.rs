@@ -642,3 +642,96 @@ fn answers_to_a_question_to_all_hold_back_only_the_asker_s() {
     }
     assert!(post("ann", &format!("re #{old} fine"), old).is_none(), "a question past said");
 }
+
+/// A hub with member ann joined as the server joins her, and the stored
+/// read position of hers.
+fn read_hub() -> (Arc<Hub>, usize, impl Fn(&Hub) -> i64) {
+    let db = stoolap::Database::open_in_memory().unwrap();
+    crate::store::init_schema(&db).unwrap();
+    let hub = Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
+    let (_, seen) = hub.write(|s| s.join("ann")).unwrap();
+    let slot = hub.join("ann").unwrap();
+    hub.start_seen(slot, seen);
+    (hub, slot, |hub: &Hub| hub.read(|s| s.seen_of("ann")).unwrap())
+}
+
+/// A wake's write that failed leaves its messages unread: the next wake's
+/// read has them, and its write stores where that read ended.
+#[test]
+fn a_failed_wake_write_leaves_its_messages_for_the_next_read() {
+    let (hub, slot, stored) = read_hub();
+    let read = |hub| crate::runtime::server::read_for(hub, "ann", false).unwrap();
+    let first = hub.post("bob", "say", "@ann first").unwrap();
+    let (text, mark) = read(&hub);
+    assert!(text.contains("@ann first"));
+    mark.written(false);
+    assert!(hub.seen_at(slot) < first && stored(&hub) < first);
+    let second = hub.post("bob", "say", "@ann second").unwrap();
+    let (text, mark) = read(&hub);
+    assert!(text.contains("@ann first") && text.contains("@ann second"), "{text}");
+    mark.written(true);
+    assert_eq!((hub.seen_at(slot), stored(&hub)), (second, second));
+}
+
+/// A write that ends after a rewind or a new connection stores nothing and
+/// sets nothing back: the position they set stays.
+#[test]
+fn a_stale_wake_write_keeps_the_rewound_position() {
+    let (hub, slot, stored) = read_hub();
+    let old = hub.post("bob", "say", "@ann old").unwrap();
+    let mark = hub.mark_seen(slot, old);
+    mark.written(true);
+    let new = hub.post("bob", "say", "@ann new").unwrap();
+    for wrote in [true, false] {
+        let mark = hub.mark_seen(slot, new);
+        hub.rewind_to("ann", old - 1);
+        mark.written(wrote);
+        assert_eq!((hub.seen_at(slot), stored(&hub)), (old - 1, old));
+        // the next connection starts again where the rewind said
+        hub.start_seen(slot, stored(&hub));
+        let mark = hub.mark_seen(slot, new);
+        hub.start_seen(slot, stored(&hub));
+        mark.written(true);
+        assert_eq!(stored(&hub), old);
+        hub.mark_seen(slot, old).written(true);
+    }
+}
+
+/// A write stores where its own read ended: a message that came after the
+/// read stays unread.
+#[test]
+fn a_wake_write_stores_only_what_its_read_had() {
+    let (hub, _, stored) = read_hub();
+    let first = hub.post("bob", "say", "@ann first").unwrap();
+    let (_, mark) = crate::runtime::server::read_for(&hub, "ann", false).unwrap();
+    hub.post("bob", "say", "@ann later").unwrap();
+    mark.written(true);
+    assert_eq!(stored(&hub), first);
+    let (text, _) = crate::runtime::server::read_for(&hub, "ann", false).unwrap();
+    assert!(text.contains("@ann later") && !text.contains("@ann first"), "{text}");
+}
+
+/// Native OpenAI keeps the user item and the read in one transaction: a
+/// stale read keeps the item alone; a failed one keeps neither and leaves
+/// the messages unread.
+#[test]
+fn a_native_wake_keeps_its_item_and_read_together() {
+    let (hub, slot, stored) = read_hub();
+    let item = serde_json::value::to_raw_value(&serde_json::json!({"type": "message"})).unwrap();
+    let items = |hub: &Hub| {
+        let mut out = Vec::new();
+        hub.read(|s| s.items_of("s1", &mut out)).unwrap();
+        out.len()
+    };
+    let first = hub.post("bob", "say", "@ann first").unwrap();
+    hub.mark_seen(slot, first).keep_native("s1", &item).unwrap();
+    assert_eq!((items(&hub), stored(&hub)), (1, first));
+    let second = hub.post("bob", "say", "@ann second").unwrap();
+    let stale = hub.mark_seen(slot, second);
+    hub.rewind_to("ann", first);
+    stale.keep_native("s1", &item).unwrap();
+    assert_eq!((items(&hub), stored(&hub)), (2, first));
+    hub.read(|s| s.exec("DROP TABLE openai_items")).unwrap();
+    assert!(hub.mark_seen(slot, second).keep_native("s1", &item).is_err());
+    assert_eq!((hub.seen_at(slot), stored(&hub)), (first, first));
+}
