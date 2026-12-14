@@ -72,6 +72,10 @@ pub struct Hub {
     /// Socket question calls that have not returned. `/stop` must reach
     /// these even while a call waits for `state`.
     question_calls: Mutex<Vec<(String, Arc<AtomicBool>)>>,
+    /// Read marks dropped unwritten while another held `state`: slot,
+    /// position before, epoch. The next lock that reads a position sets
+    /// them back (`undo_dropped`), so a drop never waits for `state`.
+    undone: Mutex<Vec<(usize, i64, u64)>>,
 }
 
 #[derive(Default)]
@@ -190,7 +194,7 @@ impl ReadMark {
         self.done = true;
         // collab stopping: the messages stay unread
         let hub = self.hub.clone();
-        let Some(mut st) = hub.lock_until(&hub.state, || false) else { return };
+        let Some(mut st) = hub.marks_until(|| false) else { return };
         let st = &mut *st;
         let s = &mut st.agents[self.slot];
         let Some(to) = self.current(s) else { return };
@@ -206,7 +210,7 @@ impl ReadMark {
     /// A false or failed keep leaves the messages unread.
     pub(crate) fn keep_native(self, session: &str, item: &serde_json::value::RawValue, stop: impl Fn() -> bool) -> stoolap::Result<bool> {
         let hub = self.hub.clone();
-        let Some(mut st) = hub.lock_until(&hub.state, &stop) else { return Ok(false) };
+        let Some(mut st) = hub.marks_until(&stop) else { return Ok(false) };
         if stop() || hub.is_stopping() {
             return Ok(false);
         }
@@ -250,12 +254,11 @@ impl Drop for ReadMark {
     fn drop(&mut self) {
         if !self.done {
             self.done = true;
-            // collab stopping: memory goes, and nothing was stored
-            let Some(mut st) = self.hub.lock_until(&self.hub.state, || false) else { return };
-            let s = &mut st.agents[self.slot];
-            if s.epoch == self.epoch {
-                // a read of the member's own kept what it read
-                s.seen = s.seen.min(self.before).max(s.kept);
+            // never waits for `state`: a /stop that ended a wait for it
+            // drops the mark while another may still hold it
+            self.hub.undone.lock().unwrap_or_else(|e| e.into_inner()).push((self.slot, self.before, self.epoch));
+            if let Ok(mut st) = self.hub.state.try_lock() {
+                self.hub.undo_dropped(&mut st);
             }
         }
     }
@@ -426,6 +429,7 @@ impl Hub {
             check_worker: Mutex::new(()),
             check_result: Mutex::new(()),
             question_calls: Mutex::new(Vec::new()),
+            undone: Mutex::new(Vec::new()),
         })
     }
 
@@ -458,6 +462,32 @@ impl Hub {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `lock` for a read of a read position: what marks dropped
+    /// meanwhile set back is set back first.
+    fn marks(&self) -> MutexGuard<'_, State> {
+        let mut st = self.lock();
+        self.undo_dropped(&mut st);
+        st
+    }
+
+    /// `marks`, but it gives up when `stop` says so or collab stops.
+    fn marks_until(&self, stop: impl Fn() -> bool) -> Option<MutexGuard<'_, State>> {
+        let mut st = self.lock_until(&self.state, stop)?;
+        self.undo_dropped(&mut st);
+        Some(st)
+    }
+
+    /// Sets back the read positions of the marks dropped unwritten.
+    fn undo_dropped(&self, st: &mut State) {
+        for (slot, before, epoch) in self.undone.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            let s = &mut st.agents[slot];
+            if s.epoch == epoch {
+                // a read of the member's own kept what it read
+                s.seen = s.seen.min(before).max(s.kept);
+            }
+        }
     }
 
     /// Marks `name` online and returns its slot, or None if it already is.
@@ -1072,7 +1102,7 @@ impl Hub {
     /// mark stores the position once the write is done, or sets it back
     /// if the write failed.
     pub fn mark_seen(self: &Arc<Self>, slot: usize, id: i64) -> ReadMark {
-        let mut st = self.lock();
+        let mut st = self.marks();
         let s = &mut st.agents[slot];
         let before = s.seen;
         s.seen = s.seen.max(id);
@@ -1180,7 +1210,7 @@ impl Hub {
     /// The last message id the member in `slot` has read, with what wakes
     /// not written yet read for it.
     pub fn seen_at(&self, slot: usize) -> i64 {
-        self.lock().agents[slot].seen
+        self.marks().agents[slot].seen
     }
 
     /// The last message id the member in `slot` has read for sure: not
@@ -1217,7 +1247,7 @@ impl Hub {
 
     /// The last message id member `name` has read, 0 if it never connected.
     pub fn seen(&self, name: &str) -> i64 {
-        self.lock().agents.iter().find(|s| s.name == name).map_or(0, |s| s.seen)
+        self.marks().agents.iter().find(|s| s.name == name).map_or(0, |s| s.seen)
     }
 
     fn lock_until<'a, T>(&self, lock: &'a Mutex<T>, stop: impl Fn() -> bool) -> Option<MutexGuard<'a, T>> {

@@ -774,8 +774,9 @@ fn a_native_answer_wake_keeps_its_read_in_the_same_transaction() {
     assert_eq!((items(&hub), hub.seen_at(slot), stored(&hub)), (1, news, news));
 }
 
-/// /stop while a native wake waits for the hub's lock keeps neither the
-/// user item nor the read: the news stays unread.
+/// /stop while a native wake waits for the hub's lock ends the wait while
+/// another still holds the lock, and keeps neither the user item nor the
+/// read: the news stays unread.
 #[test]
 fn a_native_wake_stopped_while_the_lock_is_held_keeps_nothing() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -796,15 +797,18 @@ fn a_native_wake_stopped_while_the_lock_is_held_keeps_nothing() {
         })
     };
     is_locked.recv().unwrap();
+    let (kept, is_kept) = std::sync::mpsc::channel();
     let keeper = {
         let stop = stop.clone();
-        std::thread::spawn(move || mark.keep_native("s1", &item, || stop.load(Ordering::Acquire)))
+        std::thread::spawn(move || kept.send(mark.keep_native("s1", &item, || stop.load(Ordering::Acquire)).unwrap()).unwrap())
     };
     std::thread::sleep(std::time::Duration::from_millis(50));
     stop.store(true, Ordering::Release);
+    // it returns while the lock is still held
+    assert!(!is_kept.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+    keeper.join().unwrap();
     held.send(()).unwrap();
     holder.join().unwrap();
-    assert!(!keeper.join().unwrap().unwrap());
     let mut out = Vec::new();
     hub.read(|s| s.items_of("s1", &mut out)).unwrap();
     assert!(out.is_empty());

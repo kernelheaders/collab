@@ -78,7 +78,7 @@ impl QuestionWake {
     ) -> stoolap::Result<bool> {
         let hub = &self.call.hub;
         let stopped = || self.stopped() || stop();
-        let Some(mut st) = hub.lock_until(&hub.state, stopped) else { return Ok(false) };
+        let Some(mut st) = hub.marks_until(stopped) else { return Ok(false) };
         if stopped() || hub.is_stopping() {
             return Ok(false);
         }
