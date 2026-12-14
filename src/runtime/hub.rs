@@ -177,11 +177,13 @@ pub struct ReadMark {
     hub: Arc<Hub>,
     /// The member's slot: slots stay, and a rename keeps its slot.
     slot: usize,
-    before: i64,
     /// Its read has the messages after this one, up to `to`.
     from: i64,
     to: i64,
     epoch: u64,
+    /// A read of the member's own (`Hub::mark_own_read`): it moves the
+    /// position only once written.
+    own: bool,
     done: bool,
 }
 
@@ -225,10 +227,11 @@ impl ReadMark {
     }
 
     /// The position to store for the slot's `s`: none for a stale mark.
-    /// Never past one a failed mark set back to before `from`: its
-    /// messages are not in this read.
+    /// A wake's never past one a failed wake set back to before `from`:
+    /// its messages are not in this read. An own read has all since the
+    /// member's last read.
     fn current(&self, s: &Slot) -> Option<i64> {
-        (s.epoch == self.epoch).then_some(if s.seen >= self.from { self.to } else { s.seen })
+        (s.epoch == self.epoch).then_some(if self.own || s.seen >= self.from { self.to } else { s.seen })
     }
 
     /// The store kept `to`, the mark's position for the slot's `s`.
@@ -249,17 +252,18 @@ impl ReadMark {
         crate::store::init_schema(&db).unwrap();
         let hub = Arc::new(Hub::new(Session::new(db).unwrap()).unwrap());
         let slot = hub.join("test").unwrap();
-        hub.mark_seen(slot, 0)
+        hub.mark_seen(slot, 0, 0)
     }
 }
 
 impl Drop for ReadMark {
     fn drop(&mut self) {
-        if !self.done {
+        // an own read moved nothing to set back
+        if !self.done && !self.own {
             self.done = true;
             // never waits for `state`: a /stop that ended a wait for it
             // drops the mark while another may still hold it
-            self.hub.undone.lock().unwrap_or_else(|e| e.into_inner()).push((self.slot, self.before, self.epoch));
+            self.hub.undone.lock().unwrap_or_else(|e| e.into_inner()).push((self.slot, self.from, self.epoch));
             if let Ok(mut st) = self.hub.state.try_lock() {
                 self.hub.undo_dropped(&mut st);
             }
@@ -1100,26 +1104,27 @@ impl Hub {
         }
     }
 
-    /// Records that a wake for the member in `slot` read up to message `id`,
-    /// here only: its program has not written the wake yet. The returned
-    /// mark stores the position once the write is done, or sets it back
-    /// if the write failed.
-    pub fn mark_seen(self: &Arc<Self>, slot: usize, id: i64) -> ReadMark {
-        self.mark_read(slot, None, id)
+    /// Records that a wake for the member in `slot` read the messages after
+    /// `since` up to `id`, here only: its program has not written the wake
+    /// yet. The returned mark stores the position once the write is done,
+    /// or sets it back to `since` if the write failed.
+    pub fn mark_seen(self: &Arc<Self>, slot: usize, since: i64, id: i64) -> ReadMark {
+        self.mark_read(slot, since, id, false)
     }
 
-    /// `mark_seen` for a read of the member's own: it has the messages
-    /// after `from`, its kept position, not after the next wake's.
-    pub fn mark_own_read(self: &Arc<Self>, slot: usize, from: i64, id: i64) -> ReadMark {
-        self.mark_read(slot, Some(from), id)
+    /// `mark_seen` for a read of the member's own: the next wake still
+    /// reads its messages until the read is written.
+    pub fn mark_own_read(self: &Arc<Self>, slot: usize, id: i64) -> ReadMark {
+        self.mark_read(slot, 0, id, true)
     }
 
-    fn mark_read(self: &Arc<Self>, slot: usize, from: Option<i64>, id: i64) -> ReadMark {
+    fn mark_read(self: &Arc<Self>, slot: usize, from: i64, id: i64, own: bool) -> ReadMark {
         let mut st = self.marks();
         let s = &mut st.agents[slot];
-        let before = s.seen;
-        s.seen = s.seen.max(id);
-        ReadMark { hub: self.clone(), slot, before, from: from.unwrap_or(before), to: id, epoch: s.epoch, done: false }
+        if !own {
+            s.seen = s.seen.max(id);
+        }
+        ReadMark { hub: self.clone(), slot, from, to: id, epoch: s.epoch, own, done: false }
     }
 
     /// Why member `name` cannot be renamed now, if it cannot: what waits

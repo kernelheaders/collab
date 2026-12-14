@@ -679,21 +679,21 @@ fn a_failed_wake_write_leaves_its_messages_for_the_next_read() {
 fn a_stale_wake_write_keeps_the_rewound_position() {
     let (hub, slot, stored) = read_hub();
     let old = hub.post("bob", "say", "@ann old").unwrap();
-    let mark = hub.mark_seen(slot, old);
+    let mark = hub.mark_seen(slot, hub.seen_at(slot), old);
     mark.written(true);
     let new = hub.post("bob", "say", "@ann new").unwrap();
     for wrote in [true, false] {
-        let mark = hub.mark_seen(slot, new);
+        let mark = hub.mark_seen(slot, hub.seen_at(slot), new);
         hub.rewind_to("ann", old - 1);
         mark.written(wrote);
         assert_eq!((hub.seen_at(slot), stored(&hub)), (old - 1, old));
         // the next connection starts again where the rewind said
         hub.start_seen(slot, stored(&hub));
-        let mark = hub.mark_seen(slot, new);
+        let mark = hub.mark_seen(slot, hub.seen_at(slot), new);
         hub.start_seen(slot, stored(&hub));
         mark.written(true);
         assert_eq!(stored(&hub), old);
-        hub.mark_seen(slot, old).written(true);
+        hub.mark_seen(slot, hub.seen_at(slot), old).written(true);
     }
 }
 
@@ -718,10 +718,10 @@ fn overlapping_reads_keep_what_was_written() {
     let (hub, slot, stored) = read_hub();
     let both = |hub: &Arc<Hub>| {
         let first = hub.post("bob", "say", "@ann first").unwrap();
-        let wake = hub.mark_seen(slot, first);
+        let wake = hub.mark_seen(slot, hub.seen_at(slot), first);
         let second = hub.post("bob", "say", "@ann second").unwrap();
-        // its own read starts at its kept position: it has both
-        let own = hub.mark_own_read(slot, hub.kept_at(slot), second);
+        // its own read has all since its last read: both
+        let own = hub.mark_own_read(slot, second);
         (first, wake, second, own)
     };
     // the own read written, then the wake dropped
@@ -739,12 +739,31 @@ fn overlapping_reads_keep_what_was_written() {
     drop(own);
     wake.written(true);
     assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (first, first, first));
+    // the own read first: the wake after it still reads its message
+    let read = |hub| crate::runtime::server::read_for(hub, "ann", false).unwrap();
+    let mine = hub.post("bob", "say", "@ann mine").unwrap();
+    let own = hub.mark_own_read(slot, mine);
+    let woke = hub.post("bob", "say", "@ann woke").unwrap();
+    let (text, wake) = read(&hub);
+    assert!(text.contains("@ann mine") && text.contains("@ann woke"), "{text}");
+    // the wake written, the own read dropped
+    wake.written(true);
+    drop(own);
+    assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (woke, woke, woke));
+    // the wake dropped, the own read written: the wake's message stays unread
+    let mine = hub.post("bob", "say", "@ann mine again").unwrap();
+    let own = hub.mark_own_read(slot, mine);
+    hub.post("bob", "say", "@ann woke again").unwrap();
+    let (_, wake) = read(&hub);
+    drop(wake);
+    own.written(true);
+    assert_eq!((hub.seen_at(slot), hub.kept_at(slot), stored(&hub)), (mine, mine, mine));
     // two wakes: the second does not keep past the first that failed
     let before = hub.kept_at(slot);
     let first = hub.post("bob", "say", "@ann first").unwrap();
-    let wake = hub.mark_seen(slot, first);
+    let wake = hub.mark_seen(slot, hub.seen_at(slot), first);
     let second = hub.post("bob", "say", "@ann second").unwrap();
-    let next = hub.mark_seen(slot, second);
+    let next = hub.mark_seen(slot, hub.seen_at(slot), second);
     drop(wake);
     next.written(true);
     assert_eq!((hub.kept_at(slot), stored(&hub)), (before, before));
@@ -763,15 +782,15 @@ fn a_native_wake_keeps_its_item_and_read_together() {
         out.len()
     };
     let first = hub.post("bob", "say", "@ann first").unwrap();
-    assert!(hub.mark_seen(slot, first).keep_native("s1", &item, || false).unwrap());
+    assert!(hub.mark_seen(slot, hub.seen_at(slot), first).keep_native("s1", &item, || false).unwrap());
     assert_eq!((items(&hub), stored(&hub)), (1, first));
     let second = hub.post("bob", "say", "@ann second").unwrap();
-    let stale = hub.mark_seen(slot, second);
+    let stale = hub.mark_seen(slot, hub.seen_at(slot), second);
     hub.rewind_to("ann", first);
     assert!(stale.keep_native("s1", &item, || false).unwrap());
     assert_eq!((items(&hub), stored(&hub)), (2, first));
     hub.read(|s| s.exec("DROP TABLE openai_items")).unwrap();
-    assert!(hub.mark_seen(slot, second).keep_native("s1", &item, || false).is_err());
+    assert!(hub.mark_seen(slot, hub.seen_at(slot), second).keep_native("s1", &item, || false).is_err());
     assert_eq!((hub.seen_at(slot), stored(&hub)), (first, first));
 }
 
@@ -799,17 +818,17 @@ fn a_native_answer_wake_keeps_its_read_in_the_same_transaction() {
     // the transaction fails: nothing is kept
     hub.read(|s| s.exec("ALTER TABLE openai_items RENAME TO gone")).unwrap();
     let wake = QuestionWake::new(&hub, "ann", vec![answer]);
-    assert!(wake.keep_native("s1", &item, Some(hub.mark_seen(slot, news)), || false).is_err());
+    assert!(wake.keep_native("s1", &item, Some(hub.mark_seen(slot, hub.seen_at(slot), news)), || false).is_err());
     assert_eq!(hub.read(Session::question_deliveries).unwrap().len(), 1);
     assert!(hub.seen_at(slot) < answer && stored(&hub) < answer);
     hub.read(|s| s.exec("ALTER TABLE gone RENAME TO openai_items")).unwrap();
     // kept: the item, the delivery and the read together
-    assert!(wake.keep_native("s1", &item, Some(hub.mark_seen(slot, news)), || false).unwrap());
+    assert!(wake.keep_native("s1", &item, Some(hub.mark_seen(slot, hub.seen_at(slot), news)), || false).unwrap());
     assert!(hub.read(Session::question_deliveries).unwrap().is_empty());
     assert_eq!((items(&hub), hub.seen_at(slot), stored(&hub)), (1, news, news));
     // the answer was kept before: the news after it stays unread
     let later = hub.post("bob", "say", "@ann later").unwrap();
-    assert!(!wake.keep_native("s1", &item, Some(hub.mark_seen(slot, later)), || false).unwrap());
+    assert!(!wake.keep_native("s1", &item, Some(hub.mark_seen(slot, hub.seen_at(slot), later)), || false).unwrap());
     assert_eq!((items(&hub), hub.seen_at(slot), stored(&hub)), (1, news, news));
 }
 
@@ -822,7 +841,7 @@ fn a_native_wake_stopped_while_the_lock_is_held_keeps_nothing() {
     let (hub, slot, stored) = read_hub();
     let item = serde_json::value::to_raw_value(&serde_json::json!({"type": "message"})).unwrap();
     let news = hub.post("bob", "say", "@ann news").unwrap();
-    let mark = hub.mark_seen(slot, news);
+    let mark = hub.mark_seen(slot, hub.seen_at(slot), news);
     let stop = Arc::new(AtomicBool::new(false));
     let (held, release) = std::sync::mpsc::channel::<()>();
     let (locked, is_locked) = std::sync::mpsc::channel();

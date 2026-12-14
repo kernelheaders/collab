@@ -676,7 +676,7 @@ fn acp_read_is_stored_only_after_a_flushed_prompt() {
     let prompt = || Outgoing {
         value: json!({"method":"session/prompt", "params":{"prompt":[{"text":"wake"}]}}),
         user_prompt: true,
-        wake: Carried { question: None, read: Some(hub.mark_seen(slot, id)) },
+        wake: Carried { question: None, read: Some(hub.mark_seen(slot, hub.seen_at(slot), id)) },
     };
     struct CutFlush;
     impl Write for CutFlush {

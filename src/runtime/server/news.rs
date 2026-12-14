@@ -99,7 +99,7 @@ pub fn read_for(hub: &Arc<Hub>, name: &str, codex: bool) -> Option<(String, Read
     let last = hub.read(|s| news_inner(s, name, &members, since, true, &mut news)).ok()?;
     let mut out = String::new();
     digest(hub, slot, codex, &news, &mut out).ok()?;
-    Some((out, hub.mark_seen(slot, last)))
+    Some((out, hub.mark_seen(slot, since, last)))
 }
 
 const TASK_RESULTS_BYTES: usize = 8 * 1024;
