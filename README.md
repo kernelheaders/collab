@@ -726,7 +726,8 @@ The release workflow builds each target, runs each binary that its
 runner can run with `--version` and `tests/release-smoke.sh`, and
 releases only on a pushed `v*` tag. Start it by hand for a rehearsal:
 the same builds and checks, with the archives kept as the run's
-artifacts.
+artifacts. `tests/remote-check.sh` does not run the Linux ARM64 binary;
+the release workflow checks it on an ARM64 runner.
 
 ## License
 
