@@ -219,6 +219,7 @@ impl App {
             ]);
         let log_size = LogSize::new(planned, self.close_summary().usage);
         let side_runs = std::mem::take(&mut self.commands.side_runs);
+        let ask_writer = self.ask_log.close();
         if self.restart && !self.input.is_empty() {
             let _ = std::fs::write(self.paths.data.join(DRAFT_FILE), self.input.text());
         }
@@ -258,6 +259,10 @@ impl App {
             // the hub stops: each /btw kills its process and ends
             for run in side_runs {
                 let _ = run.thread.join();
+            }
+            // the asks rows and answers still queued, before the database closes
+            if let Some(writer) = ask_writer {
+                let _ = writer.join();
             }
             let close = server.close_with(
                 |mcp_stopped| {

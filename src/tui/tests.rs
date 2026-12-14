@@ -117,6 +117,70 @@ fn a_failed_start_closes_the_database_while_the_hub_lives() {
     assert!(hub.is_stopping());
 }
 
+/// The asks rows and answers still queued at close reach the database
+/// before it closes: answered cards and an open one. So many wait that a
+/// close which did not wait for the writer would close the database first.
+#[test]
+fn close_keeps_the_asks_still_queued() {
+    const PROBE: &str = "COLLAB_TEST_ASKS_CLOSE_DSN";
+    const KEPT: &str = "SELECT COUNT(*), COUNT(outcome), SUM(CASE WHEN outcome = 'allowed' THEN 1 ELSE 0 END) FROM asks";
+    if let Ok(dsn) = std::env::var(PROBE) {
+        let db = open_freed(&dsn);
+        assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM asks", ()).unwrap(), 101);
+        assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM asks WHERE outcome = 'allowed'", ()).unwrap(), 100);
+        assert_eq!(db.query_one::<i64, _>("SELECT COUNT(*) FROM asks WHERE outcome IS NULL AND tool = 'Write'", ()).unwrap(), 1);
+        db.close().unwrap();
+        return;
+    }
+    let mut app = app();
+    let (hub, server) = server::start(&app.paths).unwrap();
+    app.hub = hub.clone();
+    // the writer waits for the group's lock while the cards come and the
+    // close begins; the lock is let go a while later
+    let (held_tx, held) = mpsc::channel();
+    let holder = thread::spawn({
+        let hub = hub.clone();
+        move || {
+            hub.read(|_| {
+                held_tx.send(()).unwrap();
+                thread::sleep(Duration::from_millis(300));
+            })
+        }
+    });
+    held.recv().unwrap();
+    let ask = |id: &str, tool: &str| AgentEvent::Ask {
+        request_id: id.into(),
+        tool: tool.into(),
+        input: serde_json::json!({"command": "ls"}),
+        suggestions: Value::Null,
+        why: String::new(),
+    };
+    for n in 0..100 {
+        app.agent_event(0, ask(&format!("a{n}"), "Bash"));
+        app.answer(true, false);
+    }
+    app.agent_event(0, ask("open", "Write"));
+    // just before the database closes: every row is in
+    let (seen_tx, seen) = mpsc::channel();
+    let closing = app
+        .begin_close_with(server, move || {
+            let mut out = String::new();
+            let rows = hub.try_read(|s| s.query(KEPT, 10_000, &mut out).map(|_| out));
+            seen_tx.send(rows).unwrap();
+        })
+        .unwrap();
+    closing.result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    holder.join().unwrap();
+    let seen = seen.recv().unwrap().map(Result::unwrap).unwrap_or_default();
+    assert!(seen.ends_with("\n101 | 100 | 100"), "{seen}");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tui::tests::close_keeps_the_asks_still_queued"])
+        .env(PROBE, &app.paths.dsn)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[test]
 fn cancelling_a_stalled_close_does_not_checkpoint() {
     let mut app = app();

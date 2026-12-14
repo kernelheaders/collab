@@ -46,6 +46,7 @@ enum Kept {
 #[derive(Default)]
 pub(super) struct Log {
     tx: Option<mpsc::Sender<Kept>>,
+    writer: Option<thread::JoinHandle<()>>,
     next: u64,
 }
 
@@ -63,10 +64,17 @@ impl Log {
         self.send(Kept::Settled { hub: hub.clone(), key, outcome });
     }
 
+    /// Ends the writer's queue: the thread to join before the database
+    /// closes, once it kept all it was given.
+    pub(super) fn close(&mut self) -> Option<thread::JoinHandle<()>> {
+        self.tx = None;
+        self.writer.take()
+    }
+
     fn send(&mut self, kept: Kept) {
         let tx = self.tx.get_or_insert_with(|| {
             let (tx, rx) = mpsc::channel();
-            thread::spawn(move || write(rx));
+            self.writer = Some(thread::spawn(move || write(rx)));
             tx
         });
         if tx.send(kept).is_err() {
